@@ -270,6 +270,32 @@ python3 suite-rules/check.py prompts --root ../argus-<repo> --write
 ```
 
 Pass extra paths to scan in full, test or not (`check.py prompts --root . demo/`).
+## `actions/indexnow` (composite action)
+
+Sends a static site's pages to [IndexNow](https://www.indexnow.org/) (Bing, Yandex, Seznam, Naver and others) after a
+deploy, so they are crawled without waiting for a sitemap read. Call it twice in the deploy job, gated like the upload:
+
+```yaml
+      - uses: smk762/argus-ci/.github/actions/indexnow@v1
+        with: { step: key, dir: web/out }           # before the upload: writes web/out/<key>.txt
+
+      # ... wrangler pages deploy web/out ...
+
+      - uses: smk762/argus-ci/.github/actions/indexnow@v1
+        with: { step: submit, dir: web/out, site: https://quarry.dragonhound.dev }
+```
+
+| Input | Default | |
+|---|---|---|
+| `step` | (required) | `key` or `submit` |
+| `dir` | (required) | The built directory, as uploaded |
+| `site` | `""` | The origin; required for `submit` |
+| `key` | dragonhound.dev's key | Public by design: IndexNow checks `<site>/<key>.txt` |
+
+It sends every `.html` page in `dir` except 404 pages, `_`/`.` directories, fragments with no `<html>` and `noindex`
+pages, using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
+most once a day (an actions cache entry), and never fails the job: a refusal is a warning, retried next deploy.
+
 ## Why release/publish is **not** here
 
 PyPI [trusted publishing cannot run inside a reusable workflow](https://docs.pypi.org/trusted-publishers/troubleshooting/#reusable-workflows-on-github)

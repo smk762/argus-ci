@@ -34,4 +34,5 @@ jobs:
           fetch-depth: 0 # the BASE tag
       - uses: astral-sh/setup-uv@v7
       - run: uv run --no-project --with pyyaml python -m unittest scripts/test_check_workflows.py
+      - run: python3 .github/actions/indexnow/test_indexnow.py
       - run: uv run --no-project --with pyyaml python scripts/check_workflows.py "$BASE"

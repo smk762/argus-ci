@@ -270,6 +270,67 @@ python3 suite-rules/check.py prompts --root ../argus-<repo> --write
 ```
 
 Pass extra paths to scan in full, test or not (`check.py prompts --root . demo/`).
+## `actions/pages-deploy` (composite action): the demo deploy standard
+
+Every hosted demo (`*.dragonhound.dev`, Cloudflare Pages) deploys through this action, so the rules live in one place:
+
+| Run | `prod-from: tag` (the standard) | `prod-from: dev` (a repo still iterating fast) |
+|---|---|---|
+| A `v*` release tag | **production**: Pages branch `main`, the custom domain, then IndexNow | nothing |
+| A `dev` commit that passed CI | **staging**: Pages branch `dev`, at `https://dev.<project>.pages.dev` (noindex) | **production** |
+| A manual run on another branch | **preview** of that branch, on pages.dev | **preview** |
+| Anything on `main` | nothing: production comes from a tag | nothing |
+
+It also refuses a run that is no longer the newest (dev moved on, or a newer release exists), skips with a notice when
+the Cloudflare secrets aren't set, uploads with a pinned wrangler, and fails unless the deployment, and on production
+the custom domain, serves this commit (`/deploy.txt`, written into the build). A staging or preview build without
+Cloudflare's `X-Robots-Tag: noindex` is a warning.
+
+Moving a repo from `prod-from: dev` to `tag` is a one-line change, made **with a release**: the first tag after it
+is what production serves, so cut it from the `dev` commit you want live.
+
+```yaml
+name: Deploy demo
+on:
+  workflow_run: { workflows: [CI], types: [completed], branches: [dev] }
+  push: { tags: ["v*"] }
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency: { group: "pages-${{ github.ref }}", cancel-in-progress: true }
+    steps:
+      - id: plan
+        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        with:
+          step: check
+          prod-from: tag
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - if: steps.plan.outputs.go == 'true'
+        uses: actions/checkout@v4
+        with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}", persist-credentials: false }
+      # ... the repo's own build, each step `if: steps.plan.outputs.go == 'true'` ...
+      - if: steps.plan.outputs.go == 'true'
+        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        with:
+          step: deploy
+          environment: ${{ steps.plan.outputs.environment }}
+          branch: ${{ steps.plan.outputs.branch }}
+          dir: web/out
+          project: argus-quarry
+          site: https://quarry.dragonhound.dev
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+```
+
+A site's own extra checks (a tile, a route) go after the deploy step, against `steps.<deploy>.outputs.url`. A
+deploy through this action needs no separate `actions/indexnow` steps.
+
 ## `actions/indexnow` (composite action)
 
 Sends a static site's pages to [IndexNow](https://www.indexnow.org/) (Bing, Yandex, Seznam, Naver and others) after a

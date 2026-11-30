@@ -47,6 +47,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 - `.github/workflows/suite-rules.yml`: the reusable suite-rules check.
 - `.github/workflows/bombadil.yml`: the reusable Bombadil UI check (static build, served locally). `bombadil-fixture/` + `bombadil-self-test.yml` prove it.
 - `suite.yml`, `suite-rules-self-test.yml`, `bombadil-self-test.yml` and `self-check.yml` are this repo's own CI.
+- `.github/actions/pages-deploy/`: the demo deploy standard (staging from `dev`, production from a `v*` tag, or production from `dev` with `prod-from: dev`). `plan.py` decides where a run deploys and is unit-tested; change the table in the README with it.
 - `.github/actions/indexnow/`: a composite action (not a workflow) that sends a static site's pages to IndexNow after a deploy. Its inputs are a public API like the workflows', but `check_workflows.py` doesn't check them: keep new inputs optional by hand.
 - `suite-rules/`: the catalogue (`catalogue.toml`), semgrep rules, fixtures, and `check.py`.
 - `scripts/check_workflows.py`: the hygiene and input-compatibility check.

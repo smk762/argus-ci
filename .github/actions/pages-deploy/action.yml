@@ -1,0 +1,170 @@
+name: Pages deploy
+description: >-
+  The suite's standard Cloudflare Pages deploy for a static demo. Call it twice: `step: check` first (where the run
+  deploys, and whether it is still the newest), then the build, then `step: deploy` (upload with a pinned wrangler,
+  wait until the site serves this commit, IndexNow on production). README: "pages-deploy".
+
+inputs:
+  step:
+    description: "`check` (before the build) or `deploy` (after it)."
+    required: true
+  prod-from:
+    description: "`tag` (the standard: a v* tag is production, dev is staging) or `dev` (dev is production; no staging)."
+    required: false
+    default: tag
+  cloudflare-api-token:
+    description: secrets.CLOUDFLARE_API_TOKEN. Empty skips the deploy with a notice.
+    required: false
+    default: ""
+  cloudflare-account-id:
+    description: secrets.CLOUDFLARE_ACCOUNT_ID.
+    required: false
+    default: ""
+  environment:
+    description: "deploy: steps.<check>.outputs.environment"
+    required: false
+    default: ""
+  branch:
+    description: "deploy: steps.<check>.outputs.branch (the Pages branch)"
+    required: false
+    default: ""
+  dir:
+    description: "deploy: the built directory to upload."
+    required: false
+    default: ""
+  project:
+    description: "deploy: the Cloudflare Pages project name."
+    required: false
+    default: ""
+  site:
+    description: "deploy: the production origin, e.g. https://quarry.dragonhound.dev"
+    required: false
+    default: ""
+  indexnow:
+    description: "deploy: send production's pages to IndexNow."
+    required: false
+    default: "true"
+  indexnow-key:
+    description: The IndexNow key (public by design; see actions/indexnow).
+    required: false
+    default: cad10794f93aa4d6fe9bab1d66bbb7b2
+  wrangler:
+    description: The wrangler version.
+    required: false
+    default: 4.162.0
+  sha:
+    description: The commit being deployed.
+    required: false
+    default: ${{ github.event.workflow_run.head_sha || github.sha }}
+  ref:
+    description: The ref being deployed (a workflow_run's is its head branch, not the default branch).
+    required: false
+    default: ${{ github.event.workflow_run && format('refs/heads/{0}', github.event.workflow_run.head_branch) || github.ref }}
+  github-token:
+    description: Reads the repo's newest dev commit and release tag.
+    required: false
+    default: ${{ github.token }}
+
+outputs:
+  go:
+    description: "check: `true` when this run deploys."
+    value: ${{ steps.check.outputs.go }}
+  environment:
+    description: "check: production, staging or preview."
+    value: ${{ steps.check.outputs.environment }}
+  branch:
+    description: "check: the Pages branch (main is production)."
+    value: ${{ steps.check.outputs.branch }}
+  url:
+    description: "deploy: the deployment's own pages.dev URL."
+    value: ${{ steps.deploy.outputs.url }}
+
+runs:
+  using: composite
+  steps:
+    - if: inputs.step == 'check'
+      id: check
+      shell: bash
+      env:
+        EVENT: ${{ github.event_name }}
+        REF: ${{ inputs.ref }}
+        SHA: ${{ inputs.sha }}
+        PROD_FROM: ${{ inputs.prod-from }}
+        HAS_TOKEN: ${{ inputs.cloudflare-api-token != '' && inputs.cloudflare-account-id != '' }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
+      run: |
+        plan=$(python3 "$GITHUB_ACTION_PATH/plan.py" "$EVENT" "$REF" "$PROD_FROM" "$HAS_TOKEN")
+        go=$(sed -n 's/^go=//p' <<<"$plan"); head=$(sed -n 's/^head=//p' <<<"$plan")
+        if [ "$go" = true ]; then
+          # Runs can finish out of order: an older commit or release must not replace a newer one.
+          case "$head" in
+            branch:*)
+              newest=$(gh api "repos/$REPO/commits/${head#branch:}" -q .sha)
+              [ "$newest" = "$SHA" ] || reason="${head#branch:} has moved past ${SHA::7}; its own run deploys" ;;
+            tag)
+              newest=$(gh api --paginate "repos/$REPO/tags" -q '.[].name' | grep -E '^v[0-9]' | sort -V | tail -1 || true)
+              [ "$newest" = "${REF#refs/tags/}" ] || reason="${REF#refs/tags/} is not the newest release ($newest)" ;;
+          esac
+          [ -z "${reason:-}" ] || plan=$(sed -e 's/^go=.*/go=false/' -e "s|^reason=.*|reason=$reason|" <<<"$plan")
+        fi
+        echo "$plan" >> "$GITHUB_OUTPUT"
+        if [ "$(sed -n 's/^go=//p' <<<"$plan")" = true ]; then
+          echo "pages-deploy: ${SHA::7} → $(sed -n 's/^environment=//p' <<<"$plan") (Pages branch $(sed -n 's/^branch=//p' <<<"$plan"))"
+        else
+          echo "::notice::pages-deploy: not deploying: $(sed -n 's/^reason=//p' <<<"$plan")"
+        fi
+
+    - if: inputs.step == 'deploy'
+      id: deploy
+      shell: bash
+      env:
+        ENVIRONMENT: ${{ inputs.environment }}
+        BRANCH: ${{ inputs.branch }}
+        DIR: ${{ inputs.dir }}
+        PROJECT: ${{ inputs.project }}
+        SITE: ${{ inputs.site }}
+        SHA: ${{ inputs.sha }}
+        KEY: ${{ inputs.indexnow-key }}
+        INDEXNOW: ${{ inputs.indexnow }}
+        WRANGLER: ${{ inputs.wrangler }}
+        CLOUDFLARE_API_TOKEN: ${{ inputs.cloudflare-api-token }}
+        CLOUDFLARE_ACCOUNT_ID: ${{ inputs.cloudflare-account-id }}
+      run: |
+        for v in ENVIRONMENT BRANCH DIR PROJECT SITE SHA; do
+          [ -n "${!v}" ] || { echo "::error::pages-deploy: deploy needs ${v,,} (pass the check step's outputs)"; exit 1; }
+        done
+        [ -d "$DIR" ] || { echo "::error::pages-deploy: $DIR is not a directory"; exit 1; }
+        indexnow="$GITHUB_ACTION_PATH/../indexnow/indexnow.py"
+
+        # What the live check reads back: proof the site serves this commit, whatever the framework.
+        printf '%s' "$SHA" > "$DIR/deploy.txt"
+        [ "$ENVIRONMENT" != production ] || python3 "$indexnow" key "$DIR" "$KEY"
+
+        out=$(npx --yes "wrangler@$WRANGLER" pages deploy "$DIR" --project-name "$PROJECT" --branch "$BRANCH" \
+          --commit-hash "$SHA" --commit-message "$ENVIRONMENT ${SHA::7}" 2>&1) || { echo "$out"; exit 1; }
+        echo "$out"
+        url=$(grep -oE 'https://[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev' <<<"$out" | head -1 || true)
+        [ -n "$url" ] || { echo "::error::pages-deploy: no pages.dev URL in wrangler's output"; exit 1; }
+        echo "url=$url" >> "$GITHUB_OUTPUT"
+
+        serves() {  # $1 origin: wait until $1/deploy.txt is this commit (a cache-busting query skips the edge cache)
+          for _ in $(seq 1 30); do
+            [ "$(curl -sS --max-time 15 "$1/deploy.txt?v=$SHA" 2>/dev/null)" = "$SHA" ] && { echo "live: $1 serves ${SHA::7}"; return 0; }
+            sleep 6
+          done
+          echo "::error::pages-deploy: $1 is not serving ${SHA::7} after 3 minutes"; return 1
+        }
+        serves "$url"
+        if [ "$ENVIRONMENT" = production ]; then
+          serves "${SITE%/}"
+        elif ! curl -sSI "$url/" | grep -qi '^x-robots-tag:.*noindex'; then
+          echo "::warning::pages-deploy: $url has no X-Robots-Tag noindex; search engines may index this $ENVIRONMENT build"
+        fi
+        echo "### Deployed ${SHA::7} to $ENVIRONMENT" >> "$GITHUB_STEP_SUMMARY"
+        echo "$url$([ "$ENVIRONMENT" = production ] && echo " · ${SITE%/}")" >> "$GITHUB_STEP_SUMMARY"
+
+        if [ "$ENVIRONMENT" = production ] && [ "$INDEXNOW" = true ]; then
+          python3 "$indexnow" urls "$DIR" "$SITE" > "$RUNNER_TEMP/indexnow-urls.txt"
+          python3 "$indexnow" submit "$SITE" "$KEY" "$RUNNER_TEMP/indexnow-urls.txt" || true  # a refusal is a warning
+        fi

@@ -1,0 +1,129 @@
+#!/usr/bin/env python3
+"""IndexNow for a static site built into a directory (Cloudflare Pages pretty URLs).
+
+  indexnow.py key    DIR KEY             write DIR/KEY.txt, which proves to IndexNow that we control the host
+  indexnow.py urls   DIR SITE            print the indexable page URLs in DIR, one per line
+  indexnow.py submit SITE KEY URLFILE    wait for SITE/KEY.txt to be live, then send the URLs in URLFILE
+
+A page is indexable unless it is a 404 page, lives under a `_` or `.` directory (`_next/`), is a fragment with no
+`<html>`, or has a robots `noindex`. Its URL is its canonical when that is on the same host; a canonical on
+another host drops the page. `x/index.html` is `/x/` and `x/y.html` is `/x/y`, as Pages serves them.
+
+submit exits 3 when nothing was accepted, after printing a warning; the action turns that into a retry on the
+next deploy, never a failed job.
+"""
+from __future__ import annotations
+
+import json
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+from urllib.parse import urlsplit
+
+ENDPOINT = "https://api.indexnow.org/indexnow"
+MAX_URLS = 10_000  # IndexNow's per-request limit
+NOINDEX = re.compile(r"<meta[^>]+name=[\"']robots[\"'][^>]+content=[\"'][^\"']*noindex", re.I)
+CANONICAL = re.compile(r"<link[^>]+rel=[\"']canonical[\"'][^>]*>", re.I)
+HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)
+
+
+def page_url(rel: Path, site: str) -> str:
+    parts = rel.as_posix()
+    if parts == "index.html":
+        return f"{site}/"
+    if parts.endswith("/index.html"):
+        return f"{site}/{parts[: -len('index.html')]}"
+    return f"{site}/{parts[: -len('.html')]}"
+
+
+def urls(root: Path, site: str) -> list[str]:
+    site = site.rstrip("/")
+    host = urlsplit(site).netloc
+    found: set[str] = set()
+    for path in sorted(root.rglob("*.html")):
+        rel = path.relative_to(root)
+        if any(p.startswith(("_", ".")) for p in rel.parts[:-1]):
+            continue
+        if rel.as_posix() in ("404.html", "404/index.html"):
+            continue
+        html = path.read_text("utf-8", "replace")
+        if not re.search(r"<html[\s>]", html, re.I) or NOINDEX.search(html):
+            continue
+        url = page_url(rel, site)
+        tag = CANONICAL.search(html)
+        href = HREF.search(tag.group(0)) if tag else None
+        if href:
+            canonical = href.group(1)
+            if urlsplit(canonical).netloc != host:
+                continue
+            url = canonical
+        found.add(url)
+    return sorted(found)[:MAX_URLS]
+
+
+def _get(url: str) -> str | None:
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "argus-ci-indexnow"}), timeout=15) as r:
+            return r.read().decode("utf-8", "replace")
+    except (urllib.error.URLError, TimeoutError):
+        return None
+
+
+def submit(site: str, key: str, url_file: Path) -> bool:
+    """True once IndexNow has accepted the URLs, or when there are none to send."""
+    site = site.rstrip("/")
+    url_list = [u for u in url_file.read_text().splitlines() if u]
+    if not url_list:
+        print("indexnow: no indexable pages")
+        return True
+    key_url = f"{site}/{key}.txt"
+    # Deploys go live within seconds to a minute; a SPA fallback answers 200 with HTML, so compare the body.
+    for _ in range(24):
+        if (_get(key_url) or "").strip() == key:
+            break
+        time.sleep(5)
+    else:
+        print(f"::warning::indexnow: {key_url} isn't serving the key; nothing sent")
+        return False
+    body = json.dumps({"host": urlsplit(site).netloc, "key": key, "keyLocation": key_url, "urlList": url_list}).encode()
+    req = urllib.request.Request(ENDPOINT, data=body, method="POST",
+                                 headers={"Content-Type": "application/json; charset=utf-8"})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            status = r.status
+    except urllib.error.HTTPError as e:
+        status = e.code
+    except (urllib.error.URLError, TimeoutError) as e:
+        print(f"::warning::indexnow: request failed: {e}")
+        return False
+    # 200 accepted; 202 accepted while IndexNow still checks the key.
+    if status in (200, 202):
+        print(f"indexnow: {len(url_list)} URL(s) accepted ({status})")
+        return True
+    print(f"::warning::indexnow: {status} for {len(url_list)} URL(s)")
+    return False
+
+
+def main(argv: list[str]) -> int:
+    match argv:
+        case ["key", root, key]:
+            if not re.fullmatch(r"[A-Za-z0-9-]{8,128}", key):
+                print("::error::indexnow: a key is 8-128 letters, digits or dashes")
+                return 1
+            (Path(root) / f"{key}.txt").write_text(key)
+        case ["urls", root, site]:
+            print("\n".join(urls(Path(root), site)))
+        case ["submit", site, key, url_file]:
+            # 3: not sent. The action reads it to retry on the next deploy; it never fails the job.
+            return 0 if submit(site, key, Path(url_file)) else 3
+        case _:
+            print(__doc__)
+            return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -279,6 +279,16 @@ auditor doesn't count their hits as findings:
   `.parent / "argus-x"`). Repos talk over HTTP or a versioned schema (SUITE.md's shared rules).
 - `cortex-copy`: no local copy of a helper cortex ships (`safe_join`, `safe_name`, `env_flag`,
   `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`.
+- `model-call-bypass`: a model endpoint (`/chat/completions`, `/api/chat`, `/api/generate`,
+  `/v1/completions`) is called through `argus_cortex.backends.RemoteBackend`, not an HTTP client of
+  the stage's own, so the call gets the suite's retry policy, error wrapping and tracing. It flags a
+  string ending in one of those routes (directly, or built into an f-string, a concatenation or a
+  local) that reaches the URL of an `httpx` / `requests` / `aiohttp` call, a client's
+  `request(method, url)`, or `urllib.request`, outside a `RemoteBackend` subclass. Serving the
+  route (`@router.post("/chat/completions")`) is not a call. It doesn't see a URL kept on `self` and
+  posted from another method, or a call through a repo's own `post(...)` helper. Provider SDKs
+  (`openai`, `anthropic`) are out of scope. A call that isn't asking a model for text (an Ollama
+  `keep_alive` to load or unload one) takes a reasoned `# nosemgrep: model-call-bypass`.
 
 
 ### Test prompts

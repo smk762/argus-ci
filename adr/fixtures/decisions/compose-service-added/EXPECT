@@ -1,0 +1,2 @@
+verdict: fail
+trigger: compose.yaml: adds compose service `widget-worker`

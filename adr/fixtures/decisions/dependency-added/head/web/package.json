@@ -1,0 +1,9 @@
+{
+  "name": "widget-ui",
+  "dependencies": {
+    "react": "^19"
+  },
+  "devDependencies": {
+    "vitest": "^3"
+  }
+}

@@ -95,6 +95,34 @@ sets out. Nothing to opt into: the `adr` job skips a repo with no `docs/adr/`.
 `python3 adr/check.py lint --root ../argus-<repo>`, and `immutable --base origin/dev`. `adr/fixtures/`
 holds a passing set and one failing set per check.
 
+### Decisions need a record
+
+Every pull request into a branch other than `main` is checked against the ADR triggers in argus-cortex
+SUITE.md's "ADRs" section (`adr/decisions.py`, job `decisions`). Release PRs into `main` are skipped:
+their changes were checked on `dev`. A PR hits a trigger when it:
+
+- adds a runtime dependency: a new name in `[project] dependencies` (pyproject.toml) or `dependencies`
+  (package.json). Dev and optional dependencies, and version changes, don't count;
+- adds a compose service, or a port to one, in a `*compose*.yml` / `.yaml` file;
+- bumps a wire schema's major version: a `*_version` property's `default` or `const` in a
+  `*schema*.json`;
+- adds or removes a public module under `src/` (no path part starting with `_`), or removes a name from a
+  module's `__all__`;
+- removes or rewords a "Must never happen" statement in `CLAUDE.md`. A new row, or a change to how a row
+  is enforced, isn't a change of mind;
+- changes a repo's row in `SUITE.md` (`| **<repo>** |`);
+- adds a reusable workflow input.
+
+Files under a `tests/`, `test/`, `fixtures/` or `testdata/` directory never trigger. A PR that hits one
+passes when it does any of these:
+
+- adds `docs/adr/NNNN-*.md`;
+- cites an ADR in its body (`ADR-0004`, or `argus-cortex ADR-0001`);
+- gives a reason in its body: `no-adr: <reason>`. The reason is printed as a notice, so it's logged.
+
+Otherwise the job fails and lists the triggers. The job reads the PR body when it runs, so after editing
+the body, re-run the job. `adr/fixtures/decisions/` holds fixture PRs that should and shouldn't trip it.
+
 ## `docs-check.yml`
 
 Keeps a package's published docs (`README.md` and `docs/**/*.md`, the files PyPI and the demo UIs

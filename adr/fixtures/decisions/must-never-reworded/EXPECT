@@ -1,0 +1,2 @@
+verdict: fail
+trigger: CLAUDE.md: removes or rewords the "Must never happen" row "A job submitted without a GPU lease"

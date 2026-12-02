@@ -155,3 +155,15 @@ kind = "convention"
 tool = "semgrep"
 severity = "LOW"
 message = "This reads a peer's URL variable itself, so ARGUS_<PEER>_URL never reaches it. Resolve it with argus_cortex.peers.peer_url(\"<peer>\", \"<YOUR_VAR>\") (resolve_peer, or apeer_url on an event loop): your variable first, then the suite-wide one."
+
+[[rules]]
+id = "model-call-bypass"
+class = "unhandled_error"
+# SUITE.md: call a local or hosted model through argus_cortex.backends, not an HTTP client per model
+# (argus-ci#52). A stage that bypasses RemoteBackend misses the suite's retry policy and error wrapping,
+# and is invisible to its tracing spans (argus-cortex#241). Provider SDKs (openai, anthropic) are out of
+# scope. A convention: its hits are not findings.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "A model endpoint (/chat/completions, /api/chat, /api/generate, /v1/completions) is called with an HTTP client of its own. Call models through argus_cortex.backends.RemoteBackend (a subclass's post_json), so the call shares the suite's retry policy, error wrapping and tracing."

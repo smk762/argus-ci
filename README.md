@@ -238,6 +238,33 @@ repo that calls the workflow, whatever its kind: a UI or stack repo's compose fi
 The rule can't tell that an app serves no `/health` at all, or that `argus.peer` names the right
 peer. `argus.port` on a container that publishes several ports isn't checked.
 
+### Peer URLs
+
+**`peer-url-fallback`** (argus-cortex#209) keeps every peer reachable through its suite-wide
+`ARGUS_<PEER>_URL`. A service that calls another resolves its URL with
+`argus_cortex.peers.peer_url("<peer>", "<STAGE>_<PEER>_URL")` (or `resolve_peer`, or `apeer_url` on
+an event loop): its own variable first, then the suite-wide one, read through the suite settings
+file, with `off` and a malformed URL handled the suite's way. The rule flags a peer URL variable
+read any other way:
+
+- `os.environ.get(...)`, `os.environ[...]`, `os.getenv(...)`, `settings.get(...)`, or `.get` /
+  `[...]` on an env mapping passed in;
+- a pydantic `Field(alias=...)` or `Field(validation_alias=...)`, or an `AliasChoices(...)` naming it.
+
+The name may be given directly or through a module constant (`URL_ENV = "..."`). It's a peer URL
+variable when it ends in `<PEER>_URL` for a peer the suite runs (an `argus.peer` label, plus
+`comfyui`, `ollama` and `echo`), with or without a stage prefix (`ARGUS_CURATOR_NUDENET_URL`,
+`LENS_OCR_URL`, `DARKROOM_URL`). The peer names are listed in
+`suite-rules/semgrep/peer-url-fallback.yml`: add one there when a new `argus.peer` label appears.
+The suite-wide `ARGUS_<PEER>_URL` itself passes, as do URLs that name no peer (`S3_ENDPOINT_URL`,
+`CORTEX_PG_URL`, `ARGUS_GPU_BROKER_URL`).
+
+A variable that holds something other than a peer's base URL (a stream endpoint with its path, a
+`wyoming://` address) takes a reasoned `# nosemgrep: peer-url-fallback` on its line.
+
+The rule doesn't see a read through a repo's own helper (`_env("DARKROOM_URL")`), a CLI option's
+`envvar=` (typer, click), or a pydantic-settings field named by `env_prefix`.
+
 | Input | Default | Meaning |
 |---|---|---|
 | `rules-ref` | `v1` | argus-ci ref the catalogue is read from. Keep it in step with the `@ref` you call. |

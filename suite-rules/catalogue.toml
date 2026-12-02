@@ -142,3 +142,16 @@ kind = "convention"
 tool = "semgrep"
 severity = "LOW"
 message = "A /health route is registered by hand. Serve it with argus_cortex.service.install_health(app, service=...), which answers the suite's ServiceHealth body; pass the service's own fields through extra=."
+
+[[rules]]
+id = "peer-url-fallback"
+class = "unhandled_error"
+# The suite settings file and peer URLs (argus-cortex#209): a peer has one suite-wide variable,
+# ARGUS_<PEER>_URL, and a stage's own <STAGE>_<PEER>_URL still wins, through argus_cortex.peers.peer_url.
+# A stage that reads its own variable itself (os.environ, settings.get, a pydantic alias) gives the peer
+# no fallback, reads no suite file, and treats `off` and a typo its own way. The peer names are in the
+# semgrep rule. A convention: its hits are not findings.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "This reads a peer's URL variable itself, so ARGUS_<PEER>_URL never reaches it. Resolve it with argus_cortex.peers.peer_url(\"<peer>\", \"<YOUR_VAR>\") (resolve_peer, or apeer_url on an event loop): your variable first, then the suite-wide one."

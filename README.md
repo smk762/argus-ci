@@ -72,6 +72,29 @@ jobs:
 
 Inputs: `repo-name` (default: the repository's name), `suite-url` (default: cortex `dev`).
 
+### Architecture decision records
+
+A repo with `docs/adr/` also gets its ADRs checked, in the format argus-cortex
+[ADR-0001](https://github.com/smk762/argus-cortex/blob/dev/docs/adr/0001-record-architecture-decisions.md)
+sets out. Nothing to opt into: the `adr` job skips a repo with no `docs/adr/`.
+
+- **On every run** (`adr/check.py lint`):
+  - each `NNNN-kebab-title.md` has front matter with a `status` of `proposed`, `accepted`, `superseded` or
+    `deprecated`, an ISO `date`, a non-empty `deciders` list, and `supersedes`, `superseded-by` and `tags` lists;
+  - its heading is `# NNNN. Title`, with the file's own number;
+  - numbers are unique and run 1..N with no gap;
+  - every `supersedes` / `superseded-by` number exists, both sides name each other, and an ADR that is
+    superseded says `status: superseded`;
+  - `docs/adr/README.md` links every ADR (and nothing that doesn't exist), and a status column in it
+    agrees with each file.
+- **On a pull request** (`adr/check.py immutable`): no ADR that is `accepted` at the merge base changes
+  beyond its `status` (to `superseded` or `deprecated`) and `superseded-by`. It isn't deleted or renamed
+  either. A change of mind is a new ADR that supersedes the old one.
+
+`0000-template.md` and `README.md` aren't ADRs. Run it locally from an argus-ci checkout:
+`python3 adr/check.py lint --root ../argus-<repo>`, and `immutable --base origin/dev`. `adr/fixtures/`
+holds a passing set and one failing set per check.
+
 ## `docs-check.yml`
 
 Keeps a package's published docs (`README.md` and `docs/**/*.md`, the files PyPI and the demo UIs

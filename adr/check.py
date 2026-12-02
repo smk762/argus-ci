@@ -1,0 +1,281 @@
+#!/usr/bin/env python3
+"""Checks a repo's architecture decision records (docs/adr/), in the format argus-cortex ADR-0001 sets out.
+
+  check.py lint [--root DIR]                    the records and their index are well formed (argus-ci#48)
+  check.py immutable --base REF [--root DIR]    no accepted record's body changed since REF (argus-ci#49)
+
+lint: every `NNNN-kebab-title.md` has front matter with a known `status`, an ISO `date` and list fields; its title
+is `# NNNN. ...` with its own number; numbers are unique and run 1..N with no gap; every `supersedes` /
+`superseded-by` number exists and both sides agree (and a superseded record says `status: superseded`); and
+`docs/adr/README.md` links every record, with the status each one has.
+
+immutable: an ADR that is `accepted` at REF may change only its `status` (to `superseded` or `deprecated`) and its
+`superseded-by`. A change of mind is a new ADR that supersedes it. Deleting or renaming an accepted ADR fails too.
+
+Standard library only (Python 3.11+). A repo with no docs/adr/ passes both. Exit 1 on any error.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import re
+import subprocess
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+ADR_DIR = "docs/adr"
+INDEX = "README.md"
+TEMPLATE = "0000-template.md"
+STATUSES = ("proposed", "accepted", "superseded", "deprecated")
+KEYS = ("status", "date", "deciders", "supersedes", "superseded-by", "tags")
+LIST_KEYS = ("deciders", "supersedes", "superseded-by", "tags")
+MUTABLE = ("status", "superseded-by")  # all an accepted ADR may change
+NAME = re.compile(r"^(\d{4})-[a-z0-9]+(?:-[a-z0-9]+)*\.md$")
+TITLE = re.compile(r"^# (\d{4})\. \S")
+
+
+@dataclass
+class Adr:
+    path: str  # relative to the repo root
+    number: int
+    meta: dict[str, object] = field(default_factory=dict)
+    body: str = ""  # everything after the front matter
+    meta_lines: list[str] = field(default_factory=list)  # the raw front matter lines, without the --- fences
+    broken: bool = False  # no readable front matter: counted for its number and index row, not checked further
+
+
+def _value(raw: str) -> object:
+    raw = re.sub(r"\s+#.*$", "", raw).strip()  # a trailing comment, as the template has
+    if raw.startswith("[") and raw.endswith("]"):
+        inner = raw[1:-1].strip()
+        return [x.strip().strip("'\"") for x in inner.split(",")] if inner else []
+    return raw.strip("'\"")
+
+
+def parse(path: str, text: str) -> tuple[Adr | None, list[str]]:
+    """The ADR in *text*, or None and why not. *path* names it in the messages."""
+    m = NAME.match(Path(path).name)
+    if not m:
+        return None, [f"{path}: not named NNNN-kebab-title.md"]
+    lines = text.split("\n")
+    if not lines or lines[0].strip() != "---":
+        return Adr(path, int(m.group(1)), broken=True), [f"{path}: no front matter (the file must start with ---)"]
+    try:
+        end = next(i for i in range(1, len(lines)) if lines[i].strip() == "---")
+    except StopIteration:
+        return Adr(path, int(m.group(1)), broken=True), [f"{path}: front matter is not closed with ---"]
+    adr = Adr(path, int(m.group(1)), meta_lines=lines[1:end], body="\n".join(lines[end + 1:]))
+    errors = []
+    for line in adr.meta_lines:
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        key, sep, raw = line.partition(":")
+        if not sep or line[:1].isspace():
+            errors.append(f"{path}: front matter line not understood: {line.strip()!r}")
+            continue
+        adr.meta[key.strip()] = _value(raw)
+    return adr, errors
+
+
+def check_meta(adr: Adr) -> list[str]:
+    p, meta, errors = adr.path, adr.meta, []
+    for key in KEYS:
+        if key not in meta:
+            errors.append(f"{p}: front matter has no `{key}`")
+    status = meta.get("status")
+    if "status" in meta and status not in STATUSES:
+        errors.append(f"{p}: status `{status}` is not one of {', '.join(STATUSES)}")
+    if "date" in meta:
+        try:
+            dt.date.fromisoformat(str(meta["date"]))
+        except ValueError:
+            errors.append(f"{p}: date `{meta['date']}` is not an ISO date (YYYY-MM-DD)")
+    for key in LIST_KEYS:
+        if key in meta and not isinstance(meta[key], list):
+            errors.append(f"{p}: `{key}` must be a list, e.g. []")
+    if isinstance(meta.get("deciders"), list) and not meta["deciders"]:
+        errors.append(f"{p}: `deciders` is empty")
+    for key in ("supersedes", "superseded-by"):
+        for n in meta.get(key) if isinstance(meta.get(key), list) else []:
+            if not str(n).isdigit():
+                errors.append(f"{p}: `{key}` holds `{n}`, not an ADR number")
+    title = next((line for line in adr.body.split("\n") if line.startswith("# ")), None)
+    if title is None:
+        errors.append(f"{p}: no `# NNNN. Title` heading")
+    else:
+        tm = TITLE.match(title)
+        if not tm:
+            errors.append(f"{p}: the heading must read `# {adr.number:04d}. Title`, not {title!r}")
+        elif int(tm.group(1)) != adr.number:
+            errors.append(f"{p}: the heading's number {tm.group(1)} is not the file's {adr.number:04d}")
+    return errors
+
+
+def _numbers(adr: Adr, key: str) -> set[int]:
+    value = adr.meta.get(key)
+    return {int(n) for n in value if str(n).isdigit()} if isinstance(value, list) else set()
+
+
+def check_set(adrs: list[Adr]) -> list[str]:
+    errors = []
+    by_number: dict[int, list[Adr]] = {}
+    for a in adrs:
+        by_number.setdefault(a.number, []).append(a)
+    for n, same in sorted(by_number.items()):
+        if len(same) > 1:
+            errors.append(f"ADR {n:04d} is used by {len(same)} files: {', '.join(a.path for a in same)}")
+    missing = sorted(set(range(1, max(by_number, default=0) + 1)) - set(by_number))
+    if missing:
+        errors.append(f"ADR numbers must run 1..N with no gap; missing: {', '.join(f'{n:04d}' for n in missing)}")
+    for a in adrs:
+        for key, other_key in (("supersedes", "superseded-by"), ("superseded-by", "supersedes")):
+            for n in sorted(_numbers(a, key)):
+                if n == a.number:
+                    errors.append(f"{a.path}: `{key}` names itself")
+                elif n not in by_number:
+                    errors.append(f"{a.path}: `{key}` names ADR {n:04d}, which doesn't exist")
+                else:
+                    for b in by_number[n]:
+                        if a.number not in _numbers(b, other_key):
+                            errors.append(f"{a.path}: `{key}` names {n:04d}, but {b.path} doesn't name "
+                                          f"{a.number:04d} in `{other_key}`")
+        if _numbers(a, "superseded-by") and a.meta.get("status") != "superseded":
+            errors.append(f"{a.path}: superseded by {', '.join(f'{n:04d}' for n in sorted(_numbers(a, 'superseded-by')))}"
+                          f" but its status is `{a.meta.get('status')}`, not `superseded`")
+        if a.meta.get("status") == "superseded" and not _numbers(a, "superseded-by"):
+            errors.append(f"{a.path}: status `superseded` but `superseded-by` names no ADR")
+    return errors
+
+
+def check_index(index_path: str, index: str | None, adrs: list[Adr]) -> list[str]:
+    if index is None:
+        return [f"{index_path}: missing; it lists every ADR with its number, title, status and date"]
+    errors = []
+    names = {Path(a.path).name: a for a in adrs}
+    linked: dict[str, str] = {}  # file -> the row it is linked from
+    for line in index.split("\n"):
+        for target in re.findall(r"\]\(\.?/?([^)#\s]+\.md)(?:#[^)]*)?\)", line):
+            if NAME.match(target) and target != TEMPLATE:
+                linked.setdefault(target, line)
+    for name, a in sorted(names.items()):
+        row = linked.get(name)
+        if row is None:
+            errors.append(f"{index_path}: doesn't list {name}")
+            continue
+        cells = [c.strip().strip("*`_") for c in row.strip().strip("|").split("|")] if row.lstrip().startswith("|") else []
+        shown = [c for c in cells if c in STATUSES]
+        if shown and not a.broken and shown[0] != a.meta.get("status"):
+            errors.append(f"{index_path}: lists {name} as `{shown[0]}`, but its status is `{a.meta.get('status')}`")
+    for name in sorted(set(linked) - set(names)):
+        errors.append(f"{index_path}: links {name}, which doesn't exist")
+    return errors
+
+
+def records(files: dict[str, str]) -> tuple[list[Adr], list[str]]:
+    """Parse every ADR among *files* (path -> text, paths under docs/adr/)."""
+    adrs, errors = [], []
+    for path in sorted(files):
+        name = Path(path).name
+        if name in (INDEX, TEMPLATE) or not name.endswith(".md"):
+            continue
+        adr, errs = parse(path, files[path])
+        errors += errs
+        if adr is not None:
+            adrs.append(adr)
+    return adrs, errors
+
+
+def lint(files: dict[str, str]) -> list[str]:
+    adrs, errors = records(files)
+    for a in adrs:
+        errors += [] if a.broken else check_meta(a)
+    errors += check_set(adrs)
+    index_path = f"{ADR_DIR}/{INDEX}"
+    errors += check_index(index_path, files.get(index_path), adrs)
+    return errors
+
+
+def _without_mutable(adr: Adr) -> str:
+    kept = [line for line in adr.meta_lines if line.partition(":")[0].strip() not in MUTABLE]
+    return "\n".join(kept) + "\n---\n" + adr.body
+
+
+def immutable(base: dict[str, str], head: dict[str, str]) -> list[str]:
+    """Errors for each ADR accepted in *base* whose *head* copy changed beyond `status` and `superseded-by`."""
+    base_adrs, _ = records(base)
+    head_adrs, _ = records(head)
+    head_by_path = {a.path: a for a in head_adrs}
+    errors = []
+    for old in base_adrs:
+        if old.meta.get("status") != "accepted":
+            continue
+        new = head_by_path.get(old.path)
+        if new is None:
+            errors.append(f"{old.path}: an accepted ADR was deleted or renamed. Accepted ADRs stay; mark this one "
+                          "`deprecated`, or supersede it with a new ADR")
+            continue
+        if new.meta.get("status") not in ("accepted", "superseded", "deprecated"):
+            errors.append(f"{new.path}: an accepted ADR can become `superseded` or `deprecated`, not "
+                          f"`{new.meta.get('status')}`")
+        if _without_mutable(old) != _without_mutable(new):
+            errors.append(f"{new.path}: an accepted ADR changed beyond `status` and `superseded-by`. A change of mind "
+                          "is a new ADR that supersedes this one")
+    return errors
+
+
+def read_tree(root: Path) -> dict[str, str]:
+    d = root / ADR_DIR
+    if not d.is_dir():
+        return {}
+    return {f"{ADR_DIR}/{p.name}": p.read_text(encoding="utf-8") for p in sorted(d.iterdir()) if p.is_file()}
+
+
+def read_ref(root: Path, ref: str) -> dict[str, str]:
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+
+    names = git("ls-tree", "--name-only", f"{ref}:{ADR_DIR}") if _has_dir(root, ref) else ""
+    return {f"{ADR_DIR}/{n}": git("show", f"{ref}:{ADR_DIR}/{n}") for n in names.split("\n") if n}
+
+
+def _has_dir(root: Path, ref: str) -> bool:
+    return subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{ref}:{ADR_DIR}"],
+                          capture_output=True).returncode == 0
+
+
+def _report(errors: list[str], ok: str) -> int:
+    for e in errors:
+        path, sep, msg = e.partition(": ")
+        if sep and path.startswith(ADR_DIR):
+            print(f"::error file={path}::{msg}")
+        else:
+            print(f"::error::{e}")
+    if not errors:
+        print(ok)
+    return 1 if errors else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    for name in ("lint", "immutable"):
+        p = sub.add_parser(name)
+        p.add_argument("--root", type=Path, default=Path("."))
+        if name == "immutable":
+            p.add_argument("--base", required=True, help="the git ref to compare with, e.g. the PR's merge base")
+    args = ap.parse_args(argv)
+    files = read_tree(args.root)
+    if args.cmd == "lint":
+        if not files:
+            print(f"No {ADR_DIR}/: nothing to check.")
+            return 0
+        n = len(records(files)[0])
+        return _report(lint(files), f"{ADR_DIR}: {n} ADRs, all well formed.")
+    base = read_ref(args.root, args.base)
+    n = sum(1 for a in records(base)[0] if a.meta.get("status") == "accepted")
+    return _report(immutable(base, files), f"{ADR_DIR}: {n} accepted ADR{'' if n == 1 else 's'} at {args.base}, none edited.")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

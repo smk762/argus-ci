@@ -35,6 +35,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 | A consumer's CLAUDE.md without the argus-suite block, or a repo with no SUITE.md row | `suite-check.yml` |
 | A consumer's ADRs malformed, unindexed, or with a one-sided supersede link | `suite-check.yml` `adr` job → `adr/check.py lint` (`adr/test_check.py`, `adr/fixtures/lint/`) |
 | An accepted ADR edited beyond its `status` and `superseded-by` | The same job on pull requests → `adr/check.py immutable` (`adr/fixtures/immutable/`) |
+| A pull request that hits a SUITE.md ADR trigger with no ADR added or cited and no `no-adr: <reason>` | `suite-check.yml` `decisions` job → `adr/decisions.py` (`adr/test_decisions.py`, `adr/fixtures/decisions/`) |
 | The "Not checked out?" link pointing at `blob/main` | `suite-check.yml`, as a **warning** until the fleet is fixed. Then make it an error |
 | Release or publish (PyPI OIDC) inside a reusable workflow | PyPI refuses it (its `job_workflow_ref` check). Each repo keeps a top-level `release.yml` from argus-pkg-template |
 | A secret-derived value echoed without `::add-mask::` first | **UNENFORCED** |
@@ -44,7 +45,8 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 ## Layout
 
 - `.github/workflows/python-ci.yml`: the reusable Python pipeline (uv, ruff, pytest, build).
-- `.github/workflows/suite-check.yml`: the reusable suite-map check, plus the ADR check (`adr/check.py`) for a repo with `docs/adr/`.
+- `.github/workflows/suite-check.yml`: the reusable suite-map check, plus the ADR checks: `adr/check.py` for a repo with `docs/adr/`, and `adr/decisions.py` on every PR.
+- `adr/decisions.py`: its triggers mirror argus-cortex SUITE.md's "ADRs" list. Change both together.
 - `.github/workflows/docs-check.yml`: the reusable docs check (CLI reference drift, published-docs hygiene).
 - `.github/workflows/suite-rules.yml`: the reusable suite-rules check.
 - `.github/workflows/bombadil.yml`: the reusable Bombadil UI check (static build, served locally). `bombadil-fixture/` + `bombadil-self-test.yml` prove it.

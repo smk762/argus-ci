@@ -1,0 +1,2 @@
+verdict: fail
+trigger: web/package.json: adds runtime dependency `zod`

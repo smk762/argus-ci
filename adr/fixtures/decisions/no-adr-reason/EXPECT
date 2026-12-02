@@ -1,0 +1,2 @@
+verdict: pass
+trigger: SUITE.md: changes the row for argus-widget

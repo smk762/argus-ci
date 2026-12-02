@@ -1,0 +1,2 @@
+verdict: fail
+trigger: .github/workflows/widget-ci.yml: adds reusable workflow input `extras`

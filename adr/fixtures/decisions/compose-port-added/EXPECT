@@ -1,0 +1,2 @@
+verdict: fail
+trigger: compose.yaml: adds port `9100:9100` to service `widget`

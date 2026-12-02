@@ -1,0 +1,12 @@
+{
+  "$defs": {
+    "Job": {
+      "properties": {
+        "widget_version": {
+          "default": "1.4",
+          "type": "string"
+        }
+      }
+    }
+  }
+}

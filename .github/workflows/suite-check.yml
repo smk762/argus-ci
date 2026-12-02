@@ -1,6 +1,11 @@
 # Checks that a repo is on the Argus suite map (argus-cortex SUITE.md) and that
 # its CLAUDE.md imports the map. Works for any repo (Python or UI): no toolchain.
 # On a release tag it also prints a reminder to confirm the repo's row is current.
+#
+# A repo with docs/adr/ also gets its architecture decision records checked (adr/check.py,
+# argus-cortex ADR-0001): well formed and indexed on every run, and on a pull request no
+# accepted ADR edited beyond its status and superseded-by. The script comes from argus-ci@v1
+# (argus-ci itself uses its own working copy, so a PR here tests its own change).
 name: suite-check
 
 on:
@@ -59,5 +64,43 @@ jobs:
             fail=1
           elif [ "$REF_TYPE" = "tag" ]; then
             echo "::notice title=Suite map::Releasing ${NAME} ${REF_NAME}. If this release changed a capability, endpoint, port, UI pairing or dependency, update its SUITE.md row in argus-cortex. Current row: ${row}"
+          fi
+          exit "$fail"
+
+  adr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the PR's merge base, for the immutability check
+          filter: blob:none
+          sparse-checkout: |
+            docs/adr
+            adr/check.py
+          sparse-checkout-cone-mode: false
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@v7
+        with:
+          repository: smk762/argus-ci
+          ref: v1
+          path: .argus-ci
+          sparse-checkout: adr/check.py
+          sparse-checkout-cone-mode: false
+      - name: Check docs/adr
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          if [ ! -d docs/adr ]; then
+            echo "No docs/adr/: nothing to check."
+            exit 0
+          fi
+          check=.argus-ci/adr/check.py
+          [ -f "$check" ] || check=adr/check.py
+          fail=0
+          python3 "$check" lint || fail=1
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 "$check" immutable --base "$(git merge-base "origin/$BASE_REF" HEAD)" || fail=1
           fi
           exit "$fail"

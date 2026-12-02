@@ -51,6 +51,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 - `.github/actions/indexnow/`: a composite action (not a workflow) that sends a static site's pages to IndexNow after a deploy. Its inputs are a public API like the workflows', but `check_workflows.py` doesn't check them: keep new inputs optional by hand.
 - `suite-rules/`: the catalogue (`catalogue.toml`), semgrep rules, fixtures, and `check.py`.
 - `scripts/check_workflows.py`: the hygiene and input-compatibility check.
+- `docs/adr/`: argus-ci's own decisions (MADR, argus-cortex ADR-0001). Check it before changing something that looks deliberate.
 
 ## Suite rules
 

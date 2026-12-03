@@ -1,2 +1,2 @@
 verdict: pass
-trigger: SUITE.md: changes the row for argus-widget
+trigger: SUITE.md: changes argus-widget's Port from `8100` to `8101`

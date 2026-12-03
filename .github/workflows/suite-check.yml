@@ -141,4 +141,5 @@ jobs:
           # The body as it is now: the event's copy is frozen, so an edited body needs only a re-run.
           body=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.body // ""' 2>/dev/null) || body=$EVENT_BODY
           printf '%s\n' "$body" > "$RUNNER_TEMP/pr-body.md"
-          python3 "$script" --base "$(git merge-base "origin/$BASE_REF" HEAD)" --body-file "$RUNNER_TEMP/pr-body.md"
+          python3 "$script" --base "$(git merge-base "origin/$BASE_REF" HEAD)" --repo "$REPO" \
+            --body-file "$RUNNER_TEMP/pr-body.md"

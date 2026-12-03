@@ -1,3 +1,3 @@
-Release row for 0.2.0.
+Moves off 8100, which argus-gadget took.
 
-no-adr: the row records a release; nothing was decided.
+no-adr: a port clash fix; the service is unchanged.

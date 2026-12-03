@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A pull request that makes a decision records it: it adds an ADR, cites one, or says why not (argus-ci#50).
 
-  decisions.py --base REF [--head REF] [--root DIR] (--body TEXT | --body-file FILE)
+  decisions.py --base REF [--head REF] [--root DIR] [--repo OWNER/NAME] (--body TEXT | --body-file FILE)
 
 The triggers, read from the diff between REF and HEAD (argus-cortex SUITE.md, "ADRs"):
 
@@ -11,11 +11,14 @@ The triggers, read from the diff between REF and HEAD (argus-cortex SUITE.md, "A
   (files under a tests/, test/, fixtures/ or testdata/ directory are test data and never trigger)
   * a wire schema's major version bumped: a `*_version` property's default or const in a `*schema*.json` whose major
     number goes up;
-  * a public module added or removed under `src/` (no path part starting with `_`), or a name removed from a
-    module's `__all__`;
+  * a public module removed under `src/` (no path part starting with `_`), or a name removed from a module's
+    `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports) adding a public
+    module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
+    ADR-0002), so adding one is a refactor, not a decision;
   * a "Must never happen" statement in CLAUDE.md removed or reworded (a new row, or a new "Enforced by", is not a
     change of mind);
-  * a repo's row in SUITE.md changed (`| **<repo>** | ...`);
+  * a repo's row in SUITE.md added or removed, or its Kind or Port changed (`| **<repo>** | kind | port | ... |`).
+    The description is updated on every release, and the decisions behind a release are checked in that repo;
   * a reusable workflow input added (`on.workflow_call.inputs` in .github/workflows/).
 
 The PR passes when it hits none, when it adds `docs/adr/NNNN-*.md`, when its body cites `ADR-NNNN`, or when its
@@ -231,12 +234,16 @@ def _all(text: str | None) -> set[str] | None:
     return None
 
 
-def public_api(path: str, old: str | None, new: str | None) -> list[str]:
+LIBRARIES = frozenset({"argus-cortex"})
+"""Repos whose modules other repos import: adding a public module there is a decision."""
+
+
+def public_api(path: str, old: str | None, new: str | None, *, library: bool = False) -> list[str]:
     module = _module(path)
     if module is None:
         return []
     if old is None:
-        return [f"{path}: adds public module `{module}`"]
+        return [f"{path}: adds public module `{module}`"] if library else []
     if new is None:
         return [f"{path}: removes public module `{module}`"]
     before, after = _all(old), _all(new)
@@ -267,11 +274,13 @@ def claude_md(path: str, old: str | None, new: str | None) -> list[str]:
             if n not in after]
 
 
-def _suite_rows(text: str | None) -> dict[str, str]:
-    rows = {}
+def _suite_rows(text: str | None) -> dict[str, tuple[str, str]]:
+    """Each repo row's (Kind, Port): the columns after the repo's name."""
+    rows: dict[str, tuple[str, str]] = {}
     for line in (text or "").split("\n"):
         if m := re.match(r"^\|\s*\*\*([^*]+)\*\*\s*\|", line):
-            rows.setdefault(m.group(1), line.strip())
+            cells = [" ".join(c.split()) for c in line.strip().strip("|").split("|")]
+            rows.setdefault(m.group(1), (cells[1] if len(cells) > 1 else "", cells[2] if len(cells) > 2 else ""))
     return rows
 
 
@@ -279,7 +288,13 @@ def suite_md(path: str, old: str | None, new: str | None) -> list[str]:
     if path != "SUITE.md":
         return []
     before, after = _suite_rows(old), _suite_rows(new)
-    return [f"{path}: changes the row for {r}" for r in sorted(set(before) | set(after)) if before.get(r) != after.get(r)]
+    out = [f"{path}: adds a row for {r}" for r in sorted(set(after) - set(before))]
+    out += [f"{path}: removes the row for {r}" for r in sorted(set(before) - set(after))]
+    for r in sorted(set(before) & set(after)):
+        for col, a, b in (("Kind", before[r][0], after[r][0]), ("Port", before[r][1], after[r][1])):
+            if a != b:
+                out.append(f"{path}: changes {r}'s {col} from `{a}` to `{b}`")
+    return out
 
 
 def workflow_inputs(path: str, old: str | None, new: str | None) -> list[str]:
@@ -295,7 +310,11 @@ def workflow_inputs(path: str, old: str | None, new: str | None) -> list[str]:
 
 
 DETECTORS: tuple[Callable[[str, str | None, str | None], list[str]], ...] = (
-    dependencies, compose, wire_schema, public_api, claude_md, suite_md, workflow_inputs)
+    dependencies, compose, wire_schema, claude_md, suite_md, workflow_inputs)
+
+
+def is_library(repo: str | None) -> bool:
+    return bool(repo) and repo.rsplit("/", 1)[-1] in LIBRARIES
 
 
 EXAMPLES = {"tests", "test", "fixtures", "testdata"}  # a compose file or schema here is test data, not the repo's
@@ -311,13 +330,19 @@ def relevant(path: str) -> bool:
             or (str(p.parent) == ".github/workflows" and p.suffix in (".yml", ".yaml")))
 
 
-def triggers(changes: list[Change]) -> list[str]:
-    return [t for path, old, new in changes if relevant(path) for d in DETECTORS for t in d(path, old, new)]
+def triggers(changes: list[Change], repo: str | None = None) -> list[str]:
+    library = is_library(repo)
+    out = []
+    for path, old, new in changes:
+        if relevant(path):
+            out += [t for d in DETECTORS for t in d(path, old, new)]
+            out += public_api(path, old, new, library=library)
+    return out
 
 
-def verdict(changes: list[Change], body: str) -> tuple[bool, list[str], str]:
-    """(passes, the triggers hit, how it passes or why it fails)."""
-    hit = triggers(changes)
+def verdict(changes: list[Change], body: str, repo: str | None = None) -> tuple[bool, list[str], str]:
+    """(passes, the triggers hit, how it passes or why it fails). *repo* (OWNER/NAME) decides library rules."""
+    hit = triggers(changes, repo)
     if not hit:
         return True, hit, "no decision triggers"
     added = [p for p, old, new in changes if old is None and new is not None and ADR_FILE.match(p)]
@@ -366,12 +391,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--root", type=Path, default=Path("."))
     ap.add_argument("--base", required=True)
     ap.add_argument("--head", default="HEAD")
+    ap.add_argument("--repo", help="OWNER/NAME of the repo; a library (argus-cortex) also triggers on new modules")
     body = ap.add_mutually_exclusive_group(required=True)
     body.add_argument("--body", help="the pull request's body")
     body.add_argument("--body-file", type=Path)
     args = ap.parse_args(argv)
     text = args.body if args.body is not None else args.body_file.read_text(encoding="utf-8")
-    ok, hit, why = verdict(git_changes(args.root, args.base, args.head), text)
+    ok, hit, why = verdict(git_changes(args.root, args.base, args.head), text, args.repo)
     for t in hit:
         print(f"  {t}")
     if not hit:

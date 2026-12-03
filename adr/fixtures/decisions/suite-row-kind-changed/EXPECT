@@ -1,0 +1,2 @@
+verdict: fail
+trigger: SUITE.md: changes argus-widget's Kind from `service` to `CLI + service`

@@ -4,7 +4,7 @@
 
 | Repo | Kind | Port | What |
 |---|---|---|---|
-| **argus-widget** | service | 8100 | Makes widgets (0.2.0). |
+| **argus-widget** | service | 8101 | Makes widgets. |
 
 ## Need it? Use it
 

@@ -34,7 +34,8 @@ class FixturePrs(unittest.TestCase):
             with self.subTest(case.name):
                 verdict, want = expect(case)
                 changes = decisions.dir_changes(case / "base", case / "head")
-                ok, hit, why = decisions.verdict(changes, (case / "BODY").read_text())
+                repo = (case / "REPO").read_text().strip() if (case / "REPO").is_file() else None
+                ok, hit, why = decisions.verdict(changes, (case / "BODY").read_text(), repo)
                 self.assertEqual("pass" if ok else "fail", verdict, f"{case.name}: {why}; triggers {hit}")
                 self.assertEqual(sorted(hit), sorted(want), case.name)
 
@@ -67,6 +68,14 @@ class FixturePrs(unittest.TestCase):
             code, out = run("Adds httpx.\n\nno-adr: a test fixture")
             self.assertEqual(code, 0)
             self.assertIn("::notice title=No ADR::no-adr: a test fixture", out)
+
+
+class Library(unittest.TestCase):
+    def test_only_cortex_is_a_library(self):
+        self.assertTrue(decisions.is_library("smk762/argus-cortex"))
+        self.assertTrue(decisions.is_library("argus-cortex"))
+        self.assertFalse(decisions.is_library("smk762/argus-curator"))
+        self.assertFalse(decisions.is_library(None))
 
 
 class Yaml(unittest.TestCase):

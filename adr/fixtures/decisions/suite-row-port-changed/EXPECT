@@ -1,0 +1,2 @@
+verdict: fail
+trigger: SUITE.md: changes argus-widget's Port from `8100` to `8100 (9100 metrics)`

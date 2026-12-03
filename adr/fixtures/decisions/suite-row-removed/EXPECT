@@ -1,0 +1,2 @@
+verdict: fail
+trigger: SUITE.md: removes the row for argus-widget

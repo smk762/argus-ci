@@ -106,11 +106,13 @@ their changes were checked on `dev`. A PR hits a trigger when it:
 - adds a compose service, or a port to one, in a `*compose*.yml` / `.yaml` file;
 - bumps a wire schema's major version: a `*_version` property's `default` or `const` in a
   `*schema*.json`;
-- adds or removes a public module under `src/` (no path part starting with `_`), or removes a name from a
-  module's `__all__`;
+- removes a public module under `src/` (no path part starting with `_`), or removes a name from a module's
+  `__all__`. In argus-cortex, the one library repo, adding a public module counts too: every stage imports cortex.
+  A service's modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
 - removes or rewords a "Must never happen" statement in `CLAUDE.md`. A new row, or a change to how a row
   is enforced, isn't a change of mind;
-- changes a repo's row in `SUITE.md` (`| **<repo>** |`);
+- adds or removes a repo's row in `SUITE.md`, or changes its Kind or Port column. The description changes on
+  every release and doesn't count;
 - adds a reusable workflow input.
 
 Files under a `tests/`, `test/`, `fixtures/` or `testdata/` directory never trigger. A PR that hits one

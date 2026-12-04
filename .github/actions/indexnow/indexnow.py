@@ -59,10 +59,10 @@ def urls(root: Path, site: str) -> list[str]:
         if href:
             # A relative (`/x/`) or scheme-relative (`//host/x`) canonical is resolved against the page, so it is
             # submitted as the absolute URL IndexNow needs; hosts compare case-insensitively.
-            canonical = urljoin(url, htmllib.unescape(href.group(1)))
-            if urlsplit(canonical).netloc.lower() != host:
+            parts = urlsplit(urljoin(url, htmllib.unescape(href.group(1))))
+            if parts.netloc.lower() != host:
                 continue
-            url = canonical
+            url = parts._replace(netloc=parts.netloc.lower()).geturl()  # one URL per page, on the `host` field's host
         found.add(url)
     return sorted(found)[:MAX_URLS]
 

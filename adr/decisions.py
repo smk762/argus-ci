@@ -10,7 +10,8 @@ The triggers, read from the diff between REF and HEAD (this list is their only s
   * a compose service or a port added, in a `*compose*.yml` / `.yaml` file;
   (files under a tests/, test/, fixtures/ or testdata/ directory are test data and never trigger)
   * a wire schema's major version bumped: a `*_version` property's default or const in a `*schema*.json` whose major
-    number goes up;
+    number goes up. Within a list (`oneOf` branches) a major counts as bumped when it goes away and a higher one is
+    there; a branch added beside the old ones, or the branches reordered, is not a bump;
   * a public module removed under `src/` (no path part starting with `_`), or a name removed from a module's
     `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports) adding a public
     module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
@@ -204,12 +205,14 @@ def compose(path: str, old: str | None, new: str | None) -> list[str]:
     return out
 
 
-def _versions(text: str | None) -> dict[str, str]:
+def _versions(text: str | None) -> dict[str, list[str]]:
+    """Each `*_version` field's values, by path. A list's items share one path (`*`): `oneOf` branches carry no
+    stable identity, so they are compared as a set, and adding or reordering one is not mistaken for a bump."""
     try:
         doc = json.loads(text) if text else None
     except json.JSONDecodeError:
         return {}
-    found: dict[str, str] = {}
+    found: dict[str, list[str]] = {}
 
     def walk(node: object, where: str) -> None:
         if isinstance(node, dict):
@@ -217,11 +220,11 @@ def _versions(text: str | None) -> dict[str, str]:
                 if k.endswith("_version") and isinstance(v, dict):
                     value = v.get("const", v.get("default"))
                     if isinstance(value, str):
-                        found[f"{where}/{k}"] = value
+                        found.setdefault(f"{where}/{k}", []).append(value)
                 walk(v, f"{where}/{k}")
         elif isinstance(node, list):
-            for i, v in enumerate(node):  # `oneOf` branches each keep their own version
-                walk(v, f"{where}/{i}")
+            for v in node:
+                walk(v, f"{where}/*")
 
     walk(doc, "")
     return found
@@ -232,15 +235,34 @@ def _major(version: str) -> int | None:
     return int(m.group(1)) if m else None
 
 
+def _without(items: list[int], others: list[int]) -> list[int]:
+    """*items* less *others*, counting repeats (a multiset difference)."""
+    rest = list(others)
+    out = []
+    for i in items:
+        if i in rest:
+            rest.remove(i)
+        else:
+            out.append(i)
+    return out
+
+
 def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
     if not (path.endswith(".json") and "schema" in PurePosixPath(path).name) or old is None or new is None:
         return []
     before, after = _versions(old), _versions(new)
     bumped = {}
-    for where, v in after.items():
-        a, b = _major(before.get(where, "")), _major(v)
-        if a is not None and b is not None and b > a:
-            bumped[where] = (before[where], v)
+    for where, new_values in after.items():
+        # A major that went away while a higher one is there is a bump; a branch added beside the old one is not.
+        olds = [(m, v) for v in before.get(where, []) if (m := _major(v)) is not None]
+        news = [(m, v) for v in new_values if (m := _major(v)) is not None]
+        removed = _without([m for m, _ in olds], [m for m, _ in news])
+        added = _without([m for m, _ in news], [m for m, _ in olds])
+        for a in sorted(removed):
+            higher = sorted(m for m in added if m > a) or sorted(m for m, _ in news if m > a)
+            if higher:
+                bumped[where] = (next(v for m, v in olds if m == a), next(v for m, v in news if m == higher[0]))
+                break
     leaves = [w.rsplit("/", 1)[-1] for w in bumped]
 
     def name(where: str) -> str:  # the property's name, or its whole path when two bumped ones share it
@@ -283,28 +305,34 @@ def _all(text: str | None) -> set[str] | None:
         return isinstance(node, ast.Name) and node.id == "__all__"
 
     exports: set[str] | None = None
-    for node in tree.body:  # every top-level assignment, `+=`, `.extend()`, `.append()` and `.remove()`, in order
+    # Every top-level assignment, `+=`, `.extend()`, `.append()`, `.insert()` and `.remove()`, in order. A mutation
+    # that can't be followed (`+= sub.__all__`, `.clear()`) keeps the names read so far: names dropped from the
+    # literal assignment are still removals.
+    for node in tree.body:
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(is_all(t) for t in targets):
-                if (exports := names(node.value)) is None:
-                    return None
+            if any(is_all(t) for t in targets) and node.value is not None:  # `__all__: list[str]` declares only
+                if (value := names(node.value)) is not None:
+                    exports = value
+                elif exports is None:
+                    return None  # the first assignment isn't a literal: the export set is unknown
         elif isinstance(node, ast.AugAssign) and is_all(node.target):
-            added = names(node.value)
-            if exports is None or added is None or not isinstance(node.op, ast.Add):
+            if exports is None:
                 return None
-            exports |= added
+            if isinstance(node.op, ast.Add) and (added := names(node.value)) is not None:
+                exports |= added
         elif (isinstance(node, ast.Expr) and isinstance(call := node.value, ast.Call)
               and isinstance(call.func, ast.Attribute) and is_all(call.func.value)):
-            if exports is None or len(call.args) != 1 or call.keywords:
+            if exports is None:
                 return None
-            arg = call.args[0]
-            if call.func.attr == "extend" and (added := names(arg)) is not None:
+            arg = call.args[-1] if call.args and not call.keywords else None
+            text = arg.value if isinstance(arg, ast.Constant) and isinstance(arg.value, str) else None
+            if call.func.attr == "extend" and len(call.args) == 1 and (added := names(arg)) is not None:
                 exports |= added
-            elif call.func.attr in ("append", "remove") and isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                (exports.add if call.func.attr == "append" else exports.discard)(arg.value)
-            else:
-                return None  # a mutation we can't follow: the export set is unknown
+            elif text is not None and (call.func.attr, len(call.args)) in (("append", 1), ("insert", 2)):
+                exports.add(text)
+            elif text is not None and (call.func.attr, len(call.args)) == ("remove", 1):
+                exports.discard(text)
     return exports
 
 
@@ -332,14 +360,21 @@ RULE_DOCS = ("CLAUDE.md", "INVARIANTS.md")
 def _nevers(text: str | None, *, any_heading: bool = False) -> list[str]:
     """The first cell of each row of the "Must never happen" table: what must never happen. INVARIANTS.md holds
     only that table, under whatever heading (*any_heading*)."""
-    rows, inside = [], any_heading
+    rows, inside, after_row = [], any_heading, False
     for line in (text or "").split("\n"):
         if re.match(r"^#{1,6}\s", line):
-            inside = any_heading or "must never happen" in line.lower()
+            inside, after_row = any_heading or "must never happen" in line.lower(), False
             continue
-        if inside and line.startswith("|") and not re.match(r"^\|[\s:|-]+\|?\s*$", line):
+        if not (inside and line.startswith("|")):
+            after_row = False
+        elif re.match(r"^\|[\s:|-]+\|?\s*$", line):
+            if after_row:
+                rows.pop()  # the row before each table's `|---|` is its header
+            after_row = False
+        else:
             rows.append(" ".join(line.strip().strip("|").split("|")[0].split()))
-    return rows[1:]  # the first row is the header
+            after_row = True
+    return rows
 
 
 def must_never(changes: list[Change]) -> list[str]:

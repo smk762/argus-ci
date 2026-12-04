@@ -128,17 +128,64 @@ class WireSchema(unittest.TestCase):
         got = decisions.wire_schema("w.schema.json", self.schema("1.0", "3.0"), self.schema("2.0", "3.0"))
         self.assertEqual(len(got), 2, got)
 
+    @staticmethod
+    def branches(*versions: str) -> str:
+        return json.dumps({"oneOf": [{"properties": {"wire_version": {"const": v}}} for v in versions]})
+
+    def test_a_branch_added_before_another_is_not_a_bump(self):
+        # Keyed by index, the new 3.0 branch was compared with the old 2.0 one.
+        self.assertEqual(decisions.wire_schema("w.schema.json", self.branches("2.0"), self.branches("3.0", "2.0")), [])
+
+    def test_reordered_branches_are_not_a_bump(self):
+        self.assertEqual(
+            decisions.wire_schema("w.schema.json", self.branches("1.0", "2.0"), self.branches("2.0", "1.0")), [])
+
+    def test_a_dropped_older_branch_is_a_bump(self):
+        # Keyed by index, branch 0 (2.0) matched and the dropped 1.0 branch compared with nothing.
+        self.assertEqual(decisions.wire_schema("w.schema.json", self.branches("2.0", "1.0"), self.branches("2.0")),
+                         ["w.schema.json: `wire_version` major version 1.0 -> 2.0"])
+
+    def test_a_minor_change_in_a_branch_is_not_a_bump(self):
+        self.assertEqual(
+            decisions.wire_schema("w.schema.json", self.branches("2.0", "1.0"), self.branches("2.1", "1.1")), [])
+
 
 class All(unittest.TestCase):
     def test_later_mutations_count(self):
         src = '__all__ = ["a"]\n__all__ += ["b"]\n__all__.extend(("c",))\n__all__.append("d")\n__all__.remove("a")\n'
         self.assertEqual(decisions._all(src), {"b", "c", "d"})
-        self.assertIsNone(decisions._all('__all__ = ["a"]\n__all__ += other\n'))
+
+    def test_a_mutation_it_cannot_follow_keeps_the_names_read(self):
+        for tail in ("__all__ += _sub.__all__\n", "__all__.sort()\n", "__all__.extend(other)\n",
+                     "__all__ = __all__ + more\n", "__all__.clear()\n"):
+            with self.subTest(tail):
+                self.assertEqual(decisions._all(f'__all__ = ["a", "b"]\n{tail}'), {"a", "b"})
+        self.assertEqual(decisions._all('__all__: list[str]\n__all__ = ["a"]\n__all__.insert(0, "b")\n'), {"a", "b"})
+
+    def test_a_name_removed_beside_an_opaque_mutation_is_reported(self):
+        old = '__all__ = ["a", "b"]\n__all__ += _sub.__all__\n'
+        new = '__all__ = ["a"]\n__all__ += _sub.__all__\n'
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", old, new),
+                         ["src/pkg/mod.py: removes `b` from `pkg.mod.__all__`"])
 
     def test_a_non_list_all_is_unknown(self):
         for src in ("__all__ = None\n", "__all__ = 5\n", '__all__ = ("name")\n', "__all__ = {[1]}\n"):
             with self.subTest(src):
                 self.assertIsNone(decisions._all(src))
+
+
+class Nevers(unittest.TestCase):
+    def test_each_tables_header_is_dropped(self):
+        doc = ("# Invariants\n\n## Runtime\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n\n"
+               "## CI\n\n| Never | Enforced by |\n|---|---|\n| A red main | `t2` |\n")
+        self.assertEqual(decisions._nevers(doc, any_heading=True), ["A leak", "A red main"])
+
+    def test_dropping_a_second_table_is_a_trigger_per_row_only(self):
+        old = ("# Invariants\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n\n"
+               "## More\n\n| Rule | Enforced by |\n|---|---|\n| A red main | `t2` |\n")
+        new = "# Invariants\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n"
+        self.assertEqual(decisions.must_never([("INVARIANTS.md", old, new)]),
+                         ['INVARIANTS.md: removes or rewords the "Must never happen" row "A red main"'])
 
 
 class Changes(unittest.TestCase):

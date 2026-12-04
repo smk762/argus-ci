@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import shutil
 import subprocess
 import sys
@@ -83,6 +84,90 @@ class Yaml(unittest.TestCase):
         keys, items = decisions.yaml_entries('"on":\n  workflow_call:\n    inputs: {}\nports: ["80:80", 443]\n')
         self.assertIn(("on", "workflow_call", "inputs"), keys)
         self.assertEqual({i for p, i in items if p == ("ports",)}, {"80:80", "443"})
+
+    def test_quoted_commas_escaped_quotes_and_apostrophes(self):
+        keys, items = decisions.yaml_entries(
+            'tags: ["a, b", c]\n'
+            'title: "use \\"x\\" # not a comment"\n'
+            "note: Don't vendor  # ports: [9]\n")
+        self.assertEqual({i for p, i in items if p == ("tags",)}, {"a, b", "c"})
+        self.assertEqual(decisions._strip_comment('title: "use \\"x\\" # not a comment"'),
+                         'title: "use \\"x\\" # not a comment"')
+        self.assertEqual(decisions._strip_comment("note: Don't vendor  # ports: [9]"), "note: Don't vendor")
+        self.assertNotIn(("note",), {p for p, _ in items})
+
+    def test_a_block_scalar_in_a_list_item_is_skipped(self):
+        keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
+        self.assertEqual(keys, {("steps",), ("steps", "run")})
+        self.assertEqual({i for _, i in items}, {"run: |", "|"})
+
+    def test_a_mapping_in_a_list_item_keeps_its_keys_together(self):
+        keys, _ = decisions.yaml_entries("jobs:\n  - name: foo\n    value: bar\n    with:\n      x: 1\n")
+        self.assertEqual(keys, {("jobs",), ("jobs", "name"), ("jobs", "value"), ("jobs", "with"),
+                                ("jobs", "with", "x")})
+
+    def test_an_anchor_or_tag_still_opens_a_mapping(self):
+        keys, _ = decisions.yaml_entries("defaults: &defaults\n  a: 1\nbase: !!map\n  b: 2\n")
+        self.assertTrue({("defaults", "a"), ("base", "b")} <= keys, keys)
+
+
+class WireSchema(unittest.TestCase):
+    @staticmethod
+    def schema(*versions: str) -> str:
+        return json.dumps({"oneOf": [{"properties": {"schema_version": {"const": v}}} for v in versions],
+                           "definitions": {"caption": {"properties": {"schema_version": {"const": versions[0]}}}}})
+
+    def test_branches_of_a_list_keep_their_own_versions(self):
+        # On one shared path the last branch (unchanged) would hide the first's bump.
+        old = json.dumps({"oneOf": [{"properties": {"schema_version": {"const": "1.0"}}}] * 2})
+        new = json.dumps({"oneOf": [{"properties": {"schema_version": {"const": v}}} for v in ("2.0", "1.0")]})
+        self.assertEqual(decisions.wire_schema("w.schema.json", old, new),
+                         ["w.schema.json: `schema_version` major version 1.0 -> 2.0"])
+
+    def test_every_bumped_field_is_reported(self):
+        got = decisions.wire_schema("w.schema.json", self.schema("1.0", "3.0"), self.schema("2.0", "3.0"))
+        self.assertEqual(len(got), 2, got)
+
+
+class All(unittest.TestCase):
+    def test_later_mutations_count(self):
+        src = '__all__ = ["a"]\n__all__ += ["b"]\n__all__.extend(("c",))\n__all__.append("d")\n__all__.remove("a")\n'
+        self.assertEqual(decisions._all(src), {"b", "c", "d"})
+        self.assertIsNone(decisions._all('__all__ = ["a"]\n__all__ += other\n'))
+
+    def test_a_non_list_all_is_unknown(self):
+        for src in ("__all__ = None\n", "__all__ = 5\n", '__all__ = ("name")\n', "__all__ = {[1]}\n"):
+            with self.subTest(src):
+                self.assertIsNone(decisions._all(src))
+
+
+class Changes(unittest.TestCase):
+    def test_a_symlink_is_compared_by_its_target_not_read_through(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, head, secret = Path(tmp, "base"), Path(tmp, "head"), Path(tmp, "secret.txt")
+            base.mkdir()
+            (head / "d").mkdir(parents=True)
+            secret.write_text("GITHUB_TOKEN=x")
+            (head / "SUITE.md").symlink_to(secret)
+            (head / "linked").symlink_to(Path(tmp))
+            got = dict((p, new) for p, _, new in decisions.dir_changes(base, head))
+            self.assertEqual(got, {"SUITE.md": str(secret), "linked": tmp})
+
+    def test_git_paths_that_need_quoting_are_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args: str) -> None:
+                subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                               check=True, capture_output=True)
+
+            git("init", "-q")
+            Path(tmp, "pyproject.toml").write_text('[project]\ndependencies = []\n')
+            git("add", ".")
+            git("commit", "-qm", "base")
+            Path(tmp, "sch\u00e9ma.schema.json").write_text("{}")
+            git("add", ".")
+            git("commit", "-qm", "head")
+            got = decisions.git_changes(Path(tmp), "HEAD~1", "HEAD")
+            self.assertEqual(got, [("sch\u00e9ma.schema.json", None, "{}")])
 
 
 if __name__ == "__main__":

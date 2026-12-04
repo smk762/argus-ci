@@ -346,10 +346,18 @@ class Generate(unittest.TestCase):
         guard = _generate._guard(["$X not in $C"], "c")
         # Not its own body, where the check failed, and not once $X is assigned again.
         self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n", guard)
-        self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n"
-                      "              ...\n              $X = $V\n              ...\n", guard)
+        # The reassignment's range starts at `$X = $V`, not at the guard: a use between the two keeps the guard.
+        self.assertIn("- pattern-not:\n              patterns:\n                - pattern-either:\n"
+                      "                    - pattern-inside: |\n                        if $X not in $C:\n"
+                      "                            ...\n                        ...\n                        $X = $V\n"
+                      "                        ...\n", guard)
+        self.assertIn("                - pattern-inside: |\n                    $X = $V\n                    ...\n"
+                      "                - pattern: $X\n", guard)
+        self.assertNotIn("...\n              ...\n              $X = $V\n              ...\n", guard)
+        self.assertEqual(guard.count("- pattern-not:\n"), 1)  # one formula for every form: each costs a whole-file pass
         for form in _generate._GUARD_FORMS:
-            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 2)
+            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 1)
+            self.assertEqual(guard.count("- pattern-inside: |\n                        " + form.format(c="$X not in $C") + "\n"), 1)
 
     def test_request_method_takes_the_url_second(self):
         sinks = _generate.URL_SINKS
@@ -392,6 +400,59 @@ class Generate(unittest.TestCase):
         self.assertEqual(args('"https://{1}/users/{0}"'), [1])
         self.assertEqual(args('"https://api.example.com/orgs/{}"'), [])
         self.assertEqual(args('"/orgs/{}"'), [])
+
+    def test_the_authority_ends_at_a_query_or_fragment(self):
+        import re
+        hole = [re.compile(_generate._unpinned_fstring(k)) for k in range(_generate._HOLES)]
+        for s in ('f"https://api.example.com?next={url}"', 'f"https://example.com#{frag}"'):
+            self.assertFalse(any(rx.search(s) for rx in hole), s)
+        self.assertFalse([i for i in range(_generate._HOLES) if re.match(_generate._unpinned_format(i), '"https://x.com?{}"')])
+        self.assertTrue(re.match(_generate._PINNED_PREFIX, '"https://api.example.com?q="'))
+
+    def test_auto_fields_with_attribute_or_index_access_count(self):
+        import re
+
+        def args(s):
+            return [i for i in range(_generate._HOLES) if re.match(_generate._unpinned_format(i), s)]
+
+        self.assertEqual(args('"https://{[host]}/x"'), [0])
+        self.assertEqual(args('"{.netloc}/users"'), [0])
+        self.assertEqual(args('"https://{!s}.{[h]}/x"'), [0, 1])
+
+    def test_named_fields_take_no_positional_argument(self):
+        import re
+
+        def args(s):
+            return [i for i in range(_generate._HOLES) if re.match(_generate._unpinned_format(i), s)]
+
+        self.assertEqual(args('"{scheme}://{}/x"'), [0])
+        self.assertEqual(args('"https://{sub}.{}.{}/x"'), [0, 1])
+
+    def test_a_keyword_that_fills_the_host_is_a_sink(self):
+        import re
+        kw = [re.compile(_generate._unpinned_keyword(k)) for k in range(_generate._HOLES)]
+
+        def bound(call):
+            return sorted({m.group("U") for rx in kw if (m := rx.search(call))})
+
+        self.assertEqual(bound('"https://{host}/api/{id}".format(id=uid, host=h)'), ["h"])
+        self.assertEqual(bound('"https://{sub}.{host}/x".format(sub=a, host=req.host)'), ["a", "req.host"])
+        self.assertEqual(bound('"https://{host}/users/{uid}".format(host=PEER, uid=u)'), ["PEER"])
+        self.assertEqual(bound('"https://api.example.com/{uid}".format(uid=u)'), [])
+        self.assertEqual(re.search(_generate._UNPINNED_KWARGS, '"https://{host}/api".format(**params)').group("U"), "params")
+        self.assertIsNone(re.search(_generate._UNPINNED_KWARGS, '"https://api.example.com/{id}".format(**params)'))
+        sinks = _generate.URL_SINKS
+        self.assertIn(json.dumps(_generate._unpinned_keyword(0)), sinks)
+        self.assertIn(json.dumps(_generate._UNPINNED_KWARGS), sinks)
+
+    def test_holes_past_the_ones_told_apart_still_sink(self):
+        import re
+        self.assertTrue(re.search(_generate._OVERFLOW_FSTRING, 'f"https://{a}{b}{c}{d}{host}/x"'))
+        self.assertFalse(re.search(_generate._OVERFLOW_FSTRING, 'f"https://{a}{b}{c}{host}/x/{e}"'))
+        self.assertTrue(re.match(_generate._OVERFLOW_FORMAT, '"{}{}{}{}://{}/"'))
+        self.assertFalse(re.match(_generate._OVERFLOW_FORMAT, '"https://api.example.com/{}/{}/{}/{}/{}"'))
+        self.assertIn(json.dumps(_generate._OVERFLOW_FSTRING), _generate.URL_SINKS)
+        self.assertIn(json.dumps(_generate._OVERFLOW_FORMAT), _generate.URL_SINKS)
 
     def test_urlopen_keyword_is_a_sink(self):
         sinks = _generate.URL_SINKS

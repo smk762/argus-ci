@@ -32,6 +32,7 @@ import argparse
 import ast
 import fnmatch
 import json
+import os
 import re
 import subprocess
 import sys
@@ -51,12 +52,24 @@ Change = tuple[str, str | None, str | None]  # path, text at base (None: added),
 _KEY = re.compile(r"""^(?:"([^"]+)"|'([^']+)'|([^\s"'#:][^:#]*?))\s*:(?:\s+(.*))?$""")
 
 
+def _opens_scalar(s: str, i: int) -> bool:
+    """Whether a quote at s[i] starts a quoted scalar: at the start of a value (after `key: `, `- `, `[`, `{` or
+    `,`), not mid-word as the apostrophe in `Don't`."""
+    before = s[:i].rstrip()
+    return (not before or before[-1] in "[{," or (before[-1] in ":-" and i > len(before))) if i else True
+
+
 def _strip_comment(s: str) -> str:
-    out, quote = [], None
+    out, quote, escaped = [], None, False
     for i, ch in enumerate(s):
         if quote:
-            quote = None if ch == quote else quote
-        elif ch in "\"'":
+            if escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True  # `\"` inside a double-quoted scalar is a quote, not its end
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'" and _opens_scalar(s, i):
             quote = ch
         elif ch == "#" and (i == 0 or s[i - 1].isspace()):
             break
@@ -65,8 +78,28 @@ def _strip_comment(s: str) -> str:
 
 
 def _flow_items(rest: str) -> list[str]:
-    inner = rest.strip()[1:-1]
-    return [x.strip().strip("\"'") for x in inner.split(",") if x.strip()]
+    """The items of a flow sequence `[a, "b, c"]`: a comma inside quotes doesn't split an item."""
+    items, cur, quote, escaped = [], [], None, False
+    for ch in rest.strip()[1:-1]:
+        if quote:
+            if escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'" and not "".join(cur).strip():
+            quote = ch
+        elif ch == ",":
+            items.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    items.append("".join(cur))
+    return [x.strip().strip("\"'") for x in items if x.strip()]
+
+
+_PROPS = re.compile(r"^(?:[&!]\S*\s*)+")  # a node's anchor (`&defaults`) and tag (`!!map`), before its value
 
 
 def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, ...], str]]]:
@@ -92,12 +125,17 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
                 stack.pop()
             value = s[1:].strip()
             items.add((tuple(k for _, k in stack), value.strip("\"'")))
-            continue
+            if not _KEY.match(value):
+                if _PROPS.sub("", value)[:1] in ("|", ">"):
+                    block_indent = indent
+                continue
+            # `- name: x` starts a mapping: `name` is a key at the item's content column, as its siblings are.
+            indent, s = indent + len(s) - len(value), value
         m = _KEY.match(s)
         if not m:
             continue
         key = next(g for g in m.groups()[:3] if g is not None).strip()
-        rest = (m.group(4) or "").strip()
+        rest = _PROPS.sub("", (m.group(4) or "").strip())
         while stack and stack[-1][0] >= indent:
             stack.pop()
         path = (*(k for _, k in stack), key)
@@ -182,8 +220,8 @@ def _versions(text: str | None) -> dict[str, str]:
                         found[f"{where}/{k}"] = value
                 walk(v, f"{where}/{k}")
         elif isinstance(node, list):
-            for v in node:
-                walk(v, where)
+            for i, v in enumerate(node):  # `oneOf` branches each keep their own version
+                walk(v, f"{where}/{i}")
 
     walk(doc, "")
     return found
@@ -202,8 +240,14 @@ def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
     for where, v in after.items():
         a, b = _major(before.get(where, "")), _major(v)
         if a is not None and b is not None and b > a:
-            bumped[where.rsplit("/", 1)[-1]] = (before[where], v)
-    return [f"{path}: `{k}` major version {a} -> {b}" for k, (a, b) in sorted(bumped.items())]
+            bumped[where] = (before[where], v)
+    leaves = [w.rsplit("/", 1)[-1] for w in bumped]
+
+    def name(where: str) -> str:  # the property's name, or its whole path when two bumped ones share it
+        leaf = where.rsplit("/", 1)[-1]
+        return leaf if leaves.count(leaf) == 1 else where.lstrip("/")
+
+    return [f"{path}: `{name(w)}` major version {a} -> {b}" for w, (a, b) in sorted(bumped.items())]
 
 
 def _module(path: str) -> str | None:
@@ -224,15 +268,44 @@ def _all(text: str | None) -> set[str] | None:
         tree = ast.parse(text)
     except SyntaxError:
         return None
-    for node in tree.body:
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target] if isinstance(node, ast.AnnAssign) else []
-        if any(isinstance(t, ast.Name) and t.id == "__all__" for t in targets) and node.value is not None:
-            try:
-                value = ast.literal_eval(node.value)
-            except ValueError:
+
+    def names(node: ast.expr | None) -> set[str] | None:
+        """A literal list, tuple or set of strings, or None when *node* is anything else."""
+        try:
+            value = ast.literal_eval(node) if node is not None else None
+        except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+            return None
+        if not isinstance(value, (list, tuple, set)) or not all(isinstance(v, str) for v in value):
+            return None
+        return set(value)
+
+    def is_all(node: ast.expr) -> bool:
+        return isinstance(node, ast.Name) and node.id == "__all__"
+
+    exports: set[str] | None = None
+    for node in tree.body:  # every top-level assignment, `+=`, `.extend()`, `.append()` and `.remove()`, in order
+        if isinstance(node, (ast.Assign, ast.AnnAssign)):
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if any(is_all(t) for t in targets):
+                if (exports := names(node.value)) is None:
+                    return None
+        elif isinstance(node, ast.AugAssign) and is_all(node.target):
+            added = names(node.value)
+            if exports is None or added is None or not isinstance(node.op, ast.Add):
                 return None
-            return {v for v in value if isinstance(v, str)}
-    return None
+            exports |= added
+        elif (isinstance(node, ast.Expr) and isinstance(call := node.value, ast.Call)
+              and isinstance(call.func, ast.Attribute) and is_all(call.func.value)):
+            if exports is None or len(call.args) != 1 or call.keywords:
+                return None
+            arg = call.args[0]
+            if call.func.attr == "extend" and (added := names(arg)) is not None:
+                exports |= added
+            elif call.func.attr in ("append", "remove") and isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                (exports.add if call.func.attr == "append" else exports.discard)(arg.value)
+            else:
+                return None  # a mutation we can't follow: the export set is unknown
+    return exports
 
 
 LIBRARIES = frozenset({"argus-cortex"})
@@ -381,22 +454,30 @@ def git_changes(root: Path, base: str, head: str) -> list[Change]:
         return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else None
 
     changes: list[Change] = []
-    for line in (git("diff", "--no-renames", "--name-status", base, head) or "").split("\n"):
-        status, _, name = line.partition("\t")
+    # -z: each path comes raw (`café.md`, not `"caf\303\251.md"`), as `status NUL path NUL`.
+    fields = (git("diff", "-z", "--no-renames", "--name-status", base, head) or "").split("\0")
+    for status, name in zip(fields[0::2], fields[1::2]):
         if not name:
             continue
         if not relevant(name) and not ADR_FILE.match(name):
             changes.append((name, "", ""))  # changed, contents not needed
             continue
-        changes.append((name, None if status.startswith("A") else git("show", f"{base}:{name}", ok=True),
-                        None if status.startswith("D") else git("show", f"{head}:{name}", ok=True)))
+        # The diff says which side has the file, so a failed `git show` is an error, not an absent file.
+        changes.append((name, None if status.startswith("A") else git("show", f"{base}:{name}"),
+                        None if status.startswith("D") else git("show", f"{head}:{name}")))
     return changes
 
 
 def dir_changes(base: Path, head: Path) -> list[Change]:
     def files(d: Path) -> dict[str, str]:
-        return {p.relative_to(d).as_posix(): p.read_text(encoding="utf-8", errors="replace")
-                for p in d.rglob("*") if p.is_file()}
+        # A symlink is its target's name, as git stores it: reading through one would read outside the checkout.
+        out = {}
+        for dirpath, dirnames, filenames in os.walk(d):  # os.walk doesn't descend into a symlinked directory
+            for name in filenames + [n for n in dirnames if os.path.islink(os.path.join(dirpath, n))]:
+                p = Path(dirpath, name)
+                out[p.relative_to(d).as_posix()] = (os.readlink(p) if p.is_symlink()
+                                                    else p.read_text(encoding="utf-8", errors="replace"))
+        return out
 
     a, b = files(base), files(head)
     return [(p, a.get(p), b.get(p)) for p in sorted(set(a) | set(b)) if a.get(p) != b.get(p)]

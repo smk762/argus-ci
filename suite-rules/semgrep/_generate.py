@@ -86,10 +86,13 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
     """
     out = [f"      # {comment}", "      - patterns:", "          - pattern-either:"]
     after = []
-    # Only the code after `X = other` loses the guard. As one sequence pattern (`if ...: ... / $X = $V / ...`) its
-    # range would start at the `if`, and clear the uses between the guard and the assignment too, so the range
-    # starts at the assignment: the same `$X = $V` that follows the guard. One formula for every form keeps it cheap.
+    # Only the code after `X = other` loses the guard. `if ...: ... / ... / $X = $V / ...` finds an assignment after
+    # the guard, at any depth (`if swap: X = other` still reassigns X for the code after that `if`), but its range
+    # starts at the `if`. The uses from the guard up to the assignment (the same pattern, cut at `$X = $V`) keep the
+    # guard: they saw the value it checked. Both start at the guard, so an equal `X = V` before it can't stand in.
+    # One formula for every form keeps it cheap.
     reassigned = ["          - pattern-not:", "              patterns:", "                - pattern-either:"]
+    before = ["                - pattern-not:", "                    patterns:", "                      - pattern-either:"]
     for c in conds:
         for form in _GUARD_FORMS:
             test = form.format(c=c)
@@ -100,8 +103,10 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
             reassigned.append(f"                    - pattern-inside: |\n                        {test}\n"
                               "                            ...\n                        ...\n"
                               "                        $X = $V\n                        ...")
-    reassigned += ["                - pattern-inside: |\n                    $X = $V\n                    ...",
-                   "                - pattern: $X"]
+            before.append(f"                          - pattern-inside: |\n                              {test}\n"
+                          "                                  ...\n                              ...\n"
+                          "                              $X = $V")
+    reassigned += [*before, "                      - pattern: $X", "                - pattern: $X"]
     return "\n".join(out + after + reassigned) + where + "\n          - pattern: $X"
 
 
@@ -344,7 +349,8 @@ _AUTH = r"""[^/?#"'{}]"""  # the same after `://`
 # (`{host}`) or numbered (`{1}`) field does not.
 _AUTO_FIELD = r"""\{(?:[!:.\[][^{}]*)?\}"""
 _OTHER_FIELD = r"""\{[^{}!:.\[][^{}]*\}"""
-# How many holes or placeholders ahead of the tainted one are told apart. Past that it is not a sink.
+# How many holes or placeholders ahead of the tainted one are told apart. Past that the whole template is the
+# sink (_OVERFLOW_FSTRING, _OVERFLOW_FORMAT).
 _HOLES = 4
 
 
@@ -368,19 +374,35 @@ def _unpinned_fstring(k: int) -> str:
     return rf"""://{_AUTH}*(?:\{{[^{{}}]*\}}{_AUTH}*){{{k}}}\{{(?P<U>[^{{}}]+)\}}"""
 
 
-def _unpinned_keyword(k: int) -> str:
-    """A `.format()` call whose (k+1)-th field is a named one in the authority; $U is the keyword argument that fills it.
+# One argument's whole value: everything up to the `,` or `)` that ends it (or the `}` that ends a dict literal), with brackets nested up to three deep.
+# The whole expression is the sink, not its first name: `host="api." + h` and `host=DEFAULT if not h else h` choose
+# the host as much as `host=h`. A value nested deeper, or holding a string with `,` or a bracket, isn't read at all
+# rather than read in part, so $U never binds a callee or a prefix. Taint still decides: under
+# taint_assume_safe_functions a call's result (`str(h)`, `h.lower()`) carries none here, as everywhere in the rule.
+_FLAT = r"""[^()\[\]{}]*"""
 
-    `"https://{host}/x/{id}".format(host=h, id=i)` binds `h`, not `i`. Semgrep can't compare a keyword's name with
-    text, so the regex reads the whole call and finds the keyword by a backreference to the field's name.
+
+def _nest(inner: str) -> str:
+    return rf"""(?:\({inner}\)|\[{inner}\]|\{{{inner}\}})"""
+
+
+_NESTED = _nest(rf"""(?:[^()\[\]{{}}]|{_nest(rf'(?:[^()\[\]{{}}]|{_nest(_FLAT)})*')})*""")
+_VALUE = rf"""(?:[^,()\[\]{{}}\s]|{_NESTED})(?:[^,()\[\]{{}}]|{_NESTED})*(?=[,)}}])"""
+
+def _unpinned_keyword(k: int) -> str:
+    """A `.format()` call whose (k+1)-th field is a named one in the authority; $U is the value that fills it.
+
+    `"https://{host}/x/{id}".format(host=h, id=i)` binds `h`, not `i`, and so does `.format(**{"host": h, "id": i})`.
+    Semgrep can't compare a keyword's name with text, so the regex reads the whole call and finds the keyword (or the
+    dict literal's key) by a backreference to the field's name.
     """
     return (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{k}}}\{{([A-Za-z_]\w*)[^{{}}]*\}}"""
-            rf"""[\s\S]*?\.format\([\s\S]*?(?<![\w.])\1\s*=\s*(?P<U>[A-Za-z_][\w.]*)""")
+            rf"""[\s\S]*?\.format\([\s\S]*?(?:(?<![\w.])\1\s*=|["']\1["']\s*:)\s*(?P<U>{_VALUE})""")
 
 
-# `**params` fills a named field in the authority.
+# `**params` (or `**f(...)`) fills a named field in the authority. A `**{...}` literal is read key by key above.
 _UNPINNED_KWARGS = (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*)*?\{{[A-Za-z_]"""
-                    rf"""[\s\S]*?\.format\([\s\S]*?\*\*(?P<U>[A-Za-z_][\w.]*)""")
+                    rf"""[\s\S]*?\.format\([\s\S]*?\*\*(?P<U>(?!\{{){_VALUE})""")
 
 # More holes in the authority than the blocks above tell apart: the whole template is the sink.
 _OVERFLOW_FSTRING = rf"""://{_AUTH}*(?:\{{[^{{}}]*\}}{_AUTH}*){{{_HOLES}}}\{{"""

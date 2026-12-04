@@ -346,18 +346,36 @@ class Generate(unittest.TestCase):
         guard = _generate._guard(["$X not in $C"], "c")
         # Not its own body, where the check failed, and not once $X is assigned again.
         self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n", guard)
-        # The reassignment's range starts at `$X = $V`, not at the guard: a use between the two keeps the guard.
+        # The reassignment is found at any depth after the guard (`if swap: X = other` too), and the uses from the
+        # guard up to it keep the guard. Neither range can start at an equal `X = V` before the guard.
         self.assertIn("- pattern-not:\n              patterns:\n                - pattern-either:\n"
                       "                    - pattern-inside: |\n                        if $X not in $C:\n"
                       "                            ...\n                        ...\n                        $X = $V\n"
                       "                        ...\n", guard)
-        self.assertIn("                - pattern-inside: |\n                    $X = $V\n                    ...\n"
-                      "                - pattern: $X\n", guard)
+        self.assertIn("                - pattern-not:\n                    patterns:\n                      - pattern-either:\n"
+                      "                          - pattern-inside: |\n                              if $X not in $C:\n"
+                      "                                  ...\n                              ...\n"
+                      "                              $X = $V\n                          - pattern-inside", guard)
+        self.assertNotIn("- pattern-inside: |\n                    $X = $V\n", guard)
         self.assertNotIn("...\n              ...\n              $X = $V\n              ...\n", guard)
-        self.assertEqual(guard.count("- pattern-not:\n"), 1)  # one formula for every form: each costs a whole-file pass
+        self.assertEqual(guard.count("\n          - pattern-not:\n"), 1)  # one formula for every form: each costs a whole-file pass
         for form in _generate._GUARD_FORMS:
             self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 1)
             self.assertEqual(guard.count("- pattern-inside: |\n                        " + form.format(c="$X not in $C") + "\n"), 1)
+            self.assertEqual(guard.count("- pattern-inside: |\n                              " + form.format(c="$X not in $C") + "\n"), 1)
+
+    def test_a_keyword_host_is_its_whole_value(self):
+        import re
+        for value in ("host", '"api." + host', "DEFAULT if not host else host", "pick(host, (1, [2]))", "f(g([host]))"):
+            text = '"https://{host}/x/{id}".format(id=1, host=%s, z=2)' % value
+            self.assertEqual(re.search(_generate._unpinned_keyword(0), text).group("U"), value)
+        # Too deep to read: no binding at all, never the callee alone.
+        self.assertIsNone(re.search(_generate._unpinned_keyword(0), '"https://{host}/".format(host=f(g(h([host]))))'))
+        text = '"https://{host}/x/{id}".format(**{"id": uid, "host": h.lower()})'
+        self.assertEqual(re.search(_generate._unpinned_keyword(0), text).group("U"), "h.lower()")
+        # A dict literal is read by key, so its path entries don't make the whole dict the sink.
+        self.assertIsNone(re.search(_generate._UNPINNED_KWARGS, text))
+        self.assertEqual(re.search(_generate._UNPINNED_KWARGS, '"https://{host}/".format(**cfg(a))').group("U"), "cfg(a)")
 
     def test_request_method_takes_the_url_second(self):
         sinks = _generate.URL_SINKS

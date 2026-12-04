@@ -3,7 +3,7 @@
 
   decisions.py --base REF [--head REF] [--root DIR] [--repo OWNER/NAME] (--body TEXT | --body-file FILE)
 
-The triggers, read from the diff between REF and HEAD (argus-cortex SUITE.md, "ADRs"):
+The triggers, read from the diff between REF and HEAD (this list is their only statement; argus-cortex ADR-0001):
 
   * a runtime dependency added: a name new to `[project] dependencies` in pyproject.toml, or to `dependencies` in
     package.json (not dev or optional dependencies, not a version change);
@@ -15,8 +15,9 @@ The triggers, read from the diff between REF and HEAD (argus-cortex SUITE.md, "A
     `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports) adding a public
     module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
     ADR-0002), so adding one is a refactor, not a decision;
-  * a "Must never happen" statement in CLAUDE.md removed or reworded (a new row, or a new "Enforced by", is not a
-    change of mind);
+  * a "Must never happen" statement removed or reworded: a row of the root CLAUDE.md's "Must never happen" table, or
+    of INVARIANTS.md's table, where a repo keeps the rows a check enforces. A new row, a new "Enforced by", or a row
+    moved between the two files is not a change of mind;
   * a repo's row in SUITE.md added or removed, or its Kind or Port changed (`| **<repo>** | kind | port | ... |`).
     The description is updated on every release, and the decisions behind a release are checked in that repo;
   * a reusable workflow input added (`on.workflow_call.inputs` in .github/workflows/).
@@ -252,26 +253,41 @@ def public_api(path: str, old: str | None, new: str | None, *, library: bool = F
     return [f"{path}: removes `{name}` from `{module}.__all__`" for name in sorted(before - after)]
 
 
-def _nevers(text: str | None) -> list[str]:
-    """The first cell of each row of the "Must never happen" table: what must never happen."""
-    rows, inside = [], False
+RULE_DOCS = ("CLAUDE.md", "INVARIANTS.md")
+
+
+def _nevers(text: str | None, *, any_heading: bool = False) -> list[str]:
+    """The first cell of each row of the "Must never happen" table: what must never happen. INVARIANTS.md holds
+    only that table, under whatever heading (*any_heading*)."""
+    rows, inside = [], any_heading
     for line in (text or "").split("\n"):
         if re.match(r"^#{1,6}\s", line):
-            inside = "must never happen" in line.lower()
+            inside = any_heading or "must never happen" in line.lower()
             continue
         if inside and line.startswith("|") and not re.match(r"^\|[\s:|-]+\|?\s*$", line):
             rows.append(" ".join(line.strip().strip("|").split("|")[0].split()))
     return rows[1:]  # the first row is the header
 
 
-def claude_md(path: str, old: str | None, new: str | None) -> list[str]:
-    """A "Never" statement removed or reworded. A new row only adds a guarantee, and a changed "Enforced by" cell
-    changes how it is kept, not what is kept: neither reverses a decision."""
-    if path != "CLAUDE.md":
-        return []
-    after = set(_nevers(new))
-    return [f"{path}: removes or rewords the \"Must never happen\" row \"{n[:80]}\"" for n in _nevers(old)
+def must_never(changes: list[Change]) -> list[str]:
+    """A "Never" statement removed or reworded, across the root CLAUDE.md and INVARIANTS.md together. A new row only
+    adds a guarantee, a changed "Enforced by" cell changes how it is kept, not what is kept, and a row moved from
+    one file to the other is still kept: none of them reverses a decision."""
+    docs = {path: (old, new) for path, old, new in changes if path in RULE_DOCS}
+    before: dict[str, str] = {}
+    after: set[str] = set()
+    for path, (old, new) in docs.items():
+        whole = path == "INVARIANTS.md"
+        for n in _nevers(old, any_heading=whole):
+            before.setdefault(n, path)
+        after.update(_nevers(new, any_heading=whole))
+    return [f"{path}: removes or rewords the \"Must never happen\" row \"{n[:80]}\"" for n, path in before.items()
             if n not in after]
+
+
+def claude_md(path: str, old: str | None, new: str | None) -> list[str]:
+    """``must_never`` for one file on its own (kept for callers that check a single file)."""
+    return must_never([(path, old, new)]) if path == "CLAUDE.md" else []
 
 
 def _suite_rows(text: str | None) -> dict[str, tuple[str, str]]:
@@ -310,7 +326,7 @@ def workflow_inputs(path: str, old: str | None, new: str | None) -> list[str]:
 
 
 DETECTORS: tuple[Callable[[str, str | None, str | None], list[str]], ...] = (
-    dependencies, compose, wire_schema, claude_md, suite_md, workflow_inputs)
+    dependencies, compose, wire_schema, suite_md, workflow_inputs)
 
 
 def is_library(repo: str | None) -> bool:
@@ -325,14 +341,14 @@ def relevant(path: str) -> bool:
     p = PurePosixPath(path)
     if EXAMPLES & set(p.parts[:-1]):
         return False
-    return (p.name in ("pyproject.toml", "package.json", "CLAUDE.md", "SUITE.md") or p.suffix == ".py"
+    return (p.name in ("pyproject.toml", "package.json", "SUITE.md", *RULE_DOCS) or p.suffix == ".py"
             or fnmatch.fnmatch(p.name, "*compose*.y*ml") or (p.suffix == ".json" and "schema" in p.name)
             or (str(p.parent) == ".github/workflows" and p.suffix in (".yml", ".yaml")))
 
 
 def triggers(changes: list[Change], repo: str | None = None) -> list[str]:
     library = is_library(repo)
-    out = []
+    out = must_never(changes)
     for path, old, new in changes:
         if relevant(path):
             out += [t for d in DETECTORS for t in d(path, old, new)]
@@ -408,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Decision recorded: {why}.")
     else:
         print(f"::error title=Decision without an ADR::This PR makes {len(hit)} change(s) that need an ADR (listed "
-              "above; see argus-cortex SUITE.md \"ADRs\"). Add docs/adr/NNNN-*.md, cite ADR-NNNN in the PR body, or "
+              "above; the triggers are listed in argus-ci's adr/decisions.py). Add docs/adr/NNNN-*.md, cite ADR-NNNN in the PR body, or "
               "add a `no-adr: <reason>` line to the body, then re-run this job.")
     return 0 if ok else 1
 

@@ -1,0 +1,8 @@
+services:
+  widget:
+    image: ghcr.io/smk762/argus-widget:0.1.0
+    command: |
+      serve --port 8100
+      extra: not-a-service
+    ports:
+      - "8100:8100"

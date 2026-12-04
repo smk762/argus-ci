@@ -8,7 +8,7 @@
 # (argus-ci itself uses its own working copy, so a PR here tests its own change).
 #
 # Every pull request into a branch other than main also needs a decision record when it hits one
-# of SUITE.md's ADR triggers (adr/decisions.py): it adds docs/adr/NNNN-*.md, cites ADR-NNNN in its
+# of the ADR triggers listed in adr/decisions.py: it adds docs/adr/NNNN-*.md, cites ADR-NNNN in its
 # body, or gives a `no-adr: <reason>` line. Release PRs into main carry changes already checked.
 name: suite-check
 

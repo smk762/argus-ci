@@ -46,7 +46,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 
 - `.github/workflows/python-ci.yml`: the reusable Python pipeline (uv, ruff, pytest, build).
 - `.github/workflows/suite-check.yml`: the reusable suite-map check, plus the ADR checks: `adr/check.py` for a repo with `docs/adr/`, and `adr/decisions.py` on every PR.
-- `adr/decisions.py`: its triggers mirror argus-cortex SUITE.md's "ADRs" list. Change both together.
+- `adr/decisions.py`: its docstring is the only list of ADR triggers (SUITE.md points here). A "Must never happen" row counts across the root CLAUDE.md and INVARIANTS.md together, so moving a row between them is not a trigger.
 - `.github/workflows/docs-check.yml`: the reusable docs check (CLI reference drift, published-docs hygiene).
 - `.github/workflows/suite-rules.yml`: the reusable suite-rules check.
 - `.github/workflows/bombadil.yml`: the reusable Bombadil UI check (static build, served locally). `bombadil-fixture/` + `bombadil-self-test.yml` prove it.

@@ -5,6 +5,6 @@
     "zod": "^4"
   },
   "devDependencies": {
-    "vitest": "^3"
+    "vitest": "^4.1.11"
   }
 }

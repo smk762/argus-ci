@@ -164,6 +164,7 @@ def run_semgrep(rules: list[Rule], root: Path, paths: list[str], *, exclude: tup
         report = None
     if r.returncode not in (0, 1) or not isinstance(report, dict) or "results" not in report:
         raise RuntimeError(f"semgrep failed ({r.returncode}): {r.stderr.strip()[-500:]}")
+    _report_semgrep_errors(report.get("errors") or [], root)
     ids = {x.id for x in sem}
     hits = []
     labelled: set[tuple[str, str]] = set()
@@ -177,6 +178,34 @@ def run_semgrep(rules: list[Rule], root: Path, paths: list[str], *, exclude: tup
             continue
         hits.append(Hit(rid, rel, n, _line(root, rel, n), " ".join(str((res.get("extra") or {}).get("message", "")).split())))
     return [h for h in hits if not (h.rule == PEER_LABEL and _compose_service(h.path, h.text) in labelled)]
+
+
+# A rule that times out (or runs out of memory) on a file reports nothing for it, and the run still exits 0: the
+# file is unchecked, not clean. Those are warnings with the file and rule; parse errors (semgrep skips the part it
+# can't read) are only counted, since a repo can hold many.
+_SKIPPED_FILE = ("Timeout", "OutOfMemory")
+
+
+def _report_semgrep_errors(errors: list, root: Path) -> None:
+    other: Counter[str] = Counter()
+    for e in errors:
+        if not isinstance(e, dict):
+            continue
+        kind = str(e.get("type") or "error")
+        if isinstance(e.get("type"), list):  # some versions give ["PartialParsing", [...]]
+            kind = str(e["type"][0]) if e["type"] else "error"
+        path = str(e.get("path") or "")
+        rel = os.path.relpath(os.path.join(root, path), root) if path else ""
+        if kind in _SKIPPED_FILE or e.get("level") == "error":
+            rule = str(e.get("rule_id") or "").rsplit(".", 1)[-1] or "every rule"
+            where = f" file={rel}" if rel else ""
+            print(f"::warning{where}::semgrep {kind} running {rule} on {rel or 'the scan'}: that rule did not check "
+                  "this file, so it may hide a violation.", file=sys.stderr)
+        else:
+            other[kind] += 1
+    if other:
+        print("semgrep could not fully read some files (" + ", ".join(f"{n} {k}" for k, n in sorted(other.items()))
+              + "); the parts it read were checked.", file=sys.stderr)
 
 
 def scan(root: Path, paths: list[str] | None = None, *, rules: list[Rule] | None = None,

@@ -47,7 +47,14 @@ class Urls(unittest.TestCase):
             "docs/b.html": PAGE.format('<link rel="canonical" href="c?x=1&amp;y=2">'),
             "d.html": PAGE.format('<link rel="canonical" href="//DEMO.example.dev/d">'),
         })
-        self.assertEqual(got, ["https://DEMO.example.dev/d", f"{SITE}/docs/c?x=1&y=2", f"{SITE}/guide/"])
+        self.assertEqual(got, [f"{SITE}/d", f"{SITE}/docs/c?x=1&y=2", f"{SITE}/guide/"])
+
+    def test_a_canonical_host_in_another_case_is_one_url(self):
+        got = self.build({
+            "a.html": PAGE.format('<link rel="canonical" href="https://Demo.Example.dev/a">'),
+            "b.html": PAGE.format(f'<link rel="canonical" href="{SITE}/a">'),
+        })
+        self.assertEqual(got, [f"{SITE}/a"])
 
 
 class Key(unittest.TestCase):

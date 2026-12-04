@@ -363,6 +363,15 @@ class Generate(unittest.TestCase):
             self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 1)
             self.assertEqual(guard.count("- pattern-inside: |\n                        " + form.format(c="$X not in $C") + "\n"), 1)
             self.assertEqual(guard.count("- pattern-inside: |\n                              " + form.format(c="$X not in $C") + "\n"), 1)
+        # Except a use in a loop that assigns $X after the guard: the next pass reads the new value. A guard inside
+        # the same loop (the same header) re-checks every pass.
+        for header in ("for $LI in $LE:", "while $LC:"):
+            self.assertIn(f"- pattern-inside: |\n                                {header}\n"
+                          "                                    ...\n                                    $X = $LV\n", guard)
+            for form in _generate._GUARD_FORMS:
+                self.assertIn(f"- pattern-not-inside: |\n                                {header}\n"
+                              f"                                    ...\n                                    "
+                              f"{form.format(c='$X not in $C')}\n", guard)
 
     def test_a_keyword_host_is_its_whole_value(self):
         import re
@@ -376,6 +385,47 @@ class Generate(unittest.TestCase):
         # A dict literal is read by key, so its path entries don't make the whole dict the sink.
         self.assertIsNone(re.search(_generate._UNPINNED_KWARGS, text))
         self.assertEqual(re.search(_generate._UNPINNED_KWARGS, '"https://{host}/".format(**cfg(a))').group("U"), "cfg(a)")
+
+    def test_a_keyword_host_is_a_top_level_argument(self):
+        import re
+        kw = re.compile(_generate._unpinned_keyword(0))
+
+        def bound(args):
+            m = kw.search('"https://{host}/x/{id}".format(%s)' % args)
+            return m and m.group("U")
+
+        # A same-named keyword in an earlier argument's nested call doesn't fill the field.
+        self.assertEqual(bound("p=enc(host=a), host=h"), "h")
+        self.assertIsNone(bound("p=enc(host=a)"))
+        self.assertEqual(bound('p=enc(**{"host": a}), host=h'), "h")
+        # `host ==` is a comparison, not a keyword, in any argument.
+        self.assertEqual(bound("id=1 if host == q else 2, host=h"), "h")
+        self.assertIsNone(bound("host == q"))
+        # A comma or bracket inside a string doesn't end the value.
+        self.assertEqual(bound('host="api," + h'), '"api," + h')
+        self.assertEqual(bound("host=PEER if ', (' in h else h, id=1"), "PEER if ', (' in h else h")
+        self.assertEqual(bound('id="a,b", host=h'), "h")
+        self.assertEqual(bound(r'host="a\",b" + h'), r'"a\",b" + h')
+        # Whitespace and newlines between arguments.
+        self.assertEqual(bound("\n    id=1,\n    host = h ,\n"), "h")
+        # A dict literal is read by key only at the top level.
+        self.assertEqual(bound('**{"id": 1, "host": h}'), "h")
+        self.assertIsNone(bound('p=f({"host": h})'))
+
+    def test_double_star_kwargs_is_a_top_level_argument(self):
+        import re
+
+        def bound(args):
+            m = re.search(_generate._UNPINNED_KWARGS, '"https://{host}/x/{n}".format(%s)' % args)
+            return m and m.group("U")
+
+        # `**` as an exponent is not an unpacking.
+        self.assertIsNone(bound("n=2**k, host=CONST"))
+        self.assertIsNone(bound("n=f(a, 2 ** k), host=CONST"))
+        self.assertEqual(bound("n=2**k, **params"), "params")
+        self.assertEqual(bound("**params"), "params")
+        self.assertEqual(bound("n=1,\n    **cfg(a)"), "cfg(a)")
+        self.assertIsNone(bound('n="x, **y", host=CONST'))
 
     def test_request_method_takes_the_url_second(self):
         sinks = _generate.URL_SINKS

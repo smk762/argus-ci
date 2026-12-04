@@ -86,6 +86,10 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
     """
     out = [f"      # {comment}", "      - patterns:", "          - pattern-either:"]
     after = []
+    # Only the code after `X = other` loses the guard. As one sequence pattern (`if ...: ... / $X = $V / ...`) its
+    # range would start at the `if`, and clear the uses between the guard and the assignment too, so the range
+    # starts at the assignment: the same `$X = $V` that follows the guard. One formula for every form keeps it cheap.
+    reassigned = ["          - pattern-not:", "              patterns:", "                - pattern-either:"]
     for c in conds:
         for form in _GUARD_FORMS:
             test = form.format(c=c)
@@ -93,9 +97,12 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
                 out.append(f"              - pattern-inside: |\n                  {test}\n"
                            f"                      ...\n                      {rej}\n                  ...")
             after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...")
-            after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...\n"
-                         "              ...\n              $X = $V\n              ...")
-    return "\n".join(out + after) + where + "\n          - pattern: $X"
+            reassigned.append(f"                    - pattern-inside: |\n                        {test}\n"
+                              "                            ...\n                        ...\n"
+                              "                        $X = $V\n                        ...")
+    reassigned += ["                - pattern-inside: |\n                    $X = $V\n                    ...",
+                   "                - pattern: $X"]
+    return "\n".join(out + after + reassigned) + where + "\n          - pattern: $X"
 
 
 def _commonpath(x: str) -> list[str]:
@@ -327,10 +334,16 @@ TEMPLATES = ('f"..."', "$A + $B", "$S.format(...)")
 
 # A literal prefix pins the host only when it is scheme, host and a slash. Anything short of that
 # (`https://api.internal` + user, `f"https://{host}/x"`, `"http://{}".format(host)`) still chooses it.
-_PINNED_PREFIX = r"""^[rRbBuU]*["'][a-zA-Z][a-zA-Z0-9+.-]*://[^/"'{]+/"""
+# The authority ends at `/`, `?` or `#` (RFC 3986): `"https://api.example.com?next=" + url` pins it too.
+_PINNED_PREFIX = r"""^[rRbBuU]*["'][a-zA-Z][a-zA-Z0-9+.-]*://[^/?#"'{]+[/?#]"""
 _SLASH_LITERAL = r"""^[rRbBuU]*["']/"""
-# Literal text that does not end the authority: anything but a slash, or the `://` after the scheme.
-_LIT = r"""(?:[^/{}"']|://)"""
+# Literal text that does not end the authority: anything but `/`, `?` or `#`, or the `://` after the scheme.
+_LIT = r"""(?:[^/?#{}"']|://)"""
+_AUTH = r"""[^/?#"'{}]"""  # the same after `://`
+# A `{}` field takes the next positional argument, as do `{!r}`, `{:>8}`, `{.netloc}` and `{[host]}`; a named
+# (`{host}`) or numbered (`{1}`) field does not.
+_AUTO_FIELD = r"""\{(?:[!:.\[][^{}]*)?\}"""
+_OTHER_FIELD = r"""\{[^{}!:.\[][^{}]*\}"""
 # How many holes or placeholders ahead of the tainted one are told apart. Past that it is not a sink.
 _HOLES = 4
 
@@ -341,7 +354,8 @@ def _unpinned_format(i: int) -> str:
     `"{}/users/{}".format(BASE, uid)` pins the host for `uid` but not for `BASE`; `"https://{}/x"`,
     `"{}://{}/x"` and `"https://api.{}/x"` pin nothing. The placeholder is the i-th `{}` or `{i}`.
     """
-    auto = rf"""{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{i}}}\{{(?:[!:][^{{}}]*)?\}}"""
+    lit = f"(?:{_LIT}|{_OTHER_FIELD})*"
+    auto = rf"""{lit}(?:{_AUTO_FIELD}{lit}){{{i}}}{_AUTO_FIELD}"""
     numbered = rf"""(?:{_LIT}|\{{[^{{}}]*\}})*\{{{i}(?:[!:.\[][^{{}}]*)?\}}"""
     return rf"""^[rRbBuU]*["'](?:{auto}|{numbered})"""
 
@@ -351,7 +365,26 @@ def _unpinned_fstring(k: int) -> str:
 
     The hole has to be the one in the authority: `f"https://{HOST}/users/{uid}"` puts `uid` in the path.
     """
-    return rf"""://[^/"'{{}}]*(?:\{{[^{{}}]*\}}[^/"'{{}}]*){{{k}}}\{{(?P<U>[^{{}}]+)\}}"""
+    return rf"""://{_AUTH}*(?:\{{[^{{}}]*\}}{_AUTH}*){{{k}}}\{{(?P<U>[^{{}}]+)\}}"""
+
+
+def _unpinned_keyword(k: int) -> str:
+    """A `.format()` call whose (k+1)-th field is a named one in the authority; $U is the keyword argument that fills it.
+
+    `"https://{host}/x/{id}".format(host=h, id=i)` binds `h`, not `i`. Semgrep can't compare a keyword's name with
+    text, so the regex reads the whole call and finds the keyword by a backreference to the field's name.
+    """
+    return (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{k}}}\{{([A-Za-z_]\w*)[^{{}}]*\}}"""
+            rf"""[\s\S]*?\.format\([\s\S]*?(?<![\w.])\1\s*=\s*(?P<U>[A-Za-z_][\w.]*)""")
+
+
+# `**params` fills a named field in the authority.
+_UNPINNED_KWARGS = (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*)*?\{{[A-Za-z_]"""
+                    rf"""[\s\S]*?\.format\([\s\S]*?\*\*(?P<U>[A-Za-z_][\w.]*)""")
+
+# More holes in the authority than the blocks above tell apart: the whole template is the sink.
+_OVERFLOW_FSTRING = rf"""://{_AUTH}*(?:\{{[^{{}}]*\}}{_AUTH}*){{{_HOLES}}}\{{"""
+_OVERFLOW_FORMAT = rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{_HOLES + 1}}}"""
 
 
 def _right_concat() -> str:
@@ -417,6 +450,32 @@ URL_SINKS = "\n".join([
               metavariable: $S
               regex: {json.dumps(_unpinned_format(i))}
           - focus-metavariable: $U""")),
+    # format() with keywords: the keyword that fills a named field in the authority, or `**params`.
+    "      - patterns:",
+    _url_calls("$ARG"),
+    """          - metavariable-pattern:
+              metavariable: $ARG
+              patterns:
+                - pattern: $S.format(...)
+                - pattern-either:""",
+    *(f"                    - pattern-regex: {json.dumps(_unpinned_keyword(k))}" for k in range(_HOLES)),
+    f"                    - pattern-regex: {json.dumps(_UNPINNED_KWARGS)}",
+    """          - focus-metavariable: $U
+      # Past the holes told apart: the whole template is the sink.
+      - patterns:""",
+    _url_calls("$ARG"),
+    f"""          - metavariable-pattern:
+              metavariable: $ARG
+              pattern-either:
+                - patterns:
+                    - pattern: f"..."
+                    - pattern-regex: {json.dumps(_OVERFLOW_FSTRING)}
+                - patterns:
+                    - pattern: $S.format(...)
+                    - metavariable-regex:
+                        metavariable: $S
+                        regex: {json.dumps(_OVERFLOW_FORMAT)}
+          - focus-metavariable: $ARG""",
 ])
 
 EXCLUDE = """    paths:

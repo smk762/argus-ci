@@ -41,6 +41,14 @@ class Urls(unittest.TestCase):
         })
         self.assertEqual(got, [f"{SITE}/b/"])
 
+    def test_resolves_relative_and_scheme_relative_canonicals(self):
+        got = self.build({
+            "a.html": PAGE.format('<link rel="canonical" href="/guide/">'),
+            "docs/b.html": PAGE.format('<link rel="canonical" href="c?x=1&amp;y=2">'),
+            "d.html": PAGE.format('<link rel="canonical" href="//DEMO.example.dev/d">'),
+        })
+        self.assertEqual(got, ["https://DEMO.example.dev/d", f"{SITE}/docs/c?x=1&y=2", f"{SITE}/guide/"])
+
 
 class Key(unittest.TestCase):
     def test_writes_the_key_file_and_refuses_a_bad_key(self):

@@ -6,7 +6,7 @@
   indexnow.py submit SITE KEY URLFILE    wait for SITE/KEY.txt to be live, then send the URLs in URLFILE
 
 A page is indexable unless it is a 404 page, lives under a `_` or `.` directory (`_next/`), is a fragment with no
-`<html>`, or has a robots `noindex`. Its URL is its canonical when that is on the same host; a canonical on
+`<html>`, or has a robots `noindex`. Its URL is its canonical, resolved against the page, when that is on the same host; a canonical on
 another host drops the page. `x/index.html` is `/x/` and `x/y.html` is `/x/y`, as Pages serves them.
 
 submit exits 3 when nothing was accepted, after printing a warning; the action turns that into a retry on the
@@ -14,6 +14,7 @@ next deploy, never a failed job.
 """
 from __future__ import annotations
 
+import html as htmllib
 import json
 import re
 import sys
@@ -21,7 +22,7 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 
 ENDPOINT = "https://api.indexnow.org/indexnow"
 MAX_URLS = 10_000  # IndexNow's per-request limit
@@ -41,7 +42,7 @@ def page_url(rel: Path, site: str) -> str:
 
 def urls(root: Path, site: str) -> list[str]:
     site = site.rstrip("/")
-    host = urlsplit(site).netloc
+    host = urlsplit(site).netloc.lower()
     found: set[str] = set()
     for path in sorted(root.rglob("*.html")):
         rel = path.relative_to(root)
@@ -56,8 +57,10 @@ def urls(root: Path, site: str) -> list[str]:
         tag = CANONICAL.search(html)
         href = HREF.search(tag.group(0)) if tag else None
         if href:
-            canonical = href.group(1)
-            if urlsplit(canonical).netloc != host:
+            # A relative (`/x/`) or scheme-relative (`//host/x`) canonical is resolved against the page, so it is
+            # submitted as the absolute URL IndexNow needs; hosts compare case-insensitively.
+            canonical = urljoin(url, htmllib.unescape(href.group(1)))
+            if urlsplit(canonical).netloc.lower() != host:
                 continue
             url = canonical
         found.add(url)

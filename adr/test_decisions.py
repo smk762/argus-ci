@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -95,6 +96,13 @@ class Yaml(unittest.TestCase):
                          'title: "use \\"x\\" # not a comment"')
         self.assertEqual(decisions._strip_comment("note: Don't vendor  # ports: [9]"), "note: Don't vendor")
         self.assertNotIn(("note",), {p for p, _ in items})
+
+    def test_a_doubled_single_quote_does_not_end_the_scalar(self):
+        self.assertEqual(decisions._strip_comment("    command: 'echo it''s # done'  # c"),
+                         "    command: 'echo it''s # done'")
+        self.assertEqual(decisions._strip_comment("title: 'Don''t vendor #12'"), "title: 'Don''t vendor #12'")
+        _, items = decisions.yaml_entries("ports: ['it''s, 1', 2]\n")
+        self.assertEqual({i for p, i in items if p == ("ports",)}, {"it''s, 1", "2"})
 
     def test_a_block_scalar_in_a_list_item_is_skipped(self):
         keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
@@ -215,6 +223,80 @@ class Changes(unittest.TestCase):
             git("commit", "-qm", "head")
             got = decisions.git_changes(Path(tmp), "HEAD~1", "HEAD")
             self.assertEqual(got, [("sch\u00e9ma.schema.json", None, "{}")])
+
+
+class Git(unittest.TestCase):
+    """git_changes against a real repo, built in a temp dir."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.git("init", "-q")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-C", self.tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       check=True, capture_output=True)
+
+    def commit(self, files: dict[str, str | None]) -> None:
+        for name, text in files.items():
+            path = Path(self.tmp, name)
+            if text is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+
+    def triggers(self) -> list[str]:
+        return decisions.triggers(decisions.git_changes(Path(self.tmp), "HEAD~1", "HEAD"))
+
+    CLAUDE = "# CLAUDE.md\n\n## Must never happen\n\n| Never | Enforced by |\n|---|---|\n{}\n## Layout\n"
+    INVARIANTS = "# Invariants\n\n| Never | Enforced by |\n|---|---|\n{}\n"
+    LEAK, RED = "| A leak | `t1` |", "| A red main | `t2` |"
+
+    def test_a_row_moved_to_an_unchanged_invariants_md_is_kept(self):
+        # PR 1 added INVARIANTS.md with the row; PR 2 only drops it from CLAUDE.md.
+        self.commit({"CLAUDE.md": self.CLAUDE.format(self.LEAK), "INVARIANTS.md": self.INVARIANTS.format(self.LEAK)})
+        self.commit({"CLAUDE.md": self.CLAUDE.format("")})
+        self.assertEqual(self.triggers(), [])
+
+    def test_a_row_moved_to_an_unchanged_claude_md_is_kept(self):
+        self.commit({"CLAUDE.md": self.CLAUDE.format(self.LEAK),
+                     "INVARIANTS.md": self.INVARIANTS.format(self.LEAK + "\n" + self.RED)})
+        self.commit({"INVARIANTS.md": self.INVARIANTS.format(self.RED)})
+        self.assertEqual(self.triggers(), [])
+
+    def test_a_row_dropped_beside_an_unchanged_invariants_md_is_a_trigger(self):
+        self.commit({"CLAUDE.md": self.CLAUDE.format(self.LEAK), "INVARIANTS.md": self.INVARIANTS.format(self.RED)})
+        self.commit({"CLAUDE.md": self.CLAUDE.format("")})
+        self.assertEqual(self.triggers(), ['CLAUDE.md: removes or rewords the "Must never happen" row "A leak"'])
+
+    def test_a_repo_without_invariants_md_is_unchanged(self):
+        self.commit({"CLAUDE.md": self.CLAUDE.format(self.LEAK)})
+        self.commit({"CLAUDE.md": self.CLAUDE.format("")})
+        self.assertEqual(self.triggers(), ['CLAUDE.md: removes or rewords the "Must never happen" row "A leak"'])
+
+    def test_a_path_that_is_not_utf8_is_read_and_reported(self):
+        # A Latin-1 name: decoded with errors="replace" it was mangled, and `git show REF:<mangled>` raised.
+        raw = os.path.join(os.fsencode(self.tmp), b"src", b"pkg", b"caf\xe9.py")
+        os.makedirs(os.path.dirname(raw))
+        with open(raw, "w") as f:
+            f.write('__all__ = ["brew"]\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        os.unlink(raw)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "head")
+        name = os.fsdecode(b"src/pkg/caf\xe9.py")
+        self.assertEqual(decisions.git_changes(Path(self.tmp), "HEAD~1", "HEAD"),
+                         [(name, '__all__ = ["brew"]\n', None)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = decisions.main(["--root", self.tmp, "--base", "HEAD~1", "--body", "Drops a module."])
+        self.assertEqual(code, 1)
+        self.assertIn("src/pkg/caf\\udce9.py: removes public module", out.getvalue())
+        out.getvalue().encode("utf-8")  # no lone surrogate reaches stdout
 
 
 if __name__ == "__main__":

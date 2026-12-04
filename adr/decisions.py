@@ -18,7 +18,8 @@ The triggers, read from the diff between REF and HEAD (this list is their only s
     ADR-0002), so adding one is a refactor, not a decision;
   * a "Must never happen" statement removed or reworded: a row of the root CLAUDE.md's "Must never happen" table, or
     of INVARIANTS.md's table, where a repo keeps the rows a check enforces. A new row, a new "Enforced by", or a row
-    moved between the two files is not a change of mind;
+    moved between the two files (also when the PR touches only one: a row still in either at head is kept) is not a
+    change of mind;
   * a repo's row in SUITE.md added or removed, or its Kind or Port changed (`| **<repo>** | kind | port | ... |`).
     The description is updated on every release, and the decisions behind a release are checked in that repo;
   * a reusable workflow input added (`on.workflow_call.inputs` in .github/workflows/).
@@ -45,7 +46,9 @@ ADR_FILE = re.compile(r"^docs/adr/\d{4}-[a-z0-9-]+\.md$")
 CITES = re.compile(r"\bADR-\d{4}\b")
 NO_ADR = re.compile(r"^\s*no-adr:\s*(\S.*)$", re.MULTILINE)
 
-Change = tuple[str, str | None, str | None]  # path, text at base (None: added), text at head (None: deleted)
+# path, text at base (None: added), text at head (None: deleted). Beside a changed CLAUDE.md or INVARIANTS.md, the
+# other one, unchanged, comes with the same text on both sides (_with_rule_docs).
+Change = tuple[str, str | None, str | None]
 
 
 # ── a little block-style YAML: enough for compose services, ports and workflow inputs ────────────────────────────
@@ -68,6 +71,8 @@ def _strip_comment(s: str) -> str:
                 escaped = False
             elif quote == '"' and ch == "\\":
                 escaped = True  # `\"` inside a double-quoted scalar is a quote, not its end
+            elif quote == "'" and ch == "'" and s[i + 1:i + 2] == "'":
+                escaped = True  # `''` inside a single-quoted scalar is a quote, not its end
             elif ch == quote:
                 quote = None
         elif ch in "\"'" and _opens_scalar(s, i):
@@ -81,12 +86,13 @@ def _strip_comment(s: str) -> str:
 def _flow_items(rest: str) -> list[str]:
     """The items of a flow sequence `[a, "b, c"]`: a comma inside quotes doesn't split an item."""
     items, cur, quote, escaped = [], [], None, False
-    for ch in rest.strip()[1:-1]:
+    inner = rest.strip()[1:-1]
+    for i, ch in enumerate(inner):
         if quote:
             if escaped:
                 escaped = False
-            elif quote == '"' and ch == "\\":
-                escaped = True
+            elif (quote == '"' and ch == "\\") or (quote == "'" and inner[i:i + 2] == "''"):
+                escaped = True  # `\"` or `''`: an escaped quote, not the scalar's end
             elif ch == quote:
                 quote = None
         elif ch in "\"'" and not "".join(cur).strip():
@@ -481,16 +487,32 @@ def verdict(changes: list[Change], body: str, repo: str | None = None) -> tuple[
 
 # ── reading the diff ─────────────────────────────────────────────────────────────────────────────────────────────
 
+def _with_rule_docs(changes: list[Change], read: Callable[[str], str | None]) -> list[Change]:
+    """*changes* plus, when one of RULE_DOCS changed, each other one that didn't, as `(path, text, text)`: a row
+    that leaves CLAUDE.md for an INVARIANTS.md this PR doesn't touch (or the reverse) is still kept. *read* gives a
+    file's text (the same at base and head, since it didn't change), or None where the repo has no such file."""
+    changed = {path for path, _, _ in changes}
+    if not changed & set(RULE_DOCS):
+        return changes
+    extra = [(doc, text, text) for doc in RULE_DOCS if doc not in changed and (text := read(doc)) is not None]
+    return changes + extra
+
+
 def git_changes(root: Path, base: str, head: str) -> list[Change]:
-    def git(*args: str, ok: bool = False) -> str | None:
+    def git(*args: str, ok: bool = False) -> bytes | None:
         r = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
         if r.returncode and not ok:
             raise SystemExit(f"git {' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
-        return r.stdout.decode("utf-8", errors="replace") if r.returncode == 0 else None
+        return r.stdout if r.returncode == 0 else None
+
+    def show(ref: str, name: str, ok: bool = False) -> str | None:
+        out = git("show", f"{ref}:{name}", ok=ok)
+        return None if out is None else out.decode("utf-8", errors="replace")
 
     changes: list[Change] = []
-    # -z: each path comes raw (`café.md`, not `"caf\303\251.md"`), as `status NUL path NUL`.
-    fields = (git("diff", "-z", "--no-renames", "--name-status", base, head) or "").split("\0")
+    # -z: each path comes raw (`café.md`, not `"caf\303\251.md"`), as `status NUL path NUL`. A path is bytes, not
+    # always UTF-8: os.fsdecode keeps a stray byte as a surrogate, and subprocess encodes it back to the same byte.
+    fields = os.fsdecode(git("diff", "-z", "--no-renames", "--name-status", base, head) or b"").split("\0")
     for status, name in zip(fields[0::2], fields[1::2]):
         if not name:
             continue
@@ -498,9 +520,9 @@ def git_changes(root: Path, base: str, head: str) -> list[Change]:
             changes.append((name, "", ""))  # changed, contents not needed
             continue
         # The diff says which side has the file, so a failed `git show` is an error, not an absent file.
-        changes.append((name, None if status.startswith("A") else git("show", f"{base}:{name}"),
-                        None if status.startswith("D") else git("show", f"{head}:{name}")))
-    return changes
+        changes.append((name, None if status.startswith("A") else show(base, name),
+                        None if status.startswith("D") else show(head, name)))
+    return _with_rule_docs(changes, lambda doc: show(head, doc, ok=True))
 
 
 def dir_changes(base: Path, head: Path) -> list[Change]:
@@ -515,7 +537,7 @@ def dir_changes(base: Path, head: Path) -> list[Change]:
         return out
 
     a, b = files(base), files(head)
-    return [(p, a.get(p), b.get(p)) for p in sorted(set(a) | set(b)) if a.get(p) != b.get(p)]
+    return _with_rule_docs([(p, a.get(p), b.get(p)) for p in sorted(set(a) | set(b)) if a.get(p) != b.get(p)], b.get)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -531,7 +553,8 @@ def main(argv: list[str] | None = None) -> int:
     text = args.body if args.body is not None else args.body_file.read_text(encoding="utf-8")
     ok, hit, why = verdict(git_changes(args.root, args.base, args.head), text, args.repo)
     for t in hit:
-        print(f"  {t}")
+        # A path that isn't UTF-8 holds surrogates (os.fsdecode): print its stray bytes as escapes, not a crash.
+        print(f"  {t}".encode("utf-8", errors="backslashreplace").decode("utf-8"))
     if not hit:
         print("No decision triggers.")
     elif ok and why.startswith("no-adr:"):

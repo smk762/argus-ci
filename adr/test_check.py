@@ -74,6 +74,11 @@ class Lint(unittest.TestCase):
         self.assertEqual(adr.meta["title"], "Don't vendor")
         self.assertNotIn("#", adr.meta["note"])
 
+    def test_a_doubled_single_quote_does_not_end_the_scalar(self):
+        self.assertEqual(check._strip_comment("'Don''t vendor #12'  # why"), "'Don''t vendor #12'  ")
+        adr, _ = check.parse("docs/adr/0001-x.md", "---\ntitle: 'Don''t vendor #12'  # why\n---\n# 0001. X\n")
+        self.assertEqual(adr.meta["title"], "Don't vendor #12")
+
     def test_a_row_citing_a_later_adr_is_not_that_adrs_row(self):
         meta = "---\nstatus: {}\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: [{}]\nsuperseded-by: [{}]\ntags: []\n---\n"
         files = {

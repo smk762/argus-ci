@@ -55,6 +55,8 @@ def _strip_comment(raw: str) -> str:
                 escaped = False
             elif quote == '"' and ch == "\\":
                 escaped = True
+            elif quote == "'" and ch == "'" and raw[i + 1:i + 2] == "'":
+                escaped = True  # `''` inside a single-quoted scalar is a quote, not its end
             elif ch == quote:
                 quote = ""
         elif ch in "'\"" and (not raw[:i].strip() or raw[:i].rstrip()[-1] in "[,"):
@@ -69,6 +71,8 @@ def _value(raw: str) -> object:
     if raw.startswith("[") and raw.endswith("]"):
         inner = raw[1:-1].strip()
         return [x.strip().strip("'\"") for x in inner.split(",")] if inner else []
+    if len(raw) > 1 and raw[0] == raw[-1] == "'":
+        return raw[1:-1].replace("''", "'")  # a single-quoted scalar's `''` is one quote
     return raw.strip("'\"")
 
 

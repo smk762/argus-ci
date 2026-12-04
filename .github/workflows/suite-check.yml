@@ -54,6 +54,12 @@ jobs:
           if grep -q 'argus-cortex/blob/main/SUITE.md' CLAUDE.md 2>/dev/null; then
             echo "::warning file=CLAUDE.md::The \"Not checked out?\" link points at blob/main. The suite map lives on dev: https://github.com/smk762/argus-cortex/blob/dev/SUITE.md"
           fi
+          # CLAUDE.md is in every agent session's context: it keeps what no check catches, and rows a check
+          # enforces live in INVARIANTS.md. A warning until the fleet is split, then an error.
+          size=$(wc -c < CLAUDE.md 2>/dev/null || echo 0)
+          if [ "$size" -gt 10000 ]; then
+            echo "::warning file=CLAUDE.md::CLAUDE.md is ${size} bytes (budget 10000). Move rows a check enforces to INVARIANTS.md and what restates code to its module docstring; keep judgment calls and known gaps."
+          fi
           # Cortex checks its own working copy, so a PR that edits the map is checked against itself.
           map="$RUNNER_TEMP/SUITE.md"
           if [ "$NAME" = "argus-cortex" ] && [ -f SUITE.md ]; then cp SUITE.md "$map"

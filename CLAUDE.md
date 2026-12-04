@@ -37,6 +37,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 | An accepted ADR edited beyond its `status` and `superseded-by` | The same job on pull requests → `adr/check.py immutable` (`adr/fixtures/immutable/`) |
 | A pull request that hits a SUITE.md ADR trigger with no ADR added or cited and no `no-adr: <reason>` | `suite-check.yml` `decisions` job → `adr/decisions.py` (`adr/test_decisions.py`, `adr/fixtures/decisions/`) |
 | The "Not checked out?" link pointing at `blob/main` | `suite-check.yml`, as a **warning** until the fleet is fixed. Then make it an error |
+| A consumer's CLAUDE.md over 10,000 bytes (rows a check enforces belong in INVARIANTS.md) | `suite-check.yml`, as a **warning** until the fleet is split. Then make it an error |
 | Release or publish (PyPI OIDC) inside a reusable workflow | PyPI refuses it (its `job_workflow_ref` check). Each repo keeps a top-level `release.yml` from argus-pkg-template |
 | A secret-derived value echoed without `::add-mask::` first | **UNENFORCED** |
 | A docs-check hygiene regex widened without running it over the siblings' docs first | **UNENFORCED** (it is a fleet gate: one bad pattern fails every consumer) |

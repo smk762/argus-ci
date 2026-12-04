@@ -68,6 +68,12 @@ class Lint(unittest.TestCase):
                              '---\ntitle: "Supersede ADR #12"  # why\ntags: ["#12", x]\n---\n# 0001. X\n')
         self.assertEqual((adr.meta["title"], adr.meta["tags"]), ("Supersede ADR #12", ["#12", "x"]))
 
+    def test_an_apostrophe_or_escaped_quote_does_not_hide_a_comment(self):
+        adr, _ = check.parse("docs/adr/0001-x.md",
+                             '---\ntitle: Don\'t vendor  # why\nnote: "say \\"hi\\""  # c\n---\n# 0001. X\n')
+        self.assertEqual(adr.meta["title"], "Don't vendor")
+        self.assertNotIn("#", adr.meta["note"])
+
     def test_a_row_citing_a_later_adr_is_not_that_adrs_row(self):
         meta = "---\nstatus: {}\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: [{}]\nsuperseded-by: [{}]\ntags: []\n---\n"
         files = {

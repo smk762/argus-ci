@@ -46,12 +46,18 @@ class Adr:
 
 
 def _strip_comment(raw: str) -> str:
-    """*raw* without a trailing `  # comment`, as the template has. A `#` inside quotes (`"Supersede #12"`) stays."""
-    quote = ""
+    """*raw* without a trailing `  # comment`, as the template has. A `#` inside quotes (`"Supersede #12"`) stays;
+    a quote opens only at the start of a value or list item, so the apostrophe in `Don't` doesn't."""
+    quote, escaped = "", False
     for i, ch in enumerate(raw):
         if quote:
-            quote = "" if ch == quote else quote
-        elif ch in "'\"":
+            if escaped:
+                escaped = False
+            elif quote == '"' and ch == "\\":
+                escaped = True
+            elif ch == quote:
+                quote = ""
+        elif ch in "'\"" and (not raw[:i].strip() or raw[:i].rstrip()[-1] in "[,"):
             quote = ch
         elif ch == "#" and i and raw[i - 1].isspace():
             return raw[:i]

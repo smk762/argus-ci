@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from unittest import mock
 from collections import Counter
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -156,6 +156,21 @@ class SemgrepRun(unittest.TestCase):
 
     def test_a_report_with_no_results_is_a_clean_run(self):
         self.assertEqual(self._run("import json; print(json.dumps({'results': [], 'errors': []}))"), [])
+
+    def test_a_timeout_is_a_warning_naming_the_file_and_rule(self):
+        # semgrep's shape for a rule that hit --timeout on a file: exit 0, no result, an errors entry
+        err = {"code": 2, "level": "warn", "type": "Timeout", "rule_id": "semgrep.request-path-to-fs",
+               "message": "Timeout when running semgrep.request-path-to-fs on a.py", "path": "a.py"}
+        parse = {"code": 3, "level": "warn", "type": ["PartialParsing", []], "path": "b.py"}
+        out = io.StringIO()
+        with redirect_stderr(out):
+            hits = self._run(f"import json; print(json.dumps({{'results': [], 'errors': {[err, parse]!r}}}))")
+        self.assertEqual(hits, [])
+        lines = out.getvalue().splitlines()
+        self.assertTrue(any(ln.startswith("::warning file=a.py::semgrep Timeout running request-path-to-fs on a.py")
+                            for ln in lines), lines)
+        self.assertIn("1 PartialParsing", out.getvalue())
+        self.assertNotIn("b.py", out.getvalue())
 
 
 class Prompts(unittest.TestCase):

@@ -45,8 +45,21 @@ class Adr:
     broken: bool = False  # no readable front matter: counted for its number and index row, not checked further
 
 
+def _strip_comment(raw: str) -> str:
+    """*raw* without a trailing `  # comment`, as the template has. A `#` inside quotes (`"Supersede #12"`) stays."""
+    quote = ""
+    for i, ch in enumerate(raw):
+        if quote:
+            quote = "" if ch == quote else quote
+        elif ch in "'\"":
+            quote = ch
+        elif ch == "#" and i and raw[i - 1].isspace():
+            return raw[:i]
+    return raw
+
+
 def _value(raw: str) -> object:
-    raw = re.sub(r"\s+#.*$", "", raw).strip()  # a trailing comment, as the template has
+    raw = _strip_comment(raw).strip()
     if raw.startswith("[") and raw.endswith("]"):
         inner = raw[1:-1].strip()
         return [x.strip().strip("'\"") for x in inner.split(",")] if inner else []
@@ -153,13 +166,17 @@ def check_index(index_path: str, index: str | None, adrs: list[Adr]) -> list[str
         return [f"{index_path}: missing; it lists every ADR with its number, title, status and date"]
     errors = []
     names = {Path(a.path).name: a for a in adrs}
-    linked: dict[str, str] = {}  # file -> the row it is linked from
+    linked: set[str] = set()  # every ADR file the index links, from any row
+    rows: dict[str, str] = {}  # file -> its own row: the first line whose first ADR link is that file
     for line in index.split("\n"):
-        for target in re.findall(r"\]\(\.?/?([^)#\s]+\.md)(?:#[^)]*)?\)", line):
-            if NAME.match(target) and target != TEMPLATE:
-                linked.setdefault(target, line)
+        targets = [t for t in re.findall(r"\]\(\.?/?([^)#\s]+\.md)(?:#[^)]*)?\)", line)
+                   if NAME.match(t) and t != TEMPLATE]
+        linked.update(targets)
+        if targets:
+            # A row may cite other ADRs ("superseded by [0007](...)"); it is the row of the first one it links.
+            rows.setdefault(targets[0], line)
     for name, a in sorted(names.items()):
-        row = linked.get(name)
+        row = rows.get(name)
         if row is None:
             errors.append(f"{index_path}: doesn't list {name}")
             continue
@@ -235,8 +252,14 @@ def read_ref(root: Path, ref: str) -> dict[str, str]:
     def git(*args: str) -> str:
         return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
 
-    names = git("ls-tree", "--name-only", f"{ref}:{ADR_DIR}") if _has_dir(root, ref) else ""
-    return {f"{ADR_DIR}/{n}": git("show", f"{ref}:{ADR_DIR}/{n}") for n in names.split("\n") if n}
+    # -z: names come unquoted (`café.md`, not `"caf\303\251.md"`) and may hold any byte but NUL.
+    entries = git("ls-tree", "-z", f"{ref}:{ADR_DIR}").split("\0") if _has_dir(root, ref) else []
+    files = {}
+    for entry in entries:
+        info, _, name = entry.partition("\t")
+        if name and info.split()[1] == "blob":  # a subdirectory is a tree, not an ADR
+            files[f"{ADR_DIR}/{name}"] = git("cat-file", "blob", info.split()[2])
+    return files
 
 
 def _has_dir(root: Path, ref: str) -> bool:
@@ -244,13 +267,22 @@ def _has_dir(root: Path, ref: str) -> bool:
                           capture_output=True).returncode == 0
 
 
+def _escape_data(s: str) -> str:
+    """*s* as a workflow command's message: a newline can't end the annotation and start a command of its own."""
+    return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _escape_property(s: str) -> str:
+    return _escape_data(s).replace(":", "%3A").replace(",", "%2C")
+
+
 def _report(errors: list[str], ok: str) -> int:
     for e in errors:
         path, sep, msg = e.partition(": ")
         if sep and path.startswith(ADR_DIR):
-            print(f"::error file={path}::{msg}")
+            print(f"::error file={_escape_property(path)}::{_escape_data(msg)}")
         else:
-            print(f"::error::{e}")
+            print(f"::error::{_escape_data(e)}")
     if not errors:
         print(ok)
     return 1 if errors else 0

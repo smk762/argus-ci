@@ -63,6 +63,33 @@ class Lint(unittest.TestCase):
         self.assertEqual((adr.meta["status"], errors), ("accepted", []))
 
 
+    def test_a_quoted_hash_is_not_a_comment(self):
+        adr, _ = check.parse("docs/adr/0001-x.md",
+                             '---\ntitle: "Supersede ADR #12"  # why\ntags: ["#12", x]\n---\n# 0001. X\n')
+        self.assertEqual((adr.meta["title"], adr.meta["tags"]), ("Supersede ADR #12", ["#12", "x"]))
+
+    def test_a_row_citing_a_later_adr_is_not_that_adrs_row(self):
+        meta = "---\nstatus: {}\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: [{}]\nsuperseded-by: [{}]\ntags: []\n---\n"
+        files = {
+            "docs/adr/0001-a.md": meta.format("superseded", "", "2") + "# 0001. A\n",
+            "docs/adr/0002-b.md": meta.format("accepted", "1", "") + "# 0002. B\n",
+            "docs/adr/0003-c.md": meta.format("accepted", "", "") + "# 0003. C\n",
+            "docs/adr/README.md": "| ADR | Status | Notes |\n|---|---|---|\n"
+                                  "| [0001](0001-a.md) | superseded | by [0002](0002-b.md); see [0003](0003-c.md) |\n"
+                                  "| [0002](0002-b.md) | accepted | |\n",
+        }
+        self.assertEqual(check.lint(files), ["docs/adr/README.md: doesn't list 0003-c.md"])
+
+    def test_annotations_escape_newlines_and_property_separators(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            check._report(["docs/adr/0001-a,b:c.md: bad\n::stop-commands::x 100%", "plain\r\nline"], "")
+        self.assertEqual(out.getvalue().splitlines(), [
+            "::error file=docs/adr/0001-a%2Cb%3Ac.md::bad%0A::stop-commands::x 100%25",
+            "::error::plain%0D%0Aline",
+        ])
+
+
 class Immutable(unittest.TestCase):
     def test_each_case(self):
         base = check.read_tree(FIXTURES / "immutable" / "base")
@@ -96,6 +123,24 @@ class Immutable(unittest.TestCase):
             code, out = run("immutable", "--base", "HEAD", "--root", tmp)
             self.assertEqual(code, 1)
             self.assertIn("::error file=docs/adr/0003-lint-with-ruff.md::an accepted ADR changed", out)
+
+    def _commit(self, tmp: str, files: dict[str, str]) -> None:
+        for name, text in files.items():
+            (Path(tmp) / name).parent.mkdir(parents=True, exist_ok=True)
+            (Path(tmp) / name).write_text(text, encoding="utf-8")
+        for args in (["init", "-q"], ["add", "."],
+                     ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]):
+            subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True)
+
+    def test_read_ref_handles_quoted_names(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._commit(tmp, {"docs/adr/0001-café.md": "x\n"})
+            self.assertEqual(check.read_ref(Path(tmp), "HEAD"), {"docs/adr/0001-café.md": "x\n"})
+
+    def test_read_ref_skips_subdirectories(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._commit(tmp, {"docs/adr/0001-a.md": "x\n", "docs/adr/templates/t.md": "t\n"})
+            self.assertEqual(check.read_ref(Path(tmp), "HEAD"), {"docs/adr/0001-a.md": "x\n"})
 
     def test_a_base_with_no_adrs_passes(self):
         with tempfile.TemporaryDirectory() as tmp:

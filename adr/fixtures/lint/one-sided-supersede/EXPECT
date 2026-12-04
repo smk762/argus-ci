@@ -1,0 +1,1 @@
+`supersedes` names 0002, but docs/adr/0002-lint-with-flake8.md doesn't name 0003 in `superseded-by`

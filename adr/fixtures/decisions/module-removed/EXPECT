@@ -1,0 +1,2 @@
+verdict: fail
+trigger: src/argus_widget/jobs.py: removes public module `argus_widget.jobs`

@@ -1,6 +1,15 @@
 # Checks that a repo is on the Argus suite map (argus-cortex SUITE.md) and that
 # its CLAUDE.md imports the map. Works for any repo (Python or UI): no toolchain.
 # On a release tag it also prints a reminder to confirm the repo's row is current.
+#
+# A repo with docs/adr/ also gets its architecture decision records checked (adr/check.py,
+# argus-cortex ADR-0001): well formed and indexed on every run, and on a pull request no
+# accepted ADR edited beyond its status and superseded-by. The script comes from argus-ci@v1
+# (argus-ci itself uses its own working copy, so a PR here tests its own change).
+#
+# Every pull request into a branch other than main also needs a decision record when it hits one
+# of the ADR triggers listed in adr/decisions.py: it adds docs/adr/NNNN-*.md, cites ADR-NNNN in its
+# body, or gives a `no-adr: <reason>` line. Release PRs into main carry changes already checked.
 name: suite-check
 
 on:
@@ -45,6 +54,12 @@ jobs:
           if grep -q 'argus-cortex/blob/main/SUITE.md' CLAUDE.md 2>/dev/null; then
             echo "::warning file=CLAUDE.md::The \"Not checked out?\" link points at blob/main. The suite map lives on dev: https://github.com/smk762/argus-cortex/blob/dev/SUITE.md"
           fi
+          # CLAUDE.md is in every agent session's context: it keeps what no check catches, and rows a check
+          # enforces live in INVARIANTS.md. A warning until the fleet is split, then an error.
+          size=$(wc -c < CLAUDE.md 2>/dev/null || echo 0)
+          if [ "$size" -gt 10000 ]; then
+            echo "::warning file=CLAUDE.md::CLAUDE.md is ${size} bytes (budget 10000). Move rows a check enforces to INVARIANTS.md and what restates code to its module docstring; keep judgment calls and known gaps."
+          fi
           # Cortex checks its own working copy, so a PR that edits the map is checked against itself.
           map="$RUNNER_TEMP/SUITE.md"
           if [ "$NAME" = "argus-cortex" ] && [ -f SUITE.md ]; then cp SUITE.md "$map"
@@ -61,3 +76,76 @@ jobs:
             echo "::notice title=Suite map::Releasing ${NAME} ${REF_NAME}. If this release changed a capability, endpoint, port, UI pairing or dependency, update its SUITE.md row in argus-cortex. Current row: ${row}"
           fi
           exit "$fail"
+
+  adr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the PR's merge base, for the immutability check
+          filter: blob:none
+          sparse-checkout: |
+            docs/adr
+            adr/check.py
+          sparse-checkout-cone-mode: false
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@v7
+        with:
+          repository: smk762/argus-ci
+          ref: v1
+          path: .argus-ci
+          sparse-checkout: adr/check.py
+          sparse-checkout-cone-mode: false
+      - name: Check docs/adr
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          if [ ! -d docs/adr ]; then
+            echo "No docs/adr/: nothing to check."
+            exit 0
+          fi
+          check=.argus-ci/adr/check.py
+          [ -f "$check" ] || check=adr/check.py
+          fail=0
+          python3 "$check" lint || fail=1
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 "$check" immutable --base "$(git merge-base "origin/$BASE_REF" HEAD)" || fail=1
+          fi
+          exit "$fail"
+
+  decisions:
+    if: github.event_name == 'pull_request' && github.base_ref != 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the merge base; files are read with git show, so nothing else is checked out
+          filter: blob:none
+          sparse-checkout: adr/decisions.py
+          sparse-checkout-cone-mode: false
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@v7
+        with:
+          repository: smk762/argus-ci
+          ref: v1
+          path: .argus-ci
+          sparse-checkout: adr/decisions.py
+          sparse-checkout-cone-mode: false
+      - name: A decision has a record
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          EVENT_BODY: ${{ github.event.pull_request.body }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          script=.argus-ci/adr/decisions.py
+          [ -f "$script" ] || script=adr/decisions.py
+          # The body as it is now: the event's copy is frozen, so an edited body needs only a re-run.
+          body=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.body // ""' 2>/dev/null) || body=$EVENT_BODY
+          printf '%s\n' "$body" > "$RUNNER_TEMP/pr-body.md"
+          python3 "$script" --base "$(git merge-base "origin/$BASE_REF" HEAD)" --repo "$REPO" \
+            --body-file "$RUNNER_TEMP/pr-body.md"

@@ -1,0 +1,2 @@
+verdict: fail
+trigger: schema/widget-wire.schema.json: `widget_version` major version 1.4 -> 2.0

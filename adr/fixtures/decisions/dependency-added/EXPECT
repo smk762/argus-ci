@@ -1,0 +1,2 @@
+verdict: fail
+trigger: pyproject.toml: adds runtime dependency `httpx`

@@ -1,0 +1,83 @@
+name: IndexNow
+description: >-
+  Tell IndexNow (Bing, Yandex, Seznam, Naver and others) about a static site's pages after a deploy.
+  Call it twice: `step: key` before the upload puts the key file in the build, and `step: submit` after the site is
+  live sends its pages. A submit sends once per day per set of URLs, and never fails the job.
+
+inputs:
+  step:
+    description: "`key` (before the upload) or `submit` (after the site is live)."
+    required: true
+  dir:
+    description: The built site directory, as uploaded.
+    required: true
+  site:
+    description: The site's origin, e.g. https://quarry.dragonhound.dev (submit only).
+    required: false
+    default: ""
+  key:
+    description: >-
+      The IndexNow key. It is public by design (it is served as <key>.txt); the default is the one
+      dragonhound.dev uses, so every *.dragonhound.dev site shares it.
+    required: false
+    default: cad10794f93aa4d6fe9bab1d66bbb7b2
+
+runs:
+  using: composite
+  steps:
+    - if: inputs.step == 'key'
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+        KEY: ${{ inputs.key }}
+      run: python3 "$GITHUB_ACTION_PATH/indexnow.py" key "$DIR" "$KEY"
+
+    - if: inputs.step == 'submit'
+      id: urls
+      shell: bash
+      env:
+        DIR: ${{ inputs.dir }}
+        SITE: ${{ inputs.site }}
+      run: |
+        [ -n "$SITE" ] || { echo "::error::indexnow: submit needs site"; exit 1; }
+        file="$RUNNER_TEMP/indexnow-urls.txt"
+        python3 "$GITHUB_ACTION_PATH/indexnow.py" urls "$DIR" "$SITE" > "$file"
+        echo "indexnow: $(grep -c . "$file" || true) indexable page(s)"
+        {
+          echo "file=$file"
+          echo "hash=$(sha256sum "$file" | cut -c1-16)"
+          echo "day=$(date -u +%F)"
+        } >> "$GITHUB_OUTPUT"
+
+    # Resending unchanged URLs on every deploy is noise to the search engines: send a set of URLs once a day.
+    - if: inputs.step == 'submit'
+      id: sent
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/indexnow-sent
+        key: indexnow-${{ steps.urls.outputs.hash }}-${{ steps.urls.outputs.day }}
+        lookup-only: true
+
+    - if: inputs.step == 'submit' && steps.sent.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        SITE: ${{ inputs.site }}
+        KEY: ${{ inputs.key }}
+        FILE: ${{ steps.urls.outputs.file }}
+      id: submit
+      run: |
+        if python3 "$GITHUB_ACTION_PATH/indexnow.py" submit "$SITE" "$KEY" "$FILE"; then
+          mkdir -p "$RUNNER_TEMP/indexnow-sent" && cp "$FILE" "$RUNNER_TEMP/indexnow-sent/"
+          echo "accepted=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - if: inputs.step == 'submit' && steps.sent.outputs.cache-hit == 'true'
+      shell: bash
+      run: 'echo "indexnow: these URLs were already sent today"'
+
+    - if: steps.submit.outputs.accepted == 'true'
+      uses: actions/cache/save@v4
+      continue-on-error: true
+      with:
+        path: ${{ runner.temp }}/indexnow-sent
+        key: indexnow-${{ steps.urls.outputs.hash }}-${{ steps.urls.outputs.day }}

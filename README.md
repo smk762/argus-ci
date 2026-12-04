@@ -72,6 +72,59 @@ jobs:
 
 Inputs: `repo-name` (default: the repository's name), `suite-url` (default: cortex `dev`).
 
+### Architecture decision records
+
+A repo with `docs/adr/` also gets its ADRs checked, in the format argus-cortex
+[ADR-0001](https://github.com/smk762/argus-cortex/blob/dev/docs/adr/0001-record-architecture-decisions.md)
+sets out. Nothing to opt into: the `adr` job skips a repo with no `docs/adr/`.
+
+- **On every run** (`adr/check.py lint`):
+  - each `NNNN-kebab-title.md` has front matter with a `status` of `proposed`, `accepted`, `superseded` or
+    `deprecated`, an ISO `date`, a non-empty `deciders` list, and `supersedes`, `superseded-by` and `tags` lists;
+  - its heading is `# NNNN. Title`, with the file's own number;
+  - numbers are unique and run 1..N with no gap;
+  - every `supersedes` / `superseded-by` number exists, both sides name each other, and an ADR that is
+    superseded says `status: superseded`;
+  - `docs/adr/README.md` links every ADR (and nothing that doesn't exist), and a status column in it
+    agrees with each file.
+- **On a pull request** (`adr/check.py immutable`): no ADR that is `accepted` at the merge base changes
+  beyond its `status` (to `superseded` or `deprecated`) and `superseded-by`. It isn't deleted or renamed
+  either. A change of mind is a new ADR that supersedes the old one.
+
+`0000-template.md` and `README.md` aren't ADRs. Run it locally from an argus-ci checkout:
+`python3 adr/check.py lint --root ../argus-<repo>`, and `immutable --base origin/dev`. `adr/fixtures/`
+holds a passing set and one failing set per check.
+
+### Decisions need a record
+
+Every pull request into a branch other than `main` is checked against the ADR triggers in argus-cortex
+SUITE.md's "ADRs" section (`adr/decisions.py`, job `decisions`). Release PRs into `main` are skipped:
+their changes were checked on `dev`. A PR hits a trigger when it:
+
+- adds a runtime dependency: a new name in `[project] dependencies` (pyproject.toml) or `dependencies`
+  (package.json). Dev and optional dependencies, and version changes, don't count;
+- adds a compose service, or a port to one, in a `*compose*.yml` / `.yaml` file;
+- bumps a wire schema's major version: a `*_version` property's `default` or `const` in a
+  `*schema*.json`;
+- removes a public module under `src/` (no path part starting with `_`), or removes a name from a module's
+  `__all__`. In argus-cortex, the one library repo, adding a public module counts too: every stage imports cortex.
+  A service's modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
+- removes or rewords a "Must never happen" statement in `CLAUDE.md`. A new row, or a change to how a row
+  is enforced, isn't a change of mind;
+- adds or removes a repo's row in `SUITE.md`, or changes its Kind or Port column. The description changes on
+  every release and doesn't count;
+- adds a reusable workflow input.
+
+Files under a `tests/`, `test/`, `fixtures/` or `testdata/` directory never trigger. A PR that hits one
+passes when it does any of these:
+
+- adds `docs/adr/NNNN-*.md`;
+- cites an ADR in its body (`ADR-0004`, or `argus-cortex ADR-0001`);
+- gives a reason in its body: `no-adr: <reason>`. The reason is printed as a notice, so it's logged.
+
+Otherwise the job fails and lists the triggers. The job reads the PR body when it runs, so after editing
+the body, re-run the job. `adr/fixtures/decisions/` holds fixture PRs that should and shouldn't trip it.
+
 ## `docs-check.yml`
 
 Keeps a package's published docs (`README.md` and `docs/**/*.md`, the files PyPI and the demo UIs
@@ -238,6 +291,33 @@ repo that calls the workflow, whatever its kind: a UI or stack repo's compose fi
 The rule can't tell that an app serves no `/health` at all, or that `argus.peer` names the right
 peer. `argus.port` on a container that publishes several ports isn't checked.
 
+### Peer URLs
+
+**`peer-url-fallback`** (argus-cortex#209) keeps every peer reachable through its suite-wide
+`ARGUS_<PEER>_URL`. A service that calls another resolves its URL with
+`argus_cortex.peers.peer_url("<peer>", "<STAGE>_<PEER>_URL")` (or `resolve_peer`, or `apeer_url` on
+an event loop): its own variable first, then the suite-wide one, read through the suite settings
+file, with `off` and a malformed URL handled the suite's way. The rule flags a peer URL variable
+read any other way:
+
+- `os.environ.get(...)`, `os.environ[...]`, `os.getenv(...)`, `settings.get(...)`, or `.get` /
+  `[...]` on an env mapping passed in;
+- a pydantic `Field(alias=...)` or `Field(validation_alias=...)`, or an `AliasChoices(...)` naming it.
+
+The name may be given directly or through a module constant (`URL_ENV = "..."`). It's a peer URL
+variable when it ends in `<PEER>_URL` for a peer the suite runs (an `argus.peer` label, plus
+`comfyui`, `ollama` and `echo`), with or without a stage prefix (`ARGUS_CURATOR_NUDENET_URL`,
+`LENS_OCR_URL`, `DARKROOM_URL`). The peer names are listed in
+`suite-rules/semgrep/peer-url-fallback.yml`: add one there when a new `argus.peer` label appears.
+The suite-wide `ARGUS_<PEER>_URL` itself passes, as do URLs that name no peer (`S3_ENDPOINT_URL`,
+`CORTEX_PG_URL`, `ARGUS_GPU_BROKER_URL`).
+
+A variable that holds something other than a peer's base URL (a stream endpoint with its path, a
+`wyoming://` address) takes a reasoned `# nosemgrep: peer-url-fallback` on its line.
+
+The rule doesn't see a read through a repo's own helper (`_env("DARKROOM_URL")`), a CLI option's
+`envvar=` (typer, click), or a pydantic-settings field named by `env_prefix`.
+
 | Input | Default | Meaning |
 |---|---|---|
 | `rules-ref` | `v1` | argus-ci ref the catalogue is read from. Keep it in step with the `@ref` you call. |
@@ -252,6 +332,16 @@ auditor doesn't count their hits as findings:
   `.parent / "argus-x"`). Repos talk over HTTP or a versioned schema (SUITE.md's shared rules).
 - `cortex-copy`: no local copy of a helper cortex ships (`safe_join`, `safe_name`, `env_flag`,
   `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`.
+- `model-call-bypass`: a model endpoint (`/chat/completions`, `/api/chat`, `/api/generate`,
+  `/v1/completions`) is called through `argus_cortex.backends.RemoteBackend`, not an HTTP client of
+  the stage's own, so the call gets the suite's retry policy, error wrapping and tracing. It flags a
+  string ending in one of those routes (directly, or built into an f-string, a concatenation or a
+  local) that reaches the URL of an `httpx` / `requests` / `aiohttp` call, a client's
+  `request(method, url)`, or `urllib.request`, outside a `RemoteBackend` subclass. Serving the
+  route (`@router.post("/chat/completions")`) is not a call. It doesn't see a URL kept on `self` and
+  posted from another method, or a call through a repo's own `post(...)` helper. Provider SDKs
+  (`openai`, `anthropic`) are out of scope. A call that isn't asking a model for text (an Ollama
+  `keep_alive` to load or unload one) takes a reasoned `# nosemgrep: model-call-bypass`.
 
 
 ### Test prompts
@@ -270,6 +360,93 @@ python3 suite-rules/check.py prompts --root ../argus-<repo> --write
 ```
 
 Pass extra paths to scan in full, test or not (`check.py prompts --root . demo/`).
+## `actions/pages-deploy` (composite action): the demo deploy standard
+
+Every hosted demo (`*.dragonhound.dev`, Cloudflare Pages) deploys through this action, so the rules live in one place:
+
+| Run | `prod-from: tag` (the standard) | `prod-from: dev` (a repo still iterating fast) |
+|---|---|---|
+| A `v*` release tag | **production**: Pages branch `main`, the custom domain, then IndexNow | nothing |
+| A `dev` commit that passed CI | **staging**: Pages branch `dev`, at `https://dev.<project>.pages.dev` (noindex) | **production** |
+| A manual run on another branch | **preview** of that branch, on pages.dev | **preview** |
+| Anything on `main` | nothing: production comes from a tag | nothing |
+
+It also refuses a run that is no longer the newest (dev moved on, or a newer release exists), skips with a notice when
+the Cloudflare secrets aren't set, uploads with a pinned wrangler, and fails unless the deployment, and on production
+the custom domain, serves this commit (`/deploy.txt`, written into the build). A staging or preview build without
+Cloudflare's `X-Robots-Tag: noindex` is a warning.
+
+Moving a repo from `prod-from: dev` to `tag` is a one-line change, made **with a release**: the first tag after it
+is what production serves, so cut it from the `dev` commit you want live.
+
+```yaml
+name: Deploy demo
+on:
+  workflow_run: { workflows: [CI], types: [completed], branches: [dev] }
+  push: { tags: ["v*"] }
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  deploy:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency: { group: "pages-${{ github.ref }}", cancel-in-progress: true }
+    steps:
+      - id: plan
+        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        with:
+          step: check
+          prod-from: tag
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      - if: steps.plan.outputs.go == 'true'
+        uses: actions/checkout@v7
+        with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}", persist-credentials: false }
+      # ... the repo's own build, each step `if: steps.plan.outputs.go == 'true'` ...
+      - if: steps.plan.outputs.go == 'true'
+        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        with:
+          step: deploy
+          environment: ${{ steps.plan.outputs.environment }}
+          branch: ${{ steps.plan.outputs.branch }}
+          dir: web/out
+          project: argus-quarry
+          site: https://quarry.dragonhound.dev
+          cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+```
+
+A site's own extra checks (a tile, a route) go after the deploy step, against `steps.<deploy>.outputs.url`. A
+deploy through this action needs no separate `actions/indexnow` steps.
+
+## `actions/indexnow` (composite action)
+
+Sends a static site's pages to [IndexNow](https://www.indexnow.org/) (Bing, Yandex, Seznam, Naver and others) after a
+deploy, so they are crawled without waiting for a sitemap read. Call it twice in the deploy job, gated like the upload:
+
+```yaml
+      - uses: smk762/argus-ci/.github/actions/indexnow@v1
+        with: { step: key, dir: web/out }           # before the upload: writes web/out/<key>.txt
+
+      # ... wrangler pages deploy web/out ...
+
+      - uses: smk762/argus-ci/.github/actions/indexnow@v1
+        with: { step: submit, dir: web/out, site: https://quarry.dragonhound.dev }
+```
+
+| Input | Default | |
+|---|---|---|
+| `step` | (required) | `key` or `submit` |
+| `dir` | (required) | The built directory, as uploaded |
+| `site` | `""` | The origin; required for `submit` |
+| `key` | dragonhound.dev's key | Public by design: IndexNow checks `<site>/<key>.txt` |
+
+It sends every `.html` page in `dir` except 404 pages, `_`/`.` directories, fragments with no `<html>` and `noindex`
+pages, using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
+most once a day (an actions cache entry), and never fails the job: a refusal is a warning, retried next deploy.
+
 ## Why release/publish is **not** here
 
 PyPI [trusted publishing cannot run inside a reusable workflow](https://docs.pypi.org/trusted-publishers/troubleshooting/#reusable-workflows-on-github)

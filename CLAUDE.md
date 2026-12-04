@@ -33,7 +33,11 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 | A consumer's suite-rules baseline that grows, except with the hits of a rule new to it | `check.py check --base-baseline` (`test_check.py::test_ratchet_rejects_a_growing_baseline`, `::test_a_rule_new_to_the_base_baseline_may_enter_once`) |
 | Stale generated semgrep rules | `suite-rules-self-test.yml` (`_generate.py` + `git diff --exit-code`) |
 | A consumer's CLAUDE.md without the argus-suite block, or a repo with no SUITE.md row | `suite-check.yml` |
+| A consumer's ADRs malformed, unindexed, or with a one-sided supersede link | `suite-check.yml` `adr` job → `adr/check.py lint` (`adr/test_check.py`, `adr/fixtures/lint/`) |
+| An accepted ADR edited beyond its `status` and `superseded-by` | The same job on pull requests → `adr/check.py immutable` (`adr/fixtures/immutable/`) |
+| A pull request that hits a SUITE.md ADR trigger with no ADR added or cited and no `no-adr: <reason>` | `suite-check.yml` `decisions` job → `adr/decisions.py` (`adr/test_decisions.py`, `adr/fixtures/decisions/`) |
 | The "Not checked out?" link pointing at `blob/main` | `suite-check.yml`, as a **warning** until the fleet is fixed. Then make it an error |
+| A consumer's CLAUDE.md over 10,000 bytes (rows a check enforces belong in INVARIANTS.md) | `suite-check.yml`, as a **warning** until the fleet is split. Then make it an error |
 | Release or publish (PyPI OIDC) inside a reusable workflow | PyPI refuses it (its `job_workflow_ref` check). Each repo keeps a top-level `release.yml` from argus-pkg-template |
 | A secret-derived value echoed without `::add-mask::` first | **UNENFORCED** |
 | A docs-check hygiene regex widened without running it over the siblings' docs first | **UNENFORCED** (it is a fleet gate: one bad pattern fails every consumer) |
@@ -42,13 +46,17 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 ## Layout
 
 - `.github/workflows/python-ci.yml`: the reusable Python pipeline (uv, ruff, pytest, build).
-- `.github/workflows/suite-check.yml`: the reusable suite-map check.
+- `.github/workflows/suite-check.yml`: the reusable suite-map check, plus the ADR checks: `adr/check.py` for a repo with `docs/adr/`, and `adr/decisions.py` on every PR.
+- `adr/decisions.py`: its docstring is the only list of ADR triggers (SUITE.md points here). A "Must never happen" row counts across the root CLAUDE.md and INVARIANTS.md together, so moving a row between them is not a trigger.
 - `.github/workflows/docs-check.yml`: the reusable docs check (CLI reference drift, published-docs hygiene).
 - `.github/workflows/suite-rules.yml`: the reusable suite-rules check.
 - `.github/workflows/bombadil.yml`: the reusable Bombadil UI check (static build, served locally). `bombadil-fixture/` + `bombadil-self-test.yml` prove it.
 - `suite.yml`, `suite-rules-self-test.yml`, `bombadil-self-test.yml` and `self-check.yml` are this repo's own CI.
+- `.github/actions/pages-deploy/`: the demo deploy standard (staging from `dev`, production from a `v*` tag, or production from `dev` with `prod-from: dev`). `plan.py` decides where a run deploys and is unit-tested; change the table in the README with it.
+- `.github/actions/indexnow/`: a composite action (not a workflow) that sends a static site's pages to IndexNow after a deploy. Its inputs are a public API like the workflows', but `check_workflows.py` doesn't check them: keep new inputs optional by hand.
 - `suite-rules/`: the catalogue (`catalogue.toml`), semgrep rules, fixtures, and `check.py`.
 - `scripts/check_workflows.py`: the hygiene and input-compatibility check.
+- `docs/adr/`: argus-ci's own decisions (MADR, argus-cortex ADR-0001). Check it before changing something that looks deliberate.
 
 ## Suite rules
 
@@ -68,6 +76,8 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
   files, with a reasoned `nosemgrep` or its baseline.
 - **`service-peer-label` has a helper rule**, `service-peer-labelled`, in the same semgrep file. `check.py` uses it
   to pass an overlay file's entry for a service that a compose file beside it labels, and never reports it.
+- **`peer-url-fallback` lists the suite's peer names** in its regex, in `semgrep/peer-url-fallback.yml`. A new
+  `argus.peer` label needs its name added there, or reads of its URL go unchecked.
 - **The tool pins** (ruff, semgrep) live in the catalogue's `[tools]`. CI and the auditor both read them from there.
 - **Before adding or widening a rule**, run it over every repo's `origin/dev`, and record the false positives in the PR.
 

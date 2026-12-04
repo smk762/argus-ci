@@ -1,0 +1,2 @@
+verdict: fail
+trigger: src/argus_widget/jobs.py: removes `cancel` from `argus_widget.jobs.__all__`

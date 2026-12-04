@@ -1,0 +1,303 @@
+"""Tests for adr/decisions.py against the fixture PRs in adr/fixtures/decisions/.
+
+Run: python3 -m unittest adr/test_decisions.py
+"""
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import decisions  # noqa: E402
+
+CASES = HERE / "fixtures" / "decisions"
+
+
+def expect(case: Path) -> tuple[str, list[str]]:
+    lines = (case / "EXPECT").read_text().splitlines()
+    verdict = next(line.split(": ", 1)[1] for line in lines if line.startswith("verdict: "))
+    return verdict, [line.split(": ", 1)[1] for line in lines if line.startswith("trigger: ")]
+
+
+class FixturePrs(unittest.TestCase):
+    def test_each_fixture_pr(self):
+        cases = sorted(p for p in CASES.iterdir() if p.is_dir())
+        self.assertGreaterEqual(len(cases), 20)
+        for case in cases:
+            with self.subTest(case.name):
+                verdict, want = expect(case)
+                changes = decisions.dir_changes(case / "base", case / "head")
+                repo = (case / "REPO").read_text().strip() if (case / "REPO").is_file() else None
+                ok, hit, why = decisions.verdict(changes, (case / "BODY").read_text(), repo)
+                self.assertEqual("pass" if ok else "fail", verdict, f"{case.name}: {why}; triggers {hit}")
+                self.assertEqual(sorted(hit), sorted(want), case.name)
+
+    def test_cli_against_git(self):
+        case = CASES / "dependency-added"
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args: str) -> None:
+                subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                               check=True, capture_output=True)
+
+            git("init", "-q")
+            shutil.copytree(case / "base", tmp, dirs_exist_ok=True)
+            Path(tmp, "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff")  # binary files are never read as text
+            git("add", ".")
+            git("commit", "-qm", "base")
+            shutil.copytree(case / "head", tmp, dirs_exist_ok=True)
+            Path(tmp, "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x01\xfe")
+            git("commit", "-qam", "head")
+
+            def run(body: str) -> tuple[int, str]:
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    code = decisions.main(["--root", tmp, "--base", "HEAD~1", "--body", body])
+                return code, out.getvalue()
+
+            code, out = run("Adds httpx.")
+            self.assertEqual(code, 1)
+            self.assertIn("adds runtime dependency `httpx`", out)
+            self.assertIn("::error title=Decision without an ADR::", out)
+            code, out = run("Adds httpx.\n\nno-adr: a test fixture")
+            self.assertEqual(code, 0)
+            self.assertIn("::notice title=No ADR::no-adr: a test fixture", out)
+
+
+class Library(unittest.TestCase):
+    def test_only_cortex_is_a_library(self):
+        self.assertTrue(decisions.is_library("smk762/argus-cortex"))
+        self.assertTrue(decisions.is_library("argus-cortex"))
+        self.assertFalse(decisions.is_library("smk762/argus-curator"))
+        self.assertFalse(decisions.is_library(None))
+
+
+class Yaml(unittest.TestCase):
+    def test_flow_lists_and_quoted_keys(self):
+        keys, items = decisions.yaml_entries('"on":\n  workflow_call:\n    inputs: {}\nports: ["80:80", 443]\n')
+        self.assertIn(("on", "workflow_call", "inputs"), keys)
+        self.assertEqual({i for p, i in items if p == ("ports",)}, {"80:80", "443"})
+
+    def test_quoted_commas_escaped_quotes_and_apostrophes(self):
+        keys, items = decisions.yaml_entries(
+            'tags: ["a, b", c]\n'
+            'title: "use \\"x\\" # not a comment"\n'
+            "note: Don't vendor  # ports: [9]\n")
+        self.assertEqual({i for p, i in items if p == ("tags",)}, {"a, b", "c"})
+        self.assertEqual(decisions._strip_comment('title: "use \\"x\\" # not a comment"'),
+                         'title: "use \\"x\\" # not a comment"')
+        self.assertEqual(decisions._strip_comment("note: Don't vendor  # ports: [9]"), "note: Don't vendor")
+        self.assertNotIn(("note",), {p for p, _ in items})
+
+    def test_a_doubled_single_quote_does_not_end_the_scalar(self):
+        self.assertEqual(decisions._strip_comment("    command: 'echo it''s # done'  # c"),
+                         "    command: 'echo it''s # done'")
+        self.assertEqual(decisions._strip_comment("title: 'Don''t vendor #12'"), "title: 'Don''t vendor #12'")
+        _, items = decisions.yaml_entries("ports: ['it''s, 1', 2]\n")
+        self.assertEqual({i for p, i in items if p == ("ports",)}, {"it''s, 1", "2"})
+
+    def test_a_block_scalar_in_a_list_item_is_skipped(self):
+        keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
+        self.assertEqual(keys, {("steps",), ("steps", "run")})
+        self.assertEqual({i for _, i in items}, {"run: |", "|"})
+
+    def test_a_mapping_in_a_list_item_keeps_its_keys_together(self):
+        keys, _ = decisions.yaml_entries("jobs:\n  - name: foo\n    value: bar\n    with:\n      x: 1\n")
+        self.assertEqual(keys, {("jobs",), ("jobs", "name"), ("jobs", "value"), ("jobs", "with"),
+                                ("jobs", "with", "x")})
+
+    def test_an_anchor_or_tag_still_opens_a_mapping(self):
+        keys, _ = decisions.yaml_entries("defaults: &defaults\n  a: 1\nbase: !!map\n  b: 2\n")
+        self.assertTrue({("defaults", "a"), ("base", "b")} <= keys, keys)
+
+
+class WireSchema(unittest.TestCase):
+    @staticmethod
+    def schema(*versions: str) -> str:
+        return json.dumps({"oneOf": [{"properties": {"schema_version": {"const": v}}} for v in versions],
+                           "definitions": {"caption": {"properties": {"schema_version": {"const": versions[0]}}}}})
+
+    def test_branches_of_a_list_keep_their_own_versions(self):
+        # On one shared path the last branch (unchanged) would hide the first's bump.
+        old = json.dumps({"oneOf": [{"properties": {"schema_version": {"const": "1.0"}}}] * 2})
+        new = json.dumps({"oneOf": [{"properties": {"schema_version": {"const": v}}} for v in ("2.0", "1.0")]})
+        self.assertEqual(decisions.wire_schema("w.schema.json", old, new),
+                         ["w.schema.json: `schema_version` major version 1.0 -> 2.0"])
+
+    def test_every_bumped_field_is_reported(self):
+        got = decisions.wire_schema("w.schema.json", self.schema("1.0", "3.0"), self.schema("2.0", "3.0"))
+        self.assertEqual(len(got), 2, got)
+
+    @staticmethod
+    def branches(*versions: str) -> str:
+        return json.dumps({"oneOf": [{"properties": {"wire_version": {"const": v}}} for v in versions]})
+
+    def test_a_branch_added_before_another_is_not_a_bump(self):
+        # Keyed by index, the new 3.0 branch was compared with the old 2.0 one.
+        self.assertEqual(decisions.wire_schema("w.schema.json", self.branches("2.0"), self.branches("3.0", "2.0")), [])
+
+    def test_reordered_branches_are_not_a_bump(self):
+        self.assertEqual(
+            decisions.wire_schema("w.schema.json", self.branches("1.0", "2.0"), self.branches("2.0", "1.0")), [])
+
+    def test_a_dropped_older_branch_is_a_bump(self):
+        # Keyed by index, branch 0 (2.0) matched and the dropped 1.0 branch compared with nothing.
+        self.assertEqual(decisions.wire_schema("w.schema.json", self.branches("2.0", "1.0"), self.branches("2.0")),
+                         ["w.schema.json: `wire_version` major version 1.0 -> 2.0"])
+
+    def test_a_minor_change_in_a_branch_is_not_a_bump(self):
+        self.assertEqual(
+            decisions.wire_schema("w.schema.json", self.branches("2.0", "1.0"), self.branches("2.1", "1.1")), [])
+
+
+class All(unittest.TestCase):
+    def test_later_mutations_count(self):
+        src = '__all__ = ["a"]\n__all__ += ["b"]\n__all__.extend(("c",))\n__all__.append("d")\n__all__.remove("a")\n'
+        self.assertEqual(decisions._all(src), {"b", "c", "d"})
+
+    def test_a_mutation_it_cannot_follow_keeps_the_names_read(self):
+        for tail in ("__all__ += _sub.__all__\n", "__all__.sort()\n", "__all__.extend(other)\n",
+                     "__all__ = __all__ + more\n", "__all__.clear()\n"):
+            with self.subTest(tail):
+                self.assertEqual(decisions._all(f'__all__ = ["a", "b"]\n{tail}'), {"a", "b"})
+        self.assertEqual(decisions._all('__all__: list[str]\n__all__ = ["a"]\n__all__.insert(0, "b")\n'), {"a", "b"})
+
+    def test_a_name_removed_beside_an_opaque_mutation_is_reported(self):
+        old = '__all__ = ["a", "b"]\n__all__ += _sub.__all__\n'
+        new = '__all__ = ["a"]\n__all__ += _sub.__all__\n'
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", old, new),
+                         ["src/pkg/mod.py: removes `b` from `pkg.mod.__all__`"])
+
+    def test_a_non_list_all_is_unknown(self):
+        for src in ("__all__ = None\n", "__all__ = 5\n", '__all__ = ("name")\n', "__all__ = {[1]}\n"):
+            with self.subTest(src):
+                self.assertIsNone(decisions._all(src))
+
+
+class Nevers(unittest.TestCase):
+    def test_each_tables_header_is_dropped(self):
+        doc = ("# Invariants\n\n## Runtime\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n\n"
+               "## CI\n\n| Never | Enforced by |\n|---|---|\n| A red main | `t2` |\n")
+        self.assertEqual(decisions._nevers(doc, any_heading=True), ["A leak", "A red main"])
+
+    def test_dropping_a_second_table_is_a_trigger_per_row_only(self):
+        old = ("# Invariants\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n\n"
+               "## More\n\n| Rule | Enforced by |\n|---|---|\n| A red main | `t2` |\n")
+        new = "# Invariants\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n"
+        self.assertEqual(decisions.must_never([("INVARIANTS.md", old, new)]),
+                         ['INVARIANTS.md: removes or rewords the "Must never happen" row "A red main"'])
+
+
+class Changes(unittest.TestCase):
+    def test_a_symlink_is_compared_by_its_target_not_read_through(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            base, head, secret = Path(tmp, "base"), Path(tmp, "head"), Path(tmp, "secret.txt")
+            base.mkdir()
+            (head / "d").mkdir(parents=True)
+            secret.write_text("GITHUB_TOKEN=x")
+            (head / "SUITE.md").symlink_to(secret)
+            (head / "linked").symlink_to(Path(tmp))
+            got = dict((p, new) for p, _, new in decisions.dir_changes(base, head))
+            self.assertEqual(got, {"SUITE.md": str(secret), "linked": tmp})
+
+    def test_git_paths_that_need_quoting_are_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args: str) -> None:
+                subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                               check=True, capture_output=True)
+
+            git("init", "-q")
+            Path(tmp, "pyproject.toml").write_text('[project]\ndependencies = []\n')
+            git("add", ".")
+            git("commit", "-qm", "base")
+            Path(tmp, "sch\u00e9ma.schema.json").write_text("{}")
+            git("add", ".")
+            git("commit", "-qm", "head")
+            got = decisions.git_changes(Path(tmp), "HEAD~1", "HEAD")
+            self.assertEqual(got, [("sch\u00e9ma.schema.json", None, "{}")])
+
+
+class Git(unittest.TestCase):
+    """git_changes against a real repo, built in a temp dir."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.git("init", "-q")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", "-C", self.tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                       check=True, capture_output=True)
+
+    def commit(self, files: dict[str, str | None]) -> None:
+        for name, text in files.items():
+            path = Path(self.tmp, name)
+            if text is None:
+                path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "c")
+
+    def triggers(self) -> list[str]:
+        return decisions.triggers(decisions.git_changes(Path(self.tmp), "HEAD~1", "HEAD"))
+
+    CLAUDE = "# CLAUDE.md\n\n## Must never happen\n\n| Never | Enforced by |\n|---|---|\n{}\n## Layout\n"
+    INVARIANTS = "# Invariants\n\n| Never | Enforced by |\n|---|---|\n{}\n"
+    LEAK, RED = "| A leak | `t1` |", "| A red main | `t2` |"
+
+    def test_a_row_moved_to_an_unchanged_invariants_md_is_kept(self):
+        # PR 1 added INVARIANTS.md with the row; PR 2 only drops it from CLAUDE.md.
+        self.commit({"CLAUDE.md": self.CLAUDE.format(self.LEAK), "INVARIANTS.md": self.INVARIANTS.format(self.LEAK)})
+        self.commit({"CLAUDE.md": self.CLAUDE.format("")})
+        self.assertEqual(self.triggers(), [])
+
+    def test_a_row_moved_to_an_unchanged_claude_md_is_kept(self):
+        self.commit({"CLAUDE.md": self.CLAUDE.format(self.LEAK),
+                     "INVARIANTS.md": self.INVARIANTS.format(self.LEAK + "\n" + self.RED)})
+        self.commit({"INVARIANTS.md": self.INVARIANTS.format(self.RED)})
+        self.assertEqual(self.triggers(), [])
+
+    def test_a_row_dropped_beside_an_unchanged_invariants_md_is_a_trigger(self):
+        self.commit({"CLAUDE.md": self.CLAUDE.format(self.LEAK), "INVARIANTS.md": self.INVARIANTS.format(self.RED)})
+        self.commit({"CLAUDE.md": self.CLAUDE.format("")})
+        self.assertEqual(self.triggers(), ['CLAUDE.md: removes or rewords the "Must never happen" row "A leak"'])
+
+    def test_a_repo_without_invariants_md_is_unchanged(self):
+        self.commit({"CLAUDE.md": self.CLAUDE.format(self.LEAK)})
+        self.commit({"CLAUDE.md": self.CLAUDE.format("")})
+        self.assertEqual(self.triggers(), ['CLAUDE.md: removes or rewords the "Must never happen" row "A leak"'])
+
+    def test_a_path_that_is_not_utf8_is_read_and_reported(self):
+        # A Latin-1 name: decoded with errors="replace" it was mangled, and `git show REF:<mangled>` raised.
+        raw = os.path.join(os.fsencode(self.tmp), b"src", b"pkg", b"caf\xe9.py")
+        os.makedirs(os.path.dirname(raw))
+        with open(raw, "w") as f:
+            f.write('__all__ = ["brew"]\n')
+        self.git("add", "-A")
+        self.git("commit", "-qm", "base")
+        os.unlink(raw)
+        self.git("add", "-A")
+        self.git("commit", "-qm", "head")
+        name = os.fsdecode(b"src/pkg/caf\xe9.py")
+        self.assertEqual(decisions.git_changes(Path(self.tmp), "HEAD~1", "HEAD"),
+                         [(name, '__all__ = ["brew"]\n', None)])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = decisions.main(["--root", self.tmp, "--base", "HEAD~1", "--body", "Drops a module."])
+        self.assertEqual(code, 1)
+        self.assertIn("src/pkg/caf\\udce9.py: removes public module", out.getvalue())
+        out.getvalue().encode("utf-8")  # no lone surrogate reaches stdout
+
+
+if __name__ == "__main__":
+    unittest.main()

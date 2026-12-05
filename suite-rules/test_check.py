@@ -550,6 +550,24 @@ class Generate(unittest.TestCase):
             self.assertTrue(re.match(r"^(.*\.)?(Pure)?(Posix|Windows)?Path$", cls), cls)
         self.assertIn("by-side-effect: false", text)
 
+    def test_conversions_and_path_building_pass_the_value_through(self):
+        # taint_assume_safe_functions clears a call's result. These hand back what they were given, so
+        # str(root / X), Path(root, X), X.strip() and "/srv/{}".format(X) must stay tainted.
+        import re
+        props = _generate.PROPAGATORS
+        for m in ("strip", "lower", "replace", "joinpath", "with_suffix"):
+            self.assertIn(f"- pattern: $X.{m}\n", props, m)
+        converts = re.compile(_generate._CONVERTS)
+        for name in ("str", "os.fspath", "Path", "pathlib.Path", "PurePosixPath"):
+            self.assertTrue(converts.match(name), name)
+        for name in ("int", "len", "hash", "safe_join", "os.path.basename"):
+            self.assertFalse(converts.match(name), name)
+        for m in ("joinpath", "with_name", "format", "join"):
+            self.assertIn(f"- pattern: $R.{m}\n", props, m)
+        self.assertIn(_generate._CONVERTS, props)
+        # semgrep 1.180 fails a whole file on a metavariable-regex inside a propagator's metavariable-pattern.
+        self.assertNotIn("metavariable: $M", props)
+
     def test_resolve_passes_its_path_through(self):
         # taint_assume_safe_functions would clear `p = (root / X).resolve()`; resolving confines nothing.
         self.assertIn("pattern: $X.resolve\n", _generate.PROPAGATORS)

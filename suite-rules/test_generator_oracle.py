@@ -168,8 +168,10 @@ class GeneratorOracle(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             (Path(d) / "layouts.py").write_text(text, encoding="utf-8")
             proc = subprocess.run([*check._cmd("SEMGREP", "semgrep"), "scan", "--json", "--metrics", "off", "--quiet",
-                                   "--disable-version-check", "--no-git-ignore", "--config", str(RULE), "layouts.py"],
+                                   "--disable-version-check", "--no-git-ignore", "--timeout", "300", "--config", str(RULE), "layouts.py"],
                                   cwd=d, capture_output=True, text=True, timeout=600, check=False)
+        # One big file, so semgrep's default limit per rule and file (5 s) is too tight on a slow CI runner; --timeout
+        # raises it, and a time-out still fails below (it would hide misses).
         self.assertIn(proc.returncode, (0, 1), proc.stderr[-2000:])
         report = json.loads(proc.stdout)
         self.assertEqual(report["errors"], [], "semgrep errors (a time-out hides misses)")

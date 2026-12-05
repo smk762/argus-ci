@@ -28,6 +28,7 @@ jobs:
           print(f"SEMGREP=uvx --from semgrep=={t['semgrep']} semgrep")
           PY
       - run: python3 -m unittest suite-rules/test_check.py
+      - run: python3 -m unittest suite-rules/test_generator_oracle.py  # needs $SEMGREP from the step above
       - run: python3 suite-rules/check.py fixtures
       - name: Generated rules are up to date
         run: |

@@ -2849,7 +2849,52 @@ rules:
           - pattern: $F(...)
           - metavariable-pattern:
               metavariable: $F
-              pattern: $X.resolve
+              pattern-either:
+                - pattern: $X.resolve
+                - pattern: $X.absolute
+                - pattern: $X.expanduser
+                - pattern: $X.as_posix
+                - pattern: $X.strip
+                - pattern: $X.lstrip
+                - pattern: $X.rstrip
+                - pattern: $X.lower
+                - pattern: $X.upper
+                - pattern: $X.casefold
+                - pattern: $X.replace
+                - pattern: $X.removeprefix
+                - pattern: $X.removesuffix
+                - pattern: $X.encode
+                - pattern: $X.decode
+                - pattern: $X.joinpath
+                - pattern: $X.with_name
+                - pattern: $X.with_stem
+                - pattern: $X.with_suffix
+          - focus-metavariable: $F
+        from: $X
+        to: $F
+      # Converting keeps the value: str(root / X), os.fspath(p), Path(X), Path(root, X).
+      - by-side-effect: false
+        patterns:
+          - pattern: $F(..., $X, ...)
+          - focus-metavariable: $F
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(str|bytes|os\.fspath|os\.fsencode|os\.fsdecode|(.*\.)?(Pure)?(Posix|Windows)?Path)$
+        from: $X
+        to: $F
+      # Building from an argument keeps it: root.joinpath(X), p.with_name(X), "/srv/{}".format(X), "/".join(parts).
+      - by-side-effect: false
+        patterns:
+          - pattern: $F(..., $X, ...)
+          - metavariable-pattern:
+              metavariable: $F
+              pattern-either:
+                - pattern: $R.joinpath
+                - pattern: $R.with_name
+                - pattern: $R.with_stem
+                - pattern: $R.with_suffix
+                - pattern: $R.format
+                - pattern: $R.join
           - focus-metavariable: $F
         from: $X
         to: $F

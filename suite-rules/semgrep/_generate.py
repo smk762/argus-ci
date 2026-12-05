@@ -86,6 +86,18 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
     """
     out = [f"      # {comment}", "      - patterns:", "          - pattern-either:"]
     after = []
+    # Only the code after `X = other` loses the guard. `if ...: ... / ... / $X = $V / ...` finds an assignment after
+    # the guard, at any depth (`if swap: X = other` still reassigns X for the code after that `if`), but its range
+    # starts at the `if`. The uses from the guard up to the assignment (the same pattern, cut at `$X = $V`) keep the
+    # guard: they saw the value it checked. Both start at the guard, so an equal `X = V` before it can't stand in.
+    # One formula for every form keeps it cheap.
+    # Except in a loop: a use before `X = V` in a loop body reads V from the second pass on. A use inside a loop
+    # that assigns X loses the guard, unless it comes after a guard in that same loop, which checks every pass. Only
+    # the statements after that guard count ($LS): a read above it sees the last pass's value unchecked. The loop
+    # header's metavariables tie the two patterns to one loop; a guard in an outer loop doesn't re-check an inner one.
+    loops = {"for": ("for $LI in $LE:", []), "while": ("while $LC:", [])}
+    reassigned = ["          - pattern-not:", "              patterns:", "                - pattern-either:"]
+    before = ["                - pattern-not:", "                    patterns:", "                      - pattern-either:"]
     for c in conds:
         for form in _GUARD_FORMS:
             test = form.format(c=c)
@@ -93,9 +105,28 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
                 out.append(f"              - pattern-inside: |\n                  {test}\n"
                            f"                      ...\n                      {rej}\n                  ...")
             after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...")
-            after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...\n"
-                         "              ...\n              $X = $V\n              ...")
-    return "\n".join(out + after) + where + "\n          - pattern: $X"
+            reassigned.append(f"                    - pattern-inside: |\n                        {test}\n"
+                              "                            ...\n                        ...\n"
+                              "                        $X = $V\n                        ...")
+            before.append(f"                          - pattern-inside: |\n                              {test}\n"
+                          "                                  ...\n                              ...\n"
+                          "                              $X = $V")
+            for header, guarded in loops.values():
+                guarded.append("                            - pattern-not-inside:\n"
+                               "                                patterns:\n"
+                               f"                                  - pattern: |\n"
+                               f"                                      {header}\n                                          ...\n"
+                               f"                                          {test}\n                                              ...\n"
+                               "                                          ...\n                                          $LS\n"
+                               "                                          ...\n"
+                               "                                  - focus-metavariable: $LS")
+    for header, guarded in loops.values():
+        before += ["                      - pattern-not:", "                          patterns:",
+                   f"                            - pattern-inside: |\n                                {header}\n"
+                   "                                    ...\n                                    $X = $LV",
+                   *guarded, "                            - pattern: $X"]
+    reassigned += [*before, "                      - pattern: $X", "                - pattern: $X"]
+    return "\n".join(out + after + reassigned) + where + "\n          - pattern: $X"
 
 
 def _commonpath(x: str) -> list[str]:

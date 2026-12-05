@@ -361,10 +361,33 @@ class Generate(unittest.TestCase):
         guard = _generate._guard(["$X not in $C"], "c")
         # Not its own body, where the check failed, and not once $X is assigned again.
         self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n", guard)
-        self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n"
-                      "              ...\n              $X = $V\n              ...\n", guard)
+        # The reassignment is found at any depth after the guard (`if swap: X = other` too), and the uses from the
+        # guard up to it keep the guard. Neither range can start at an equal `X = V` before the guard.
+        self.assertIn("- pattern-not:\n              patterns:\n                - pattern-either:\n"
+                      "                    - pattern-inside: |\n                        if $X not in $C:\n"
+                      "                            ...\n                        ...\n                        $X = $V\n"
+                      "                        ...\n", guard)
+        self.assertIn("                - pattern-not:\n                    patterns:\n                      - pattern-either:\n"
+                      "                          - pattern-inside: |\n                              if $X not in $C:\n"
+                      "                                  ...\n                              ...\n"
+                      "                              $X = $V\n                          - pattern-inside", guard)
+        # The old exclusion started at the guard, so it took back the uses before the reassignment too.
+        self.assertNotIn("...\n              ...\n              $X = $V\n              ...\n", guard)
+        self.assertEqual(guard.count("\n          - pattern-not:\n"), 1)  # one formula for every form: each costs a whole-file pass
         for form in _generate._GUARD_FORMS:
-            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 2)
+            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 1)
+        # Except a use in a loop that assigns $X after the guard: the next pass reads the new value. Only the
+        # statements after a guard in the same loop (the same header) are re-checked every pass, not the whole loop.
+        for header in ("for $LI in $LE:", "while $LC:"):
+            self.assertIn(f"- pattern-inside: |\n                                {header}\n"
+                          "                                    ...\n                                    $X = $LV\n", guard)
+            for form in _generate._GUARD_FORMS:
+                self.assertIn(f"                                  - pattern: |\n                                      {header}\n"
+                              "                                          ...\n"
+                              f"                                          {form.format(c='$X not in $C')}\n"
+                              "                                              ...\n                                          ...\n"
+                              "                                          $LS\n", guard)
+        self.assertIn("- focus-metavariable: $LS", guard)
 
     def test_a_keyword_host_is_its_whole_value(self):
         import re

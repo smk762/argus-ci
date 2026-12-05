@@ -76,57 +76,58 @@ _GUARD_FORMS = (
 )
 
 
-def _guard(conds: list[str], comment: str, where: str = "") -> str:
-    """A sanitizer for $X after a rejecting guard that one of `conds` dominates.
+# What a rejecting body may do with X and still be a guard: reject, or log. Any other statement in the body that
+# uses X runs while X is unchecked (`if X not in cache: return FileResponse(root / X)`, `p = root / X`).
+_BODY_OK = ("raise ...", "abort(...)", "flask.abort(...)")
+_LOG = r"^(debug|info|warning|warn|error|exception|critical|log)$"
 
-    Only the code after the `if` is cleared. Its body runs when the check failed
-    (`if X not in cache: return FileResponse(root / X)`), so X is still unchecked there; the else
-    branch is left out with it. And only until X is assigned again: `X = other` after the guard is
-    a value the guard never saw.
+
+def _guard(conds: list[str], comment: str, where: str = "") -> str:
+    """A sanitizer for $X after a rejecting guard that one of `conds` dominates, for as long as X holds that value.
+
+    When the check is the test's first operand it is evaluated on every path, so it clears X by side effect and
+    semgrep's own data flow decides what it covers: every path after it, until X is assigned again (`X = other`
+    taints X anew from `other`), and around a loop, where the value assigned late in one pass reaches a use early in
+    the next unless a guard comes first in that pass. The rejecting body sees the cleared value too, so a guard whose
+    body does anything with X but reject or log (`if X not in cache: return FileResponse(root / X)`) is no guard.
+
+    After an `or`, the check runs only when the operands before it were false, and data flow keeps X tainted from
+    the path that skipped it. Those forms clear the code after the `if` instead (not its body), and only while no
+    `X = V` follows anywhere after the guard, as in v1.
     """
-    out = [f"      # {comment}", "      - patterns:", "          - pattern-either:"]
-    after = []
-    # Only the code after `X = other` loses the guard. `if ...: ... / ... / $X = $V / ...` finds an assignment after
-    # the guard, at any depth (`if swap: X = other` still reassigns X for the code after that `if`), but its range
-    # starts at the `if`. The uses from the guard up to the assignment (the same pattern, cut at `$X = $V`) keep the
-    # guard: they saw the value it checked. Both start at the guard, so an equal `X = V` before it can't stand in.
-    # One formula for every form keeps it cheap.
-    # Except in a loop: a use before `X = V` in a loop body reads V from the second pass on. A use inside a loop
-    # that assigns X loses the guard, unless it comes after a guard in that same loop, which checks every pass. Only
-    # the statements after that guard count ($LS): a read above it sees the last pass's value unchecked. The loop
-    # header's metavariables tie the two patterns to one loop; a guard in an outer loop doesn't re-check an inner one.
-    loops = {"for": ("for $LI in $LE:", []), "while": ("while $LC:", [])}
-    reassigned = ["          - pattern-not:", "              patterns:", "                - pattern-either:"]
-    before = ["                - pattern-not:", "                    patterns:", "                      - pattern-either:"]
+    lead, trail = _GUARD_FORMS[:2], _GUARD_FORMS[2:]
+    out = [f"      # {comment}", "      - by-side-effect: true", "        patterns:", "          - pattern-either:"]
+    used = []
     for c in conds:
-        for form in _GUARD_FORMS:
+        for form in lead:
+            test = form.format(c=c)
+            for rej in REJECTS:
+                out.append(f"              - pattern-inside: |\n                  {test}\n"
+                           f"                      ...\n                      {rej}")
+            used.append("          - pattern-not-inside:\n              patterns:\n"
+                        f"                - pattern-inside: |\n                    {test}\n"
+                        "                        ...\n                        $BODY\n                        ...\n"
+                        "                - metavariable-pattern:\n                    metavariable: $BODY\n"
+                        "                    patterns:\n                      - pattern: <... $X ...>\n"
+                        + "".join(f"                      - pattern-not-inside: {ok}\n" for ok in _BODY_OK)
+                        + "                      - pattern-not-inside:\n                          patterns:\n"
+                        "                            - pattern: $LOGGER.$LM(...)\n"
+                        "                            - metavariable-regex:\n                                metavariable: $LM\n"
+                        f"                                regex: {_LOG}")
+    out += used
+    out[-1] += where + "\n          - pattern: $X"
+    out += [f"      # {comment.splitlines()[0]} After an `or`.", "      - patterns:", "          - pattern-either:"]
+    after = []
+    for c in conds:
+        for form in trail:
             test = form.format(c=c)
             for rej in REJECTS:
                 out.append(f"              - pattern-inside: |\n                  {test}\n"
                            f"                      ...\n                      {rej}\n                  ...")
             after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...")
-            reassigned.append(f"                    - pattern-inside: |\n                        {test}\n"
-                              "                            ...\n                        ...\n"
-                              "                        $X = $V\n                        ...")
-            before.append(f"                          - pattern-inside: |\n                              {test}\n"
-                          "                                  ...\n                              ...\n"
-                          "                              $X = $V")
-            for header, guarded in loops.values():
-                guarded.append("                            - pattern-not-inside:\n"
-                               "                                patterns:\n"
-                               f"                                  - pattern: |\n"
-                               f"                                      {header}\n                                          ...\n"
-                               f"                                          {test}\n                                              ...\n"
-                               "                                          ...\n                                          $LS\n"
-                               "                                          ...\n"
-                               "                                  - focus-metavariable: $LS")
-    for header, guarded in loops.values():
-        before += ["                      - pattern-not:", "                          patterns:",
-                   f"                            - pattern-inside: |\n                                {header}\n"
-                   "                                    ...\n                                    $X = $LV",
-                   *guarded, "                            - pattern: $X"]
-    reassigned += [*before, "                      - pattern: $X", "                - pattern: $X"]
-    return "\n".join(out + after + reassigned) + where + "\n          - pattern: $X"
+            after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...\n"
+                         "              ...\n              $X = $V\n              ...")
+    return "\n".join(out + after) + where + "\n          - pattern: $X"
 
 
 def _commonpath(x: str) -> list[str]:
@@ -228,11 +229,11 @@ SANITIZERS = "\n".join([
 # Calls taint_assume_safe_functions would otherwise clear although their result is the value they were given.
 # The method names are listed, not a regex: semgrep 1.180 fails the whole file (String.sub) on a
 # metavariable-regex inside the propagator's metavariable-pattern.
-# A method on the value itself: resolve() follows '..' out of the root, and trimming or re-casing a string
-# confines nothing.
+# A method on the value itself: resolve() follows '..' out of the root, trimming or re-casing a string confines
+# nothing, and pop() hands back an item of a request list (`name = more.pop()`).
 _RECEIVER_KEEPS = ("resolve", "absolute", "expanduser", "as_posix", "strip", "lstrip", "rstrip", "lower", "upper",
                    "casefold", "replace", "removeprefix", "removesuffix", "encode", "decode", "joinpath", "with_name",
-                   "with_stem", "with_suffix")
+                   "with_stem", "with_suffix", "pop", "popleft")
 # A conversion or constructor that takes the value as an argument.
 _CONVERTS = r"^(str|bytes|os\.fspath|os\.fsencode|os\.fsdecode|(.*\.)?(Pure)?(Posix|Windows)?Path)$"
 # A method on something else that builds its result from the argument.
@@ -393,7 +394,8 @@ TEMPLATES = ('f"..."', "$A + $B", "$S.format(...)")
 # (`https://api.internal` + user, `f"https://{host}/x"`, `"http://{}".format(host)`) still chooses it.
 # The authority ends at `/`, `?` or `#` (RFC 3986): `"https://api.example.com?next=" + url` pins it too.
 _PINNED_PREFIX = r"""^[rRbBuU]*["'][a-zA-Z][a-zA-Z0-9+.-]*://[^/?#"'{]+[/?#]"""
-_SLASH_LITERAL = r"""^[rRbBuU]*["']/"""
+# A literal that starts with `/`, `?` or `#` closes the authority for what follows it: `BASE + "?search=" + q`.
+_SLASH_LITERAL = r"""^[rRbBuU]*["'][/?#]"""
 # Literal text that does not end the authority: anything but `/`, `?` or `#`, or the `://` after the scheme.
 _LIT = r"""(?:[^/?#{}"']|://)"""
 _AUTH = r"""[^/?#"'{}]"""  # the same after `://`
@@ -466,12 +468,13 @@ _UNPINNED_KWARGS = (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*)*?\{{[A-Z
                     rf"""[\s\S]*?{_FORMAT_ARGS}\*\*\s*(?P<U>(?!\{{){_VALUE})""")
 
 # More holes in the authority than the blocks above tell apart: the whole template is the sink.
+# A format() call carries its arguments' taint through the format propagator, so the whole call can be the sink.
 _OVERFLOW_FSTRING = rf"""://{_AUTH}*(?:\{{[^{{}}]*\}}{_AUTH}*){{{_HOLES}}}\{{"""
 _OVERFLOW_FORMAT = rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{_HOLES + 1}}}"""
 
 
 def _right_concat() -> str:
-    """`$L + $U` is a sink unless `$L` ends the authority, or a `"/..."` literal already closed it."""
+    """`$L + $U` is a sink unless `$L` ends the authority, or a `"/..."` (or `"?..."`, `"#..."`) literal already closed it."""
     return f"""          - metavariable-pattern:
               metavariable: $ARG
               patterns:

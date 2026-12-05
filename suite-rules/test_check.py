@@ -316,8 +316,11 @@ class Generate(unittest.TestCase):
                      "- pattern: os.path.commonpath([..., $X, ...])\n", "if <... $X.resolve() ...>:"):
             self.assertNotIn(gone, san + "\n", gone)
         # Every guard that is not a raising call has to reject: no `if X in C: pass`-style sanitizer.
-        # The three by side effect are the raising validator and relative_to() on a resolved path, twice.
-        self.assertEqual(san.count("by-side-effect: true"), 3)
+        # The three by side effect are the raising validator and relative_to() on a resolved path, twice, plus one
+        # per rejecting-guard family (its leading-check forms).
+        families = san.count(" After an `or`.\n")
+        self.assertEqual(families, 6)
+        self.assertEqual(san.count("by-side-effect: true"), 3 + families)
         self.assertEqual(san.count(".relative_to(...)\n"), 2)
 
     def test_containment_checks_need_a_resolved_path(self):
@@ -329,8 +332,9 @@ class Generate(unittest.TestCase):
         for bare in ("if not $X.is_relative_to(...):", "os.path.commonpath([..., $X, ...]) != $B",
                      "$B != os.path.commonpath([..., $X, ...])", "- pattern: $X.relative_to(...)", "if $X.parent != $B:"):
             holding = [b for b in blocks if bare in b]
-            self.assertEqual(len(holding), 1, bare)
-            self.assertIn("- pattern-inside: |\n              $X = $R.resolve(...)\n              ...\n", holding[0], bare)
+            self.assertTrue(holding, bare)
+            for b in holding:
+                self.assertIn("- pattern-inside: |\n              $X = $R.resolve(...)\n              ...\n", b, bare)
         for kept in ("if not $X.resolve(...).is_relative_to(...):", "os.path.commonpath([..., $X.resolve(...), ...]) != $B",
                      "os.path.commonpath([..., os.path.$NORM($X), ...]) != $B", "regex: ^(realpath|abspath|normpath)$"):
             self.assertIn(kept, san, kept)
@@ -349,8 +353,11 @@ class Generate(unittest.TestCase):
         self.assertNotIn('pattern-not: $X.$M("..." + $Y, ...)', sinks)
 
     def test_rejecting_guard_requires_the_check_to_dominate(self):
-        # `<... c ...>` matches an `and` operand and a negated test, so neither can be a guard.
-        self.assertNotIn("<...", _generate.SANITIZERS)
+        # `<... c ...>` matches an `and` operand and a negated test, so neither can be a guard. The only `<...` is
+        # a statement in the guard's body that uses X.
+        for line in _generate.SANITIZERS.splitlines():
+            if "<..." in line:
+                self.assertEqual(line.strip(), "- pattern: <... $X ...>")
         guard = _generate._guard(["$X not in $C"], "c")
         self.assertIn("if $X not in $C:\n", guard)
         self.assertIn("if $X not in $C or ...:\n", guard)
@@ -359,35 +366,37 @@ class Generate(unittest.TestCase):
 
     def test_a_guard_clears_only_the_code_after_it(self):
         guard = _generate._guard(["$X not in $C"], "c")
-        # Not its own body, where the check failed, and not once $X is assigned again.
-        self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n", guard)
-        # The reassignment is found at any depth after the guard (`if swap: X = other` too), and the uses from the
-        # guard up to it keep the guard. Neither range can start at an equal `X = V` before the guard.
-        self.assertIn("- pattern-not:\n              patterns:\n                - pattern-either:\n"
-                      "                    - pattern-inside: |\n                        if $X not in $C:\n"
-                      "                            ...\n                        ...\n                        $X = $V\n"
-                      "                        ...\n", guard)
-        self.assertIn("                - pattern-not:\n                    patterns:\n                      - pattern-either:\n"
-                      "                          - pattern-inside: |\n                              if $X not in $C:\n"
-                      "                                  ...\n                              ...\n"
-                      "                              $X = $V\n                          - pattern-inside", guard)
-        # The old exclusion started at the guard, so it took back the uses before the reassignment too.
-        self.assertNotIn("...\n              ...\n              $X = $V\n              ...\n", guard)
-        self.assertEqual(guard.count("\n          - pattern-not:\n"), 1)  # one formula for every form: each costs a whole-file pass
-        for form in _generate._GUARD_FORMS:
-            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 1)
-        # Except a use in a loop that assigns $X after the guard: the next pass reads the new value. Only the
-        # statements after a guard in the same loop (the same header) are re-checked every pass, not the whole loop.
-        for header in ("for $LI in $LE:", "while $LC:"):
-            self.assertIn(f"- pattern-inside: |\n                                {header}\n"
-                          "                                    ...\n                                    $X = $LV\n", guard)
-            for form in _generate._GUARD_FORMS:
-                self.assertIn(f"                                  - pattern: |\n                                      {header}\n"
-                              "                                          ...\n"
-                              f"                                          {form.format(c='$X not in $C')}\n"
-                              "                                              ...\n                                          ...\n"
-                              "                                          $LS\n", guard)
-        self.assertIn("- focus-metavariable: $LS", guard)
+        lead, trail = guard.split("\n      # c After an `or`.\n")
+        # A check that leads the test runs on every path: it clears X by side effect, and semgrep's data flow ends
+        # that at the next `X = V` and carries a later pass's value round a loop. No region of its own.
+        self.assertIn("      - by-side-effect: true\n", lead)
+        self.assertNotIn("$X = $V", lead)
+        self.assertNotIn("$LS", guard)
+        for form in _generate._GUARD_FORMS[:2]:
+            self.assertIn(form.format(c="$X not in $C") + "\n", lead)
+            self.assertNotIn(form.format(c="$X not in $C") + "\n", trail)
+            # Its body sees the cleared value, so a body that does anything with X but reject or log is no guard.
+            self.assertIn(f"- pattern-inside: |\n                    {form.format(c='$X not in $C')}\n"
+                          "                        ...\n                        $BODY\n", lead)
+        self.assertIn("metavariable: $BODY\n                    patterns:\n                      - pattern: <... $X ...>\n", lead)
+        for ok in _generate._BODY_OK:
+            self.assertIn(f"- pattern-not-inside: {ok}\n", lead)
+        # After an `or` the check is skipped on one path, so those forms clear the code after the `if` (not its
+        # body) and only while no `X = V` follows, as v1 did.
+        self.assertNotIn("by-side-effect", trail)
+        for form in _generate._GUARD_FORMS[2:]:
+            test = form.format(c="$X not in $C")
+            self.assertIn(f"- pattern-not-inside: |\n              {test}\n                  ...\n", trail)
+            self.assertIn(f"- pattern-not-inside: |\n              {test}\n                  ...\n"
+                          "              ...\n              $X = $V\n              ...\n", trail)
+
+    def test_only_logging_is_allowed_in_a_guard_body(self):
+        import re
+        log = re.compile(_generate._LOG)
+        for name in ("warning", "exception", "debug"):
+            self.assertTrue(log.match(name), name)
+        for name in ("read_text", "open", "warnings_off", "send_file"):
+            self.assertFalse(log.match(name), name)
 
     def test_a_keyword_host_is_its_whole_value(self):
         import re

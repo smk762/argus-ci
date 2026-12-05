@@ -366,6 +366,63 @@ class Generate(unittest.TestCase):
         for form in _generate._GUARD_FORMS:
             self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 2)
 
+    def test_a_keyword_host_is_its_whole_value(self):
+        import re
+        for value in ("host", '"api." + host', "DEFAULT if not host else host", "pick(host, (1, [2]))", "f(g([host]))"):
+            text = '"https://{host}/x/{id}".format(id=1, host=%s, z=2)' % value
+            self.assertEqual(re.search(_generate._unpinned_keyword(0), text).group("U"), value)
+        # Too deep to read: no binding at all, never the callee alone.
+        self.assertIsNone(re.search(_generate._unpinned_keyword(0), '"https://{host}/".format(host=f(g(h([host]))))'))
+        text = '"https://{host}/x/{id}".format(**{"id": uid, "host": h.lower()})'
+        self.assertEqual(re.search(_generate._unpinned_keyword(0), text).group("U"), "h.lower()")
+        # A dict literal is read by key, so its path entries don't make the whole dict the sink.
+        self.assertIsNone(re.search(_generate._UNPINNED_KWARGS, text))
+        self.assertEqual(re.search(_generate._UNPINNED_KWARGS, '"https://{host}/".format(**cfg(a))').group("U"), "cfg(a)")
+
+
+    def test_a_keyword_host_is_a_top_level_argument(self):
+        import re
+        kw = re.compile(_generate._unpinned_keyword(0))
+
+        def bound(args):
+            m = kw.search('"https://{host}/x/{id}".format(%s)' % args)
+            return m and m.group("U")
+
+        # A same-named keyword in an earlier argument's nested call doesn't fill the field.
+        self.assertEqual(bound("p=enc(host=a), host=h"), "h")
+        self.assertIsNone(bound("p=enc(host=a)"))
+        self.assertEqual(bound('p=enc(**{"host": a}), host=h'), "h")
+        # `host ==` is a comparison, not a keyword, in any argument.
+        self.assertEqual(bound("id=1 if host == q else 2, host=h"), "h")
+        self.assertIsNone(bound("host == q"))
+        # A comma or bracket inside a string doesn't end the value.
+        self.assertEqual(bound('host="api," + h'), '"api," + h')
+        self.assertEqual(bound("host=PEER if ', (' in h else h, id=1"), "PEER if ', (' in h else h")
+        self.assertEqual(bound('id="a,b", host=h'), "h")
+        self.assertEqual(bound(r'host="a\",b" + h'), r'"a\",b" + h')
+        # Whitespace and newlines between arguments.
+        self.assertEqual(bound("\n    id=1,\n    host = h ,\n"), "h")
+        # A dict literal is read by key only at the top level.
+        self.assertEqual(bound('**{"id": 1, "host": h}'), "h")
+        self.assertIsNone(bound('p=f({"host": h})'))
+
+
+    def test_double_star_kwargs_is_a_top_level_argument(self):
+        import re
+
+        def bound(args):
+            m = re.search(_generate._UNPINNED_KWARGS, '"https://{host}/x/{n}".format(%s)' % args)
+            return m and m.group("U")
+
+        # `**` as an exponent is not an unpacking.
+        self.assertIsNone(bound("n=2**k, host=CONST"))
+        self.assertIsNone(bound("n=f(a, 2 ** k), host=CONST"))
+        self.assertEqual(bound("n=2**k, **params"), "params")
+        self.assertEqual(bound("**params"), "params")
+        self.assertEqual(bound("n=1,\n    **cfg(a)"), "cfg(a)")
+        self.assertIsNone(bound('n="x, **y", host=CONST'))
+
+
     def test_request_method_takes_the_url_second(self):
         sinks = _generate.URL_SINKS
         for pat in ("requests.request($METHOD, $U, ...)", "httpx.request($METHOD, $U, ...)",
@@ -407,6 +464,64 @@ class Generate(unittest.TestCase):
         self.assertEqual(args('"https://{1}/users/{0}"'), [1])
         self.assertEqual(args('"https://api.example.com/orgs/{}"'), [])
         self.assertEqual(args('"/orgs/{}"'), [])
+
+    def test_the_authority_ends_at_a_query_or_fragment(self):
+        import re
+        hole = [re.compile(_generate._unpinned_fstring(k)) for k in range(_generate._HOLES)]
+        for s in ('f"https://api.example.com?next={url}"', 'f"https://example.com#{frag}"'):
+            self.assertFalse(any(rx.search(s) for rx in hole), s)
+        self.assertFalse([i for i in range(_generate._HOLES) if re.match(_generate._unpinned_format(i), '"https://x.com?{}"')])
+        self.assertTrue(re.match(_generate._PINNED_PREFIX, '"https://api.example.com?q="'))
+
+
+    def test_auto_fields_with_attribute_or_index_access_count(self):
+        import re
+
+        def args(s):
+            return [i for i in range(_generate._HOLES) if re.match(_generate._unpinned_format(i), s)]
+
+        self.assertEqual(args('"https://{[host]}/x"'), [0])
+        self.assertEqual(args('"{.netloc}/users"'), [0])
+        self.assertEqual(args('"https://{!s}.{[h]}/x"'), [0, 1])
+
+
+    def test_named_fields_take_no_positional_argument(self):
+        import re
+
+        def args(s):
+            return [i for i in range(_generate._HOLES) if re.match(_generate._unpinned_format(i), s)]
+
+        self.assertEqual(args('"{scheme}://{}/x"'), [0])
+        self.assertEqual(args('"https://{sub}.{}.{}/x"'), [0, 1])
+
+
+    def test_a_keyword_that_fills_the_host_is_a_sink(self):
+        import re
+        kw = [re.compile(_generate._unpinned_keyword(k)) for k in range(_generate._HOLES)]
+
+        def bound(call):
+            return sorted({m.group("U") for rx in kw if (m := rx.search(call))})
+
+        self.assertEqual(bound('"https://{host}/api/{id}".format(id=uid, host=h)'), ["h"])
+        self.assertEqual(bound('"https://{sub}.{host}/x".format(sub=a, host=req.host)'), ["a", "req.host"])
+        self.assertEqual(bound('"https://{host}/users/{uid}".format(host=PEER, uid=u)'), ["PEER"])
+        self.assertEqual(bound('"https://api.example.com/{uid}".format(uid=u)'), [])
+        self.assertEqual(re.search(_generate._UNPINNED_KWARGS, '"https://{host}/api".format(**params)').group("U"), "params")
+        self.assertIsNone(re.search(_generate._UNPINNED_KWARGS, '"https://api.example.com/{id}".format(**params)'))
+        sinks = _generate.URL_SINKS
+        self.assertIn(json.dumps(_generate._unpinned_keyword(0)), sinks)
+        self.assertIn(json.dumps(_generate._UNPINNED_KWARGS), sinks)
+
+
+    def test_holes_past_the_ones_told_apart_still_sink(self):
+        import re
+        self.assertTrue(re.search(_generate._OVERFLOW_FSTRING, 'f"https://{a}{b}{c}{d}{host}/x"'))
+        self.assertFalse(re.search(_generate._OVERFLOW_FSTRING, 'f"https://{a}{b}{c}{host}/x/{e}"'))
+        self.assertTrue(re.match(_generate._OVERFLOW_FORMAT, '"{}{}{}{}://{}/"'))
+        self.assertFalse(re.match(_generate._OVERFLOW_FORMAT, '"https://api.example.com/{}/{}/{}/{}/{}"'))
+        self.assertIn(json.dumps(_generate._OVERFLOW_FSTRING), _generate.URL_SINKS)
+        self.assertIn(json.dumps(_generate._OVERFLOW_FORMAT), _generate.URL_SINKS)
+
 
     def test_urlopen_keyword_is_a_sink(self):
         sinks = _generate.URL_SINKS

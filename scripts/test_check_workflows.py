@@ -63,3 +63,16 @@ class Hygiene(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PythonCi(unittest.TestCase):
+    """python-ci.yml's own promises to its callers."""
+
+    def test_post_test_runs_with_the_test_venv_active(self):
+        # The input says it runs "in the test env": a bare `pytest` or `python -m pkg` there must see the
+        # editable install in .venv, not the runner's system Python.
+        wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/python-ci.yml").read_text())
+        step = next(s for s in wf["jobs"]["test"]["steps"] if s.get("name") == "Post-test checks")
+        lines = [ln.strip() for ln in step["run"].splitlines() if ln.strip()]
+        self.assertEqual(lines[0], "source .venv/bin/activate")
+        self.assertEqual(lines[-1], "${{ inputs.post-test }}")

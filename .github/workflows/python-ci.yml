@@ -65,7 +65,10 @@ jobs:
       - run: uv run --no-sync pytest --tb=short -q
       - name: Post-test checks
         if: inputs.post-test != ''
-        run: ${{ inputs.post-test }}
+        # The test env is .venv, active here, so a bare `pytest` or `python -m pkg` sees the installed package.
+        run: |
+          source .venv/bin/activate
+          ${{ inputs.post-test }}
 
   build:
     runs-on: ubuntu-latest

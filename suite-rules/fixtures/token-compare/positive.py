@@ -19,3 +19,12 @@ def verify(body: bytes, signature: str, secret: bytes) -> bool:
 
 def admin_ok(authorization: str, token: str) -> bool:
     return authorization == f"Bearer {token}"
+
+
+# `min` inside `admin` and `sha` inside `shared` are not words of their own: these are secrets.
+def admin_ok_token(admin_token: str, provided: str) -> bool:
+    return admin_token == provided
+
+
+def webhook_ok(shared_secret: str, header: str) -> bool:
+    return header != shared_secret

@@ -37,3 +37,12 @@ def find_key(session, ApiKey, hashed_key: str):
 class Library:
     def fresh(self, signature: tuple) -> bool:
         return self._scanned is not None and self._scanned[0] == signature
+
+
+def counted(token_counter: int, maxTokens: int, tokenLength: int, token_expires_at: float, now: float) -> bool:
+    # Counts, limits, lengths and times named after a token are not the token.
+    return token_counter == maxTokens or tokenLength != maxTokens or token_expires_at == now
+
+
+def same_hashes(token_hashes: list, stored_hashes: list) -> bool:
+    return token_hashes == stored_hashes

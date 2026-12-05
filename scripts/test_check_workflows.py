@@ -63,3 +63,43 @@ class Hygiene(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PythonCi(unittest.TestCase):
+    """python-ci.yml's own promises to its callers."""
+
+    def test_post_test_runs_with_the_test_venv_active(self):
+        # The input says it runs "in the test env": a bare `pytest` or `python -m pkg` there must see the
+        # editable install in .venv, not the runner's system Python.
+        wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/python-ci.yml").read_text())
+        step = next(s for s in wf["jobs"]["test"]["steps"] if s.get("name") == "Post-test checks")
+        lines = [ln.strip() for ln in step["run"].splitlines() if ln.strip()]
+        self.assertEqual(lines[0], "source .venv/bin/activate")
+        self.assertEqual(lines[-1], "${{ inputs.post-test }}")
+
+
+class Ownership(unittest.TestCase):
+    """Domains other repos own stay out of this one (CLAUDE.md, "Must never happen")."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def files(self):
+        out = [*(self.ROOT / ".github/workflows").glob("*.yml"), *(self.ROOT / "scripts").glob("*.py"),
+               *(self.ROOT / "adr").glob("*.py"), self.ROOT / "suite-rules/check.py"]
+        return [p for p in out if not p.name.startswith("test_")]
+
+    def test_no_rag_or_qdrant_logic(self):
+        # agent-composer owns rag_and_chat; a job that needs it calls agent-composer's API.
+        import re
+        rx = re.compile(r"qdrant|\bRAG_[A-Z]", re.IGNORECASE)
+        self.assertEqual([str(p.relative_to(self.ROOT)) for p in self.files() if rx.search(p.read_text())], [])
+
+    def test_no_suite_service_url_is_read_here(self):
+        # A reusable workflow passes a caller's service URL through; it never names one itself. The peer
+        # names are the ones peer-url-fallback lists.
+        import re
+        rule = (self.ROOT / "suite-rules/semgrep/peer-url-fallback.yml").read_text()
+        peers = re.search(r"\(\[A-Z\]\[A-Z0-9\]\*_\)\*\(([A-Z0-9|]+)\)_URL\$", rule).group(1)
+        self.assertIn("DARKROOM", peers.split("|"))
+        rx = re.compile(rf"\b([A-Z][A-Z0-9]*_)*({peers})_URL\b")
+        self.assertEqual([str(p.relative_to(self.ROOT)) for p in self.files() if rx.search(p.read_text())], [])

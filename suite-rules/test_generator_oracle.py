@@ -1,6 +1,8 @@
-"""request-path-to-fs against an oracle: generated guard/loop/assignment layouts, each read's right answer computed.
+"""request-path-to-fs's guard logic against an oracle: generated guard/loop/assignment layouts, each read's right
+answer computed.
 
-Every generator change has to pass this. A read the oracle says can see an unchecked request value must be reported
+Every change to the generator's guard handling has to pass this. It covers guards, loops and reassignment in
+request-path-to-fs only; URL sinks, propagators and wrappers are covered by the fixtures and test_check.py. A read the oracle says can see an unchecked request value must be reported
 (no misses, ever). A read it says is safe but the rule reports is a false positive: those are counted and may not
 grow past FP_CEILING. Lower the ceiling when a generator removes false positives; never raise it.
 
@@ -23,8 +25,9 @@ import check
 
 RULE = HERE / "semgrep" / "request-path-to-fs.yml"
 
-# What the pre-rework generator (5f5ad80) scores today. Misses must stay 0.
-FP_CEILING = 330
+# What the pre-rework generator (5f5ad80) scores. Misses must stay 0. It was 330 until the oracle stopped treating
+# code after a `while True:` as reachable: the correction made 16 more of that generator's reports false positives.
+FP_CEILING = 346
 
 HEADERS = {"wt": "while True:", "wc": "while c:", "fx": "for x in xs:", "fy": "for y in ys:"}
 # Outer/inner header pairs: identical text, same kind, and mixed kinds.
@@ -44,28 +47,32 @@ def _layout(g0: bool, g1: str, g2: str, a1: bool, a2: bool, outer: str, inner: s
     return ([guard()] if g0 else []) + [["loop", outer, out_body]]
 
 
-def _run(stmts: list, state: set, flows: set) -> set:
-    """The set of possible states (True = checked) after `stmts`; adds every read that can see False to `flows`."""
+def _run(stmts: list, state: set, flows: set, reached: set | None = None) -> set:
+    """The set of possible states (True = checked) after `stmts`; adds every read that can see False to `flows`,
+    and every read that can run at all to *reached*. An empty state is code that can't run: after a `while True:`
+    (these layouts have no `break`)."""
     for s in stmts:
         if s[0] == "guard":
             state = {True} if state else set()
         elif s[0] == "assign":
             state = {False} if state else set()
         elif s[0] == "use":
+            if state and reached is not None:
+                reached.add(id(s))
             if False in state:
                 flows.add(id(s))
         else:
             cur = set(state)
             while True:
-                nxt = cur | _run(s[2], cur, flows)
+                nxt = cur | _run(s[2], cur, flows, reached)
                 if nxt == cur:
                     break
                 cur = nxt
-            state = cur
+            state = set() if s[1] == "wt" else cur  # nothing leaves a `while True:` without a break
     return state
 
 
-def _emit(stmts: list, indent: int, flows: set, lines: list, truth: dict, label: str) -> None:
+def _emit(stmts: list, indent: int, flows: set, lines: list, truth: dict, label: str, reached: set) -> None:
     for s in stmts:
         pad = " " * indent
         if s[0] == "guard":
@@ -74,10 +81,11 @@ def _emit(stmts: list, indent: int, flows: set, lines: list, truth: dict, label:
             lines.append(pad + "name = other")
         elif s[0] == "use":
             lines.append(pad + "open(name)")
-            truth[len(lines)] = (label, id(s) in flows)
+            # None: unreachable, so no right answer; such a read is neither a miss nor a false positive.
+            truth[len(lines)] = (label, (id(s) in flows) if id(s) in reached else None)
         else:
             lines.append(pad + HEADERS[s[1]])
-            _emit(s[2], indent + 4, flows, lines, truth, label)
+            _emit(s[2], indent + 4, flows, lines, truth, label, reached)
 
 
 # Hand-written cases: each `open(...)` line ends in `# FLOW` or `# SAFE`, its right answer.
@@ -134,11 +142,12 @@ def build() -> tuple[str, dict]:
                                                     (False, True), (False, True)):
             body = _layout(g0, g1, g2, a1, a2, outer, inner)
             flows: set = set()
-            _run(body, {False}, flows)
+            reached: set = set()
+            _run(body, {False}, flows, reached)
             n += 1
             label = f"f{n} {outer}/{inner} g0={int(g0)} g1={g1} g2={g2} a1={int(a1)} a2={int(a2)}"
             lines += ["", f"@app.get('/{n}')", f"def f{n}(name, other, xs, ys, c):  # {label}"]
-            _emit(body, 4, flows, lines, truth, label)
+            _emit(body, 4, flows, lines, truth, label, reached)
     for i, text in enumerate(EXTRA.splitlines()):
         lines.append(text)
         if text.rstrip().endswith(("# FLOW", "# SAFE")):
@@ -165,10 +174,12 @@ class GeneratorOracle(unittest.TestCase):
         report = json.loads(proc.stdout)
         self.assertEqual(report["errors"], [], "semgrep errors (a time-out hides misses)")
         hit = {r["start"]["line"] for r in report["results"]}
-        missed = sorted(ln for ln, (_, flow) in truth.items() if flow and ln not in hit)
-        fps = sorted(ln for ln, (_, flow) in truth.items() if not flow and ln in hit)
+        missed = sorted(ln for ln, (_, flow) in truth.items() if flow is True and ln not in hit)
+        fps = sorted(ln for ln, (_, flow) in truth.items() if flow is False and ln in hit)
         stray = sorted(hit - truth.keys())
-        print(f"\ngenerator oracle: {len(truth)} reads, {sum(f for _, f in truth.values())} flows, "
+        dead = sum(f is None for _, f in truth.values())
+        print(f"\ngenerator oracle: {len(truth) - dead} reads ({dead} unreachable, not scored), "
+              f"{sum(f is True for _, f in truth.values())} flows, "
               f"{len(missed)} missed, {len(fps)} false positives (ceiling {FP_CEILING})", file=sys.stderr)
         self.assertEqual(stray, [], "hits on lines that are not reads")
         self.assertEqual(missed, [], "missed flows:\n" + "\n".join(f"  line {ln}: {truth[ln][0]}" for ln in missed))

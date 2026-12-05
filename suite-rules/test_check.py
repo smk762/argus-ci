@@ -555,6 +555,31 @@ class Generate(unittest.TestCase):
         self.assertIn("pattern: $X.resolve\n", _generate.PROPAGATORS)
 
 
+class TokenCompare(unittest.TestCase):
+    """token-compare's name regex, read from the rule (the fixtures prove the semgrep side)."""
+
+    def regexes(self):
+        import re
+        text = (check.HERE / "semgrep" / "token-compare.yml").read_text()
+        found = re.findall(r"^\s+regex: '(.*)'$", text, re.MULTILINE)
+        self.assertEqual(len(found), 2)
+        self.assertEqual(found[0], found[1])  # $A and $B read one regex
+        return re.compile(found[0])
+
+    def test_an_exclusion_word_inside_another_word_does_not_hide_a_secret(self):
+        rx = self.regexes()
+        for name in ("admin_token", "ADMIN_API_KEY", "shared_secret", "SHARED_SECRET", "settings.admin_token",
+                     "account_token", "id_token", "x_api_token"):
+            self.assertTrue(rx.match(name), name)
+
+    def test_counts_limits_hashes_and_names_are_not_secrets(self):
+        rx = self.regexes()
+        for name in ("max_tokens", "MAX_TOKENS", "maxTokens", "total_tokens", "token_counter", "tokenLength",
+                     "token_type", "token_hashes", "password_hash", "hashed_key", "expected_sha256", "token_id",
+                     "token.id", "token_expires_at", "TOKEN_TTL", "secret_name", "api_key_prefix"):
+            self.assertFalse(rx.match(name), name)
+
+
 def _semgrep_available() -> bool:
     import shutil
     return bool(os.environ.get("SEMGREP")) or shutil.which("semgrep") is not None

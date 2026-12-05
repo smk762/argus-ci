@@ -86,6 +86,18 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
     """
     out = [f"      # {comment}", "      - patterns:", "          - pattern-either:"]
     after = []
+    # Only the code after `X = other` loses the guard. `if ...: ... / ... / $X = $V / ...` finds an assignment after
+    # the guard, at any depth (`if swap: X = other` still reassigns X for the code after that `if`), but its range
+    # starts at the `if`. The uses from the guard up to the assignment (the same pattern, cut at `$X = $V`) keep the
+    # guard: they saw the value it checked. Both start at the guard, so an equal `X = V` before it can't stand in.
+    # One formula for every form keeps it cheap.
+    # Except in a loop: a use before `X = V` in a loop body reads V from the second pass on. A use inside a loop
+    # that assigns X loses the guard, unless it comes after a guard in that same loop, which checks every pass. Only
+    # the statements after that guard count ($LS): a read above it sees the last pass's value unchecked. The loop
+    # header's metavariables tie the two patterns to one loop; a guard in an outer loop doesn't re-check an inner one.
+    loops = {"for": ("for $LI in $LE:", []), "while": ("while $LC:", [])}
+    reassigned = ["          - pattern-not:", "              patterns:", "                - pattern-either:"]
+    before = ["                - pattern-not:", "                    patterns:", "                      - pattern-either:"]
     for c in conds:
         for form in _GUARD_FORMS:
             test = form.format(c=c)
@@ -93,9 +105,28 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
                 out.append(f"              - pattern-inside: |\n                  {test}\n"
                            f"                      ...\n                      {rej}\n                  ...")
             after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...")
-            after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...\n"
-                         "              ...\n              $X = $V\n              ...")
-    return "\n".join(out + after) + where + "\n          - pattern: $X"
+            reassigned.append(f"                    - pattern-inside: |\n                        {test}\n"
+                              "                            ...\n                        ...\n"
+                              "                        $X = $V\n                        ...")
+            before.append(f"                          - pattern-inside: |\n                              {test}\n"
+                          "                                  ...\n                              ...\n"
+                          "                              $X = $V")
+            for header, guarded in loops.values():
+                guarded.append("                            - pattern-not-inside:\n"
+                               "                                patterns:\n"
+                               f"                                  - pattern: |\n"
+                               f"                                      {header}\n                                          ...\n"
+                               f"                                          {test}\n                                              ...\n"
+                               "                                          ...\n                                          $LS\n"
+                               "                                          ...\n"
+                               "                                  - focus-metavariable: $LS")
+    for header, guarded in loops.values():
+        before += ["                      - pattern-not:", "                          patterns:",
+                   f"                            - pattern-inside: |\n                                {header}\n"
+                   "                                    ...\n                                    $X = $LV",
+                   *guarded, "                            - pattern: $X"]
+    reassigned += [*before, "                      - pattern: $X", "                - pattern: $X"]
+    return "\n".join(out + after + reassigned) + where + "\n          - pattern: $X"
 
 
 def _commonpath(x: str) -> list[str]:
@@ -194,6 +225,19 @@ SANITIZERS = "\n".join([
     _in_allowlist_body(),
 ])
 
+# Calls taint_assume_safe_functions would otherwise clear although their result is the value they were given.
+# The method names are listed, not a regex: semgrep 1.180 fails the whole file (String.sub) on a
+# metavariable-regex inside the propagator's metavariable-pattern.
+# A method on the value itself: resolve() follows '..' out of the root, and trimming or re-casing a string
+# confines nothing.
+_RECEIVER_KEEPS = ("resolve", "absolute", "expanduser", "as_posix", "strip", "lstrip", "rstrip", "lower", "upper",
+                   "casefold", "replace", "removeprefix", "removesuffix", "encode", "decode", "joinpath", "with_name",
+                   "with_stem", "with_suffix")
+# A conversion or constructor that takes the value as an argument.
+_CONVERTS = r"^(str|bytes|os\.fspath|os\.fsencode|os\.fsdecode|(.*\.)?(Pure)?(Posix|Windows)?Path)$"
+# A method on something else that builds its result from the argument.
+_ARGUMENT_KEEPS = ("joinpath", "with_name", "with_stem", "with_suffix", "format", "join")
+
 # taint_assume_safe_functions would swallow these calls. They pass '..' through (resolve() follows
 # it out of the root), so the argument's taint has to reach the result. by-side-effect is false so
 # the function itself is not tainted for a later call with a safe argument.
@@ -221,8 +265,28 @@ PROPAGATORS = r"""    pattern-propagators:
           - pattern: $F(...)
           - metavariable-pattern:
               metavariable: $F
-              pattern: $X.resolve
+              pattern-either:
+""" + "".join(f"                - pattern: $X.{m}\n" for m in _RECEIVER_KEEPS) + r"""          - focus-metavariable: $F
+        from: $X
+        to: $F
+      # Converting keeps the value: str(root / X), os.fspath(p), Path(X), Path(root, X).
+      - by-side-effect: false
+        patterns:
+          - pattern: $F(..., $X, ...)
           - focus-metavariable: $F
+          - metavariable-regex:
+              metavariable: $F
+              regex: """ + _CONVERTS + r"""
+        from: $X
+        to: $F
+      # Building from an argument keeps it: root.joinpath(X), p.with_name(X), "/srv/{}".format(X), "/".join(parts).
+      - by-side-effect: false
+        patterns:
+          - pattern: $F(..., $X, ...)
+          - metavariable-pattern:
+              metavariable: $F
+              pattern-either:
+""" + "".join(f"                - pattern: $R.{m}\n" for m in _ARGUMENT_KEEPS) + r"""          - focus-metavariable: $F
         from: $X
         to: $F
       # Joining or normalising keeps what the caller sent: os.path.join(root, "/etc/passwd") drops root, '..'
@@ -327,11 +391,18 @@ TEMPLATES = ('f"..."', "$A + $B", "$S.format(...)")
 
 # A literal prefix pins the host only when it is scheme, host and a slash. Anything short of that
 # (`https://api.internal` + user, `f"https://{host}/x"`, `"http://{}".format(host)`) still chooses it.
-_PINNED_PREFIX = r"""^[rRbBuU]*["'][a-zA-Z][a-zA-Z0-9+.-]*://[^/"'{]+/"""
+# The authority ends at `/`, `?` or `#` (RFC 3986): `"https://api.example.com?next=" + url` pins it too.
+_PINNED_PREFIX = r"""^[rRbBuU]*["'][a-zA-Z][a-zA-Z0-9+.-]*://[^/?#"'{]+[/?#]"""
 _SLASH_LITERAL = r"""^[rRbBuU]*["']/"""
-# Literal text that does not end the authority: anything but a slash, or the `://` after the scheme.
-_LIT = r"""(?:[^/{}"']|://)"""
-# How many holes or placeholders ahead of the tainted one are told apart. Past that it is not a sink.
+# Literal text that does not end the authority: anything but `/`, `?` or `#`, or the `://` after the scheme.
+_LIT = r"""(?:[^/?#{}"']|://)"""
+_AUTH = r"""[^/?#"'{}]"""  # the same after `://`
+# A `{}` field takes the next positional argument, as do `{!r}`, `{:>8}`, `{.netloc}` and `{[host]}`; a named
+# (`{host}`) or numbered (`{1}`) field does not.
+_AUTO_FIELD = r"""\{(?:[!:.\[][^{}]*)?\}"""
+_OTHER_FIELD = r"""\{[^{}!:.\[][^{}]*\}"""
+# How many holes or placeholders ahead of the tainted one are told apart. Past that the whole template is the
+# sink (_OVERFLOW_FSTRING, _OVERFLOW_FORMAT).
 _HOLES = 4
 
 
@@ -341,7 +412,8 @@ def _unpinned_format(i: int) -> str:
     `"{}/users/{}".format(BASE, uid)` pins the host for `uid` but not for `BASE`; `"https://{}/x"`,
     `"{}://{}/x"` and `"https://api.{}/x"` pin nothing. The placeholder is the i-th `{}` or `{i}`.
     """
-    auto = rf"""{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{i}}}\{{(?:[!:][^{{}}]*)?\}}"""
+    lit = f"(?:{_LIT}|{_OTHER_FIELD})*"
+    auto = rf"""{lit}(?:{_AUTO_FIELD}{lit}){{{i}}}{_AUTO_FIELD}"""
     numbered = rf"""(?:{_LIT}|\{{[^{{}}]*\}})*\{{{i}(?:[!:.\[][^{{}}]*)?\}}"""
     return rf"""^[rRbBuU]*["'](?:{auto}|{numbered})"""
 
@@ -351,7 +423,51 @@ def _unpinned_fstring(k: int) -> str:
 
     The hole has to be the one in the authority: `f"https://{HOST}/users/{uid}"` puts `uid` in the path.
     """
-    return rf"""://[^/"'{{}}]*(?:\{{[^{{}}]*\}}[^/"'{{}}]*){{{k}}}\{{(?P<U>[^{{}}]+)\}}"""
+    return rf"""://{_AUTH}*(?:\{{[^{{}}]*\}}{_AUTH}*){{{k}}}\{{(?P<U>[^{{}}]+)\}}"""
+
+
+# One argument's whole value: everything up to the `,` or `)` that ends it (or the `}` that ends a dict literal), with
+# brackets nested up to three deep. A string literal is read whole, so a `,` or a bracket inside it ends nothing.
+# The whole expression is the sink, not its first name: `host="api." + h` and `host=DEFAULT if not h else h` choose
+# the host as much as `host=h`. A value nested deeper isn't read at all rather than read in part, so $U never binds a
+# callee or a prefix. Taint still decides: under taint_assume_safe_functions a call's result (`str(h)`, `h.lower()`)
+# carries none here, as everywhere in the rule.
+_STR = r"""(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')"""
+_FLAT = rf"""(?:[^()\[\]{{}}"']|{_STR})*"""
+
+
+def _nest(inner: str) -> str:
+    return rf"""(?:\({inner}\)|\[{inner}\]|\{{{inner}\}})"""
+
+
+_INNER = _nest(rf"""(?:[^()\[\]{{}}"']|{_STR}|{_nest(_FLAT)})*""")  # kept apart: Python < 3.12 allows no backslash in an f-string's {}
+_NESTED = _nest(rf"""(?:[^()\[\]{{}}"']|{_STR}|{_INNER})*""")
+_ATOM = rf"""(?:[^,()\[\]{{}}"']|{_STR}|{_NESTED})"""
+_VALUE = rf"""(?:[^,()\[\]{{}}"'\s]|{_STR}|{_NESTED}){_ATOM}*?(?=\s*[,)}}])"""
+# `.format(` and the top-level arguments ahead of the one wanted, so the search never starts inside an argument: not at
+# a same-named keyword in a nested call (`p=enc(host=a)`), a comparison (`id=1 if host == q else 2`) or an exponent
+# (`n=2**k`).
+_FORMAT_ARGS = rf"""\.format\(\s*(?:{_ATOM}+,\s*)*?"""
+
+
+def _unpinned_keyword(k: int) -> str:
+    """A `.format()` call whose (k+1)-th field is a named one in the authority; $U is the value that fills it.
+
+    `"https://{host}/x/{id}".format(host=h, id=i)` binds `h`, not `i`, and so does `.format(**{"host": h, "id": i})`.
+    Semgrep can't compare a keyword's name with text, so the regex reads the call's top-level arguments and finds the
+    keyword (`=` not followed by `=`), or the key of a `**{...}` literal, by a backreference to the field's name.
+    """
+    return (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{k}}}\{{([A-Za-z_]\w*)[^{{}}]*\}}"""
+            rf"""[\s\S]*?{_FORMAT_ARGS}(?:\1\s*=(?!=)|\*\*\{{\s*(?:{_ATOM}+,\s*)*?["']\1["']\s*:)\s*(?P<U>{_VALUE})""")
+
+
+# `**params` (or `**f(...)`) fills a named field in the authority. A `**{...}` literal is read key by key above.
+_UNPINNED_KWARGS = (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*)*?\{{[A-Za-z_]"""
+                    rf"""[\s\S]*?{_FORMAT_ARGS}\*\*\s*(?P<U>(?!\{{){_VALUE})""")
+
+# More holes in the authority than the blocks above tell apart: the whole template is the sink.
+_OVERFLOW_FSTRING = rf"""://{_AUTH}*(?:\{{[^{{}}]*\}}{_AUTH}*){{{_HOLES}}}\{{"""
+_OVERFLOW_FORMAT = rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{_HOLES + 1}}}"""
 
 
 def _right_concat() -> str:
@@ -417,6 +533,32 @@ URL_SINKS = "\n".join([
               metavariable: $S
               regex: {json.dumps(_unpinned_format(i))}
           - focus-metavariable: $U""")),
+    # format() with keywords: the keyword that fills a named field in the authority, or `**params`.
+    "      - patterns:",
+    _url_calls("$ARG"),
+    """          - metavariable-pattern:
+              metavariable: $ARG
+              patterns:
+                - pattern: $S.format(...)
+                - pattern-either:""",
+    *(f"                    - pattern-regex: {json.dumps(_unpinned_keyword(k))}" for k in range(_HOLES)),
+    f"                    - pattern-regex: {json.dumps(_UNPINNED_KWARGS)}",
+    """          - focus-metavariable: $U
+      # Past the holes told apart: the whole template is the sink.
+      - patterns:""",
+    _url_calls("$ARG"),
+    f"""          - metavariable-pattern:
+              metavariable: $ARG
+              pattern-either:
+                - patterns:
+                    - pattern: f"..."
+                    - pattern-regex: {json.dumps(_OVERFLOW_FSTRING)}
+                - patterns:
+                    - pattern: $S.format(...)
+                    - metavariable-regex:
+                        metavariable: $S
+                        regex: {json.dumps(_OVERFLOW_FORMAT)}
+          - focus-metavariable: $ARG""",
 ])
 
 EXCLUDE = """    paths:

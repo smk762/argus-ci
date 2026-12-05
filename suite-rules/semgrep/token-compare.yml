@@ -20,20 +20,23 @@ rules:
           - pattern: hmac.new(...).$D() == $A
           - pattern: $A != hmac.new(...).$D()
           - pattern: hmac.new(...).$D() != $A
+          # A secret-named value. The words that mark a count, a limit, a hash or a name only count as a whole
+          # part of the identifier (split at `_`, `.` or a camelCase hump): `min` in `admin_token` and `sha` in
+          # `shared_secret` are not words of their own. Keep this regex the same as $B's below.
           - patterns:
               - pattern-either:
                   - pattern: $A == $B
                   - pattern: $A != $B
               - metavariable-regex:
                   metavariable: $A
-                  regex: '(?i)^(?!.*(count|len|limit|budget|usage|total|type|kind|name|_id\b|\.id\b|max|min|num|expir|ttl|_at\b|scope|format|prefix|path|url|sha|digest|hash|checksum|etag)).*(token|secret|api_?key|password|passwd|authorization|bearer|credential)'
+                  regex: '^(?!.*(?:(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?i:count|len|length|limit|budget|usage|total|type|kind|name|max|maximum|min|minimum|num|number|expir[a-z]*|ttl|scope|format|prefix|path|url|sha\d*|digest|hash|checksum|etag)(?i:s|es|er|ers|ed|ing)?(?:(?![A-Za-z])|(?<=[a-z])(?=[A-Z]))|(?i:_id\b|\.id\b|_at\b))).*(?i:token|secret|api_?key|password|passwd|authorization|bearer|credential)'
           - patterns:
               - pattern-either:
                   - pattern: $A == $B
                   - pattern: $A != $B
               - metavariable-regex:
                   metavariable: $B
-                  regex: '(?i)^(?!.*(count|len|limit|budget|usage|total|type|kind|name|_id\b|\.id\b|max|min|num|expir|ttl|_at\b|scope|format|prefix|path|url|sha|digest|hash|checksum|etag)).*(token|secret|api_?key|password|passwd|authorization|bearer|credential)'
+                  regex: '^(?!.*(?:(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?i:count|len|length|limit|budget|usage|total|type|kind|name|max|maximum|min|minimum|num|number|expir[a-z]*|ttl|scope|format|prefix|path|url|sha\d*|digest|hash|checksum|etag)(?i:s|es|er|ers|ed|ing)?(?:(?![A-Za-z])|(?<=[a-z])(?=[A-Z]))|(?i:_id\b|\.id\b|_at\b))).*(?i:token|secret|api_?key|password|passwd|authorization|bearer|credential)'
       # Both sides must be values: comparing with a literal or None isn't checking a secret.
       - pattern-not: $A == "..."
       - pattern-not: $A != "..."

@@ -20,6 +20,7 @@ accepted ADR is never edited: a change of mind is a new ADR that supersedes it, 
 | [0006](0006-suite-check-reads-the-suite-map-from-cortex-dev.md) | suite-check reads the suite map from argus-cortex `dev` | proposed | 2026-11-12 |
 | [0007](0007-demos-deploy-through-pages-deploy-production-from-release-tags.md) | Hosted demos deploy through `pages-deploy`, production from release tags | proposed | 2026-11-30 |
 | [0008](0008-docs-check-installs-from-the-consumers-lock.md) | docs-check installs a consumer from its `uv.lock` when it has one | proposed | 2026-11-18 |
-| [0009](0009-pin-actions-to-a-major-tag-or-a-commented-sha.md) | Pin third-party actions to a major tag, or to a full SHA with a `# vN` comment | proposed | 2026-11-15 |
+| [0009](0009-pin-actions-to-a-major-tag-or-a-commented-sha.md) | Pin third-party actions to a major tag, or to a full SHA with a `# vN` comment | superseded by [0010](0010-pin-third-party-actions-to-commit-shas.md) | 2026-11-15 |
+| [0010](0010-pin-third-party-actions-to-commit-shas.md) | Pin every third-party action to a commit SHA; Dependabot bumps the pins | proposed | 2026-12-06 |
 
 `0000-template.md` is the template, not a decision.

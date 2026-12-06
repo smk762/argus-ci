@@ -43,8 +43,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 | Release or publish (PyPI OIDC) inside a reusable workflow | PyPI refuses it (its `job_workflow_ref` check). Each repo keeps a top-level `release.yml` from argus-pkg-template |
 | A secret-derived value echoed without `::add-mask::` first | **UNENFORCED** |
 | A docs-check hygiene regex widened without running it over the siblings' docs first | **UNENFORCED** (it is a fleet gate: one bad pattern fails every consumer) |
-| A third-party action (in a workflow or a composite action) not pinned to a full commit SHA | `scripts/check_workflows.py` (`unpinned`, `test_third_party_actions_must_be_sha_pinned`). Dependabot (`.github/dependabot.yml`) bumps the pins monthly into `dev` |
-| The same action pinned to an older version here than elsewhere here | **UNENFORCED** (Dependabot's grouped bump keeps them in step) |
+| A third-party action not pinned to a full commit SHA ([ADR-0010](docs/adr/0010-pin-third-party-actions-to-commit-shas.md)) | `scripts/check_workflows.py` (`unpinned`) |
 | RAG, Qdrant or chat logic here (agent-composer owns rag_and_chat). A docs or eval job that needs it calls agent-composer's API | `scripts/test_check_workflows.py::Ownership` |
 | A workflow or script here reading a suite service's URL (darkroom, curator, lens, comfyui, …). A reusable workflow passes the caller's through | `scripts/test_check_workflows.py::Ownership` |
 | A PR into `main` from anywhere but `dev`, `main` ahead of `dev`, or a branch carrying a main-only commit | `branch-rules.yml` |
@@ -98,7 +97,7 @@ Moving it is a fleet change, so dry-run it from one consumer's branch first. A b
 
 - `post-test` runs arbitrary caller-supplied shell in the test env. That's by design: keep it opt-in and empty by default.
 - `uv run --no-sync` everywhere: the editable install already happened, and `--no-sync` stops uv re-resolving.
-- `astral-sh/setup-uv` publishes no floating major tags after `v7`; it is SHA-pinned like every action, so Dependabot moves it by version.
+- `astral-sh/setup-uv` publishes no floating major tags after `v7`, so moving past `@v7` means a full version pin.
 - New secrets must be `required: false` (fork PRs get none) and documented in the README.
 
 ## Branches

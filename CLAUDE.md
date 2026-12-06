@@ -43,7 +43,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 | Release or publish (PyPI OIDC) inside a reusable workflow | PyPI refuses it (its `job_workflow_ref` check). Each repo keeps a top-level `release.yml` from argus-pkg-template |
 | A secret-derived value echoed without `::add-mask::` first | **UNENFORCED** |
 | A docs-check hygiene regex widened without running it over the siblings' docs first | **UNENFORCED** (it is a fleet gate: one bad pattern fails every consumer) |
-| A third-party action not pinned to a major tag (or to a full commit SHA with a `# vN` comment), or pinned to an older major than the same action elsewhere here | **UNENFORCED** |
+| A third-party action not pinned to a full commit SHA ([ADR-0010](docs/adr/0010-pin-third-party-actions-to-commit-shas.md)) | `scripts/check_workflows.py` (`unpinned`) |
 | RAG, Qdrant or chat logic here (agent-composer owns rag_and_chat). A docs or eval job that needs it calls agent-composer's API | `scripts/test_check_workflows.py::Ownership` |
 | A workflow or script here reading a suite service's URL (darkroom, curator, lens, comfyui, …). A reusable workflow passes the caller's through | `scripts/test_check_workflows.py::Ownership` |
 | A PR into `main` from anywhere but `dev`, `main` ahead of `dev`, or a branch carrying a main-only commit | `branch-rules.yml` |

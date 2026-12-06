@@ -75,7 +75,10 @@ class PythonCi(unittest.TestCase):
         step = next(s for s in wf["jobs"]["test"]["steps"] if s.get("name") == "Post-test checks")
         lines = [ln.strip() for ln in step["run"].splitlines() if ln.strip()]
         self.assertEqual(lines[0], "source .venv/bin/activate")
-        self.assertEqual(lines[-1], "${{ inputs.post-test }}")
+        self.assertEqual(lines[-1], 'eval "$POST_TEST"')
+        # The input reaches the script through env, so the step script itself is never templated.
+        self.assertEqual(step["env"]["POST_TEST"], "${{ inputs.post-test }}")
+        self.assertNotIn("${{", step["run"])
 
 
 class Ownership(unittest.TestCase):

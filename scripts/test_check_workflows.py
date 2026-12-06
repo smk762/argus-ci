@@ -85,8 +85,8 @@ class Ownership(unittest.TestCase):
 
     def files(self):
         out = [*(self.ROOT / ".github/workflows").glob("*.yml"), *(self.ROOT / "scripts").glob("*.py"),
-               *(self.ROOT / "adr").glob("*.py"), self.ROOT / "suite-rules/check.py"]
-        return [p for p in out if not p.name.startswith("test_")]
+               *(self.ROOT / "adr").glob("*.py"), *self.ROOT.glob("*/check.py")]
+        return [p for p in dict.fromkeys(out) if not p.name.startswith("test_")]
 
     def test_no_rag_or_qdrant_logic(self):
         # agent-composer owns rag_and_chat; a job that needs it calls agent-composer's API.

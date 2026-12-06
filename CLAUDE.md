@@ -45,6 +45,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 | A third-party action not pinned to a major tag (or to a full commit SHA with a `# vN` comment), or pinned to an older major than the same action elsewhere here | **UNENFORCED** |
 | RAG, Qdrant or chat logic here (agent-composer owns rag_and_chat). A docs or eval job that needs it calls agent-composer's API | `scripts/test_check_workflows.py::Ownership` |
 | A workflow or script here reading a suite service's URL (darkroom, curator, lens, comfyui, …). A reusable workflow passes the caller's through | `scripts/test_check_workflows.py::Ownership` |
+| A PR into `main` from anywhere but `dev`, `main` ahead of `dev`, or a branch carrying a main-only commit | `branch-rules.yml` |
 
 ## Layout
 
@@ -60,6 +61,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 - `suite-rules/`: the catalogue (`catalogue.toml`), semgrep rules, fixtures, and `check.py`.
 - `scripts/check_workflows.py`: the hygiene and input-compatibility check.
 - `docs/adr/`: argus-ci's own decisions (MADR, argus-cortex ADR-0001). Check it before changing something that looks deliberate.
+- `.github/workflows/branch-rules.yml`: PR base, main's tree, main-only ancestry (`branch-rules-self-test.yml`).
 
 ## Suite rules
 
@@ -99,4 +101,4 @@ Moving it is a fleet change, so dry-run it from one consumer's branch first. A b
 
 ## Branches
 
-`dev` is the default branch and the base for every PR. Cut feature branches from `origin/dev` and bring them up to date by merging `origin/dev`, never `main`. Never push work to `main` or open a PR against it, except the release PR from `dev`: `main` must never be ahead of `dev`, with one exception. A release fast-forwards `main` to a `dev` commit that passed CI (`git push origin origin/dev:main`), then tags it. If `main` is protected, the release is a reviewed PR from `dev` into `main`, and merging it leaves a merge commit on `main` alone. That merge commit is the one exception to the rule: it leaves `main` one commit ahead of `dev` with an identical tree. Leave it there and don't merge `main` back into `dev`. Anything else on `main` that `dev` lacks is a mistake (`git diff origin/dev origin/main` must be empty). Once `main` carries such a commit it can't be fast-forwarded, so later releases are PRs too.
+`dev` is the default branch and the base for every PR. Cut feature branches from `origin/dev` and update them by merging `origin/dev`, never `main`. Never push to `main` or open a PR against it, except the release PR from `dev`. A release fast-forwards `main` to a `dev` commit that passed CI (`git push origin origin/dev:main`), then tags it. If `main` is protected, that release is a PR from `dev` into `main`; the merge commit it leaves is the one exception to "`main` is never ahead of `dev`" (one commit, the same tree, and it is not merged back). Anything else on `main` that `dev` lacks is a mistake (`git diff origin/dev origin/main` must be empty) and `main` can no longer be fast-forwarded, so later releases are PRs too.

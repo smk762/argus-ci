@@ -447,6 +447,49 @@ It sends every `.html` page in `dir` except 404 pages, `_`/`.` directories, frag
 pages, using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
 most once a day (an actions cache entry), and never fails the job: a refusal is a warning, retried next deploy.
 
+## `branch-rules.yml`
+
+Checks the branch rules in CLAUDE.md's "Branches" section: `dev` is the base of every PR, `main` is never
+ahead of `dev`, and a branch does not carry a commit that exists only on `main`. The same idea is what
+ai-code-auditor enforces for itself (its `branch-rules.yml`, from ai-code-auditor#123). This is the shared
+workflow. It takes no inputs.
+
+```yaml
+name: Branch rules
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited] # edited: a PR retargeted to main is checked again
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  branch-rules:
+    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@v1
+```
+
+Three jobs, from `branch-rules/check.py`:
+
+- **`pr-base`** runs on a pull request. The only PR that may target `main` is the release PR from this
+  repo's `dev`. A fork's branch named `dev` does not count.
+- **`main-tree`** requires `main`'s tree to match `dev` at their merge base. A fast-forward release passes,
+  and so does a release merge (one commit on `main`, the same tree). A hotfix pushed to `main`, or a release
+  merge that carried a change made only on `main`, fails. Comparing the two tips would fail whenever `dev`
+  has unreleased work.
+- **`no-main-ancestry`** requires that the branch carry no commit reachable from `main` and not from `dev`.
+  Cutting it from `main`, or merging `main` into it, after a release merge fails. A push to `main` is not
+  checked here: that commit is the release merge, and `main-tree` covers the tree. A cherry-pick of a
+  main-only change is a new commit, so this job stays quiet; `main-tree` fails if the change is still only
+  on `main`.
+
+The history jobs fetch `dev` and `main` with `fetch-depth: 0`. A shallow clone grafts missing parents, and
+`git rev-list main ^dev` then lists commits the full history does not have. The script unshallows from
+`origin` before it judges, and exits with an error rather than a failure when it cannot.
+`branch-rules-self-test.yml` runs the tests, including that shallow case and this repo's own `dev` and
+`main`, and runs the workflow here.
+
 ## Why release/publish is **not** here
 
 PyPI [trusted publishing cannot run inside a reusable workflow](https://docs.pypi.org/trusted-publishers/troubleshooting/#reusable-workflows-on-github)

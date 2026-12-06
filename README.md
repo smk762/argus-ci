@@ -527,5 +527,14 @@ PyPI [trusted publishing cannot run inside a reusable workflow](https://docs.pyp
 
 ## Versioning
 
-Callers pin a major tag (`@v1`). Breaking changes to inputs get a new major tag;
-`v1` is kept moving to the latest backward-compatible commit.
+Each release gets an immutable `v1.MINOR.PATCH` tag, and `v1` moves to the latest backward-compatible one.
+Callers pin a release by commit SHA, with the tag as a comment, and let Dependabot bump it:
+
+```yaml
+uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.0.0
+```
+
+`@v1` still works and follows every release. Either way, a reusable workflow reads its scripts
+(`branch-rules/`, `adr/`, `import-contracts/`, the suite-rules catalogue) from the commit it was called at
+(`job.workflow_sha`), so a pinned caller never runs newer checks than its pin. Breaking changes to inputs get a new
+major (`v2.0.0`, then `v2`).

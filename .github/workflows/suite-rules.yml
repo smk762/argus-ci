@@ -14,9 +14,9 @@ on:
   workflow_call:
     inputs:
       rules-ref:
-        description: "argus-ci ref the catalogue is read from (keep it in step with the @ref you call)."
+        description: "argus-ci ref the catalogue is read from (default: the commit this workflow was called at)."
         type: string
-        default: "v1"
+        default: ""
       paths:
         description: "Space-separated paths to scan (default: the whole repo)."
         type: string
@@ -35,7 +35,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: ${{ inputs.rules-ref }}
+          ref: ${{ inputs.rules-ref || job.workflow_sha || 'v1' }}
           path: .argus-ci
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - name: Tool pins from the catalogue

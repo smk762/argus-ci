@@ -89,9 +89,9 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 
 ## Releasing
 
-Consumers pin `@v1`. A backward-compatible change fast-forwards the tag: `git tag -f v1 <sha> && git push -f origin v1`.
-Moving it is a fleet change, so dry-run it from one consumer's branch first. A breaking change cuts `v2` and leaves
-`v1` where it is.
+A backward-compatible release tags `v1.MINOR.PATCH` (immutable, what Dependabot bumps consumers' SHA pins to) and
+fast-forwards `v1` to it ([ADR-0011](docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)). Dry-run
+it from one consumer's branch first. A breaking change cuts `v2.0.0` and leaves `v1` where it is.
 
 ## Gotchas
 

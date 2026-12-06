@@ -1,0 +1,60 @@
+name: Import contracts (reusable)
+
+# Runs import-linter (lint-imports) against the caller's .importlinter. Opt in by
+# committing that file; a repo without one is skipped. On a pull request the
+# ignore_imports baseline may only shrink compared with the base branch.
+#
+# Set include_external_packages = True. The package's dependencies then need not
+# be installed: import-linter still sees those imports, and a contract may forbid
+# one. The package itself is imported from src/ (when that directory exists) or
+# the repo root, via PYTHONPATH, not by installing it. The pin lives in
+# import-contracts/check.py (IMPORT_LINTER).
+#
+#   import-contracts:
+#     uses: smk762/argus-ci/.github/workflows/import-contracts.yml@v1
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  import-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the base branch's .importlinter, for the ratchet
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@v7
+        with:
+          repository: smk762/argus-ci
+          ref: v1
+          path: .argus-ci
+          sparse-checkout: import-contracts/check.py
+          sparse-checkout-cone-mode: false
+      - uses: astral-sh/setup-uv@v7
+      - name: Fetch the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+      - name: lint-imports, and the ignore_imports ratchet
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -eu
+          if [ -f .argus-ci/import-contracts/check.py ]; then
+            check=.argus-ci/import-contracts/check.py
+          else
+            check=import-contracts/check.py
+          fi
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 "$check" check --root . --base "origin/${BASE_REF}"
+          else
+            python3 "$check" check --root .
+          fi

@@ -1,0 +1,12 @@
+[importlinter]
+root_packages =
+    widget
+include_external_packages = True
+
+[importlinter:contract:no-third-party]
+name = Do not import the missing third party
+type = forbidden
+source_modules =
+    widget
+forbidden_modules =
+    this_package_is_not_installed_xyz

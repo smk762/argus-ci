@@ -1,0 +1,14 @@
+[importlinter]
+root_packages =
+    widget
+include_external_packages = True
+
+[importlinter:contract:api-storage]
+name = API does not import storage
+type = forbidden
+source_modules =
+    widget.api
+forbidden_modules =
+    widget.storage
+ignore_imports =
+    widget.api -> widget.storage

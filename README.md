@@ -360,6 +360,33 @@ python3 suite-rules/check.py prompts --root ../argus-<repo> --write
 ```
 
 Pass extra paths to scan in full, test or not (`check.py prompts --root . demo/`).
+## `import-contracts.yml`
+
+Runs [import-linter](https://import-linter.readthedocs.io/) (`lint-imports`) on the caller's
+`.importlinter`. A repo without that file is skipped: committing the file is how a repo opts in. It takes
+no inputs. This is the shared run for the contracts in ai-code-auditor#57. Each repo's own `.importlinter`
+is a separate change.
+
+```yaml
+jobs:
+  import-contracts:
+    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@v1
+```
+
+Set `include_external_packages = True`. The package's dependencies then need not be installed: import-linter
+still records those imports, and a contract may forbid one. The package itself is found on `PYTHONPATH`
+(`src/` when that directory exists, then the repo root), not by installing it. The import-linter version
+is `IMPORT_LINTER` in `import-contracts/check.py`.
+
+On a pull request, `ignore_imports` may only shrink against the base branch. Removing a line passes, and so
+does rewriting one with different spacing or a trailing comment. Adding a line fails, including a line added
+so a broken contract stays green. No `.importlinter` on the base branch is first adoption: the lines may be
+introduced once, and from then on they only shrink. Deleting the file is opting out.
+
+`import-contracts/fixtures/` holds a contract that is kept, one that is broken, an import of a package that
+is not installed, and ratchet pairs that shrink, grow, stay, and adopt. `import-contracts-self-test.yml`
+runs those and runs this workflow on argus-ci, which has no `.importlinter`.
+
 ## `actions/pages-deploy` (composite action): the demo deploy standard
 
 Every hosted demo (`*.dragonhound.dev`, Cloudflare Pages) deploys through this action, so the rules live in one place:

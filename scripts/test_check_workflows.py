@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_workflows import _call, compare, hygiene  # noqa: E402
+from check_workflows import _call, compare, hygiene, unpinned  # noqa: E402
 
 import yaml  # noqa: E402
 
@@ -59,6 +59,26 @@ class Hygiene(unittest.TestCase):
         self.assertEqual(hygiene("w", yaml.safe_load("on: [push]\npermissions:\n  contents: read\n")), [])
         self.assertEqual(len(hygiene("w", yaml.safe_load("on: [push]\n"))), 1)
         self.assertEqual(len(hygiene("w", yaml.safe_load("on:\n  pull_request_target:\npermissions: {}\n"))), 1)
+
+    def test_third_party_actions_must_be_sha_pinned(self):
+        sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        wf = yaml.safe_load(
+            "jobs:\n"
+            "  a:\n    steps:\n"
+            f"      - uses: actions/checkout@{sha} # v7.0.1\n"
+            "      - uses: actions/setup-node@v7\n"
+            "      - uses: ./.github/actions/local\n"
+            "      - uses: docker://alpine:3\n"
+            "      - run: echo\n"
+            "  b:\n    uses: other/repo/.github/workflows/x.yml@main\n"
+            "  c:\n    uses: smk762/argus-ci/.github/workflows/suite-check.yml@v1\n"
+        )
+        found = unpinned("w", wf)
+        self.assertEqual(len(found), 2)
+        self.assertIn("actions/setup-node@v7", found[1] + found[0])
+        self.assertIn("other/repo", found[0] + found[1])
+        composite = yaml.safe_load("runs:\n  using: composite\n  steps:\n    - uses: actions/cache/save@v4\n")
+        self.assertEqual(len(unpinned("action.yml", composite)), 1)
 
 
 if __name__ == "__main__":

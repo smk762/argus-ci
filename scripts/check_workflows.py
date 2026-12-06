@@ -3,7 +3,9 @@
 inputs and secrets are a public API.
 
 Hygiene, for every workflow here: a top-level `permissions:` block (least privilege, inherited by
-every caller of a reusable workflow) and no `pull_request_target` trigger.
+every caller of a reusable workflow) and no `pull_request_target` trigger. In every workflow and composite
+action, a third-party `uses:` names a full commit SHA (Dependabot bumps it): a tag can be repointed under every
+consumer at once. Local (`./`) and `docker://` refs, and the suite's own smk762/argus-ci, are exempt.
 
 Compatibility: compares each `on: workflow_call` workflow in the working tree with the same file at BASE (default
 `v1`) and fails on a change that breaks a caller:
@@ -22,6 +24,7 @@ Usage: check_workflows.py [BASE]   (needs PyYAML and the BASE tag fetched)
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -89,6 +92,28 @@ def hygiene(name: str, doc: object) -> list[str]:
     return out
 
 
+_SHA = re.compile(r"@[0-9a-f]{40}$")
+
+
+def unpinned(name: str, doc: object) -> list[str]:
+    """Every third-party `uses:` in a workflow or composite action that is not pinned to a commit SHA."""
+    if not isinstance(doc, dict):
+        return []
+    refs = []
+    for job in (doc.get("jobs") or {}).values():
+        if isinstance(job, dict):
+            refs.append(job.get("uses"))
+            refs += [step.get("uses") for step in job.get("steps") or [] if isinstance(step, dict)]
+    runs = doc.get("runs")
+    if isinstance(runs, dict):
+        refs += [step.get("uses") for step in runs.get("steps") or [] if isinstance(step, dict)]
+    return [
+        f"{name}: `{ref}` is not pinned to a commit SHA (`owner/repo@<sha> # vX.Y.Z`)"
+        for ref in refs
+        if isinstance(ref, str) and not ref.startswith(("./", "docker://", "smk762/argus-ci/")) and not _SHA.search(ref)
+    ]
+
+
 def main(base: str) -> int:
     if subprocess.run(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True).returncode:
         print(f"::error::{base} is not fetched; check out with fetch-depth: 0 (tags included)")
@@ -97,7 +122,10 @@ def main(base: str) -> int:
                             capture_output=True, text=True).stdout.split()
     errors, warnings = [], []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
-        errors += hygiene(path.name, yaml.safe_load(path.read_text(encoding="utf-8")))
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        errors += hygiene(path.name, doc) + unpinned(path.name, doc)
+    for path in sorted(Path(".github/actions").glob("*/action.y*ml")):
+        errors += unpinned(path.as_posix(), yaml.safe_load(path.read_text(encoding="utf-8")))
     for fname in sorted(listed):
         path = WORKFLOWS / fname
         old = _at(base, path)

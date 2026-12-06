@@ -1,0 +1,24 @@
+name: import-contracts self-test
+
+# Proves import-contracts/check.py against its fixtures (a contract kept, a contract
+# broken, an uninstalled dependency, the ratchet) and runs the reusable workflow
+# on this repo, which has no .importlinter and must pass as opted out.
+
+on:
+  pull_request:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: python3 -m unittest import-contracts/test_check.py
+
+  contracts:
+    uses: ./.github/workflows/import-contracts.yml

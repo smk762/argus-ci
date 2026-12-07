@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_workflows import _call, compare, hygiene, unpinned  # noqa: E402
+from check_workflows import _call, compare, hygiene, main, pin_errors, unpinned  # noqa: E402
 
 import yaml  # noqa: E402
 
@@ -62,23 +62,44 @@ class Hygiene(unittest.TestCase):
 
     def test_third_party_actions_must_be_sha_pinned(self):
         sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        digest = "sha256:" + "a" * 64
         wf = yaml.safe_load(
             "jobs:\n"
             "  a:\n    steps:\n"
             f"      - uses: actions/checkout@{sha} # v7.0.1\n"
             "      - uses: actions/setup-node@v7\n"
+            "      - uses: actions/checkout@11d5960\n"  # a short SHA is still movable
             "      - uses: ./.github/actions/local\n"
             "      - uses: docker://alpine:3\n"
+            f"      - uses: docker://alpine:3@{digest}\n"
             "      - run: echo\n"
             "  b:\n    uses: other/repo/.github/workflows/x.yml@main\n"
             "  c:\n    uses: smk762/argus-ci/.github/workflows/suite-check.yml@v1\n"
         )
         found = unpinned("w", wf)
-        self.assertEqual(len(found), 2)
-        self.assertIn("actions/setup-node@v7", found[1] + found[0])
-        self.assertIn("other/repo", found[0] + found[1])
+        self.assertEqual(len(found), 4)
+        text = " ".join(found)
+        self.assertIn("actions/setup-node@v7", text)
+        self.assertIn("actions/checkout@11d5960", text)
+        self.assertIn("docker://alpine:3", text)
+        self.assertNotIn(digest, text)
+        self.assertIn("other/repo", text)
+        self.assertNotIn("argus-ci", text)
+        self.assertNotIn("./.github", text)
         composite = yaml.safe_load("runs:\n  using: composite\n  steps:\n    - uses: actions/cache/save@v4\n")
         self.assertEqual(len(unpinned("action.yml", composite)), 1)
+
+    def test_pkg_template_33_before_fails_and_after_passes(self):
+        # argus-pkg-template#33 pinned render.yml's actions/checkout@v7 and astral-sh/setup-uv@v7.
+        fixtures = Path(__file__).resolve().parent / "fixtures" / "unpinned"
+        before = fixtures / "argus-pkg-template-33-before.yml"
+        after = fixtures / "argus-pkg-template-33-after.yml"
+        missed = pin_errors(before)
+        self.assertEqual(len(missed), 6)
+        self.assertTrue(all("@v7" in line for line in missed))
+        self.assertEqual(pin_errors(after), [])
+        self.assertEqual(main(["--pins", str(before)]), 1)
+        self.assertEqual(main(["--pins", str(after)]), 0)
 
 
 if __name__ == "__main__":

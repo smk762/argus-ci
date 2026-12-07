@@ -5,7 +5,12 @@ inputs and secrets are a public API.
 Hygiene, for every workflow here: a top-level `permissions:` block (least privilege, inherited by
 every caller of a reusable workflow) and no `pull_request_target` trigger. In every workflow and composite
 action, a third-party `uses:` names a full commit SHA (Dependabot bumps it): a tag can be repointed under every
-consumer at once. Local (`./`) and `docker://` refs, and the suite's own smk762/argus-ci, are exempt.
+consumer at once. A local (`./`) action is exempt. A `docker://` ref is not a git SHA; it has to end in
+`@sha256:<64 hex>` (ai-code-auditor scripts/check_pinned_refs.py). `smk762/argus-ci/` stays on a major tag:
+consumers pin `@v1`.
+
+`--pins [ROOT|FILE]` runs that pin check on a consumer checkout (suite-check does). It does not compare
+workflow inputs with a base tag; that half stays this repo's self-check.
 
 Compatibility: compares each `on: workflow_call` workflow in the working tree with the same file at BASE (default
 `v1`) and fails on a change that breaks a caller:
@@ -20,7 +25,8 @@ A changed default is printed as a warning: callers keep working, but behave diff
 A deliberate break belongs in a new major. Change BASE in self-check.yml to that major's tag in the
 same PR, so the break is visible in review, and never move the old tag over it.
 
-Usage: check_workflows.py [BASE]   (needs PyYAML and the BASE tag fetched)
+Usage: check_workflows.py [BASE] | check_workflows.py --pins [ROOT|FILE]
+       (needs PyYAML; the BASE form also needs that tag fetched)
 """
 from __future__ import annotations
 
@@ -93,10 +99,26 @@ def hygiene(name: str, doc: object) -> list[str]:
 
 
 _SHA = re.compile(r"@[0-9a-f]{40}$")
+_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+
+
+def _movable(ref: str) -> str | None:
+    """Why *ref* is not an immutable `uses:`, or None when it is pinned (or exempt)."""
+    if ref.startswith("./"):
+        return None
+    if ref.startswith("docker://"):
+        if _DIGEST.search(ref):
+            return None
+        return f"`{ref}` is not pinned to an image digest (`docker://image@sha256:<64 hex>`)"
+    if ref.startswith("smk762/argus-ci/"):
+        return None  # consumers pin @v1; the scripts follow that tag (ADR-0011)
+    if _SHA.search(ref):
+        return None
+    return f"`{ref}` is not pinned to a commit SHA (`owner/repo@<sha> # vX.Y.Z`)"
 
 
 def unpinned(name: str, doc: object) -> list[str]:
-    """Every third-party `uses:` in a workflow or composite action that is not pinned to a commit SHA."""
+    """Every third-party `uses:` in a workflow or composite action that is not pinned."""
     if not isinstance(doc, dict):
         return []
     refs = []
@@ -107,14 +129,46 @@ def unpinned(name: str, doc: object) -> list[str]:
     runs = doc.get("runs")
     if isinstance(runs, dict):
         refs += [step.get("uses") for step in runs.get("steps") or [] if isinstance(step, dict)]
-    return [
-        f"{name}: `{ref}` is not pinned to a commit SHA (`owner/repo@<sha> # vX.Y.Z`)"
-        for ref in refs
-        if isinstance(ref, str) and not ref.startswith(("./", "docker://", "smk762/argus-ci/")) and not _SHA.search(ref)
-    ]
+    return [f"{name}: {why}" for ref in refs if isinstance(ref, str) and (why := _movable(ref))]
 
 
-def main(base: str) -> int:
+def pin_files(root: Path) -> list[Path]:
+    """Workflows and composite actions under *root*. A file path is just that file."""
+    if root.is_file():
+        return [root]
+    files: list[Path] = []
+    workflows = root / ".github" / "workflows"
+    if workflows.is_dir():
+        files += sorted(workflows.glob("*.y*ml"))
+    actions = root / ".github" / "actions"
+    if actions.is_dir():
+        files += sorted(p for p in actions.glob("**/action.y*ml") if p.is_file())
+    return files
+
+
+def pin_errors(root: Path) -> list[str]:
+    errors = []
+    for path in pin_files(root):
+        name = path.as_posix() if root.is_file() else path.relative_to(root).as_posix()
+        errors += unpinned(name, yaml.safe_load(path.read_text(encoding="utf-8")))
+    return errors
+
+
+def _pins(target: Path) -> int:
+    if not target.exists():
+        print(f"::error::{target} does not exist")
+        return 2
+    errors = pin_errors(target)
+    for error in errors:
+        print(f"::error::{error}")
+    print(f"{len(errors)} unpinned action ref(s)")
+    return 1 if errors else 0
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0] == "--pins":
+        return _pins(Path(argv[1] if len(argv) > 1 else "."))
+    base = argv[0] if argv else "v1"
     if subprocess.run(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True).returncode:
         print(f"::error::{base} is not fetched; check out with fetch-depth: 0 (tags included)")
         return 2
@@ -124,7 +178,7 @@ def main(base: str) -> int:
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
         errors += hygiene(path.name, doc) + unpinned(path.name, doc)
-    for path in sorted(Path(".github/actions").glob("*/action.y*ml")):
+    for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
         errors += unpinned(path.as_posix(), yaml.safe_load(path.read_text(encoding="utf-8")))
     for fname in sorted(listed):
         path = WORKFLOWS / fname
@@ -150,4 +204,4 @@ def main(base: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "v1"))
+    sys.exit(main(sys.argv[1:]))

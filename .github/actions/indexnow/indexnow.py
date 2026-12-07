@@ -68,6 +68,9 @@ def urls(root: Path, site: str) -> list[str]:
 
 
 def _get(url: str) -> str | None:
+    # urlopen also opens file: and ftp:. IndexNow only ever fetches http(s).
+    if urlsplit(url).scheme not in ("http", "https"):
+        return None
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "argus-ci-indexnow"}), timeout=15) as r:
             return r.read().decode("utf-8", "replace")
@@ -92,6 +95,9 @@ def submit(site: str, key: str, url_file: Path) -> bool:
         print(f"::warning::indexnow: {key_url} isn't serving the key; nothing sent")
         return False
     body = json.dumps({"host": urlsplit(site).netloc, "key": key, "keyLocation": key_url, "urlList": url_list}).encode()
+    if urlsplit(ENDPOINT).scheme not in ("http", "https"):
+        print(f"::warning::indexnow: refusing a non-http(s) endpoint {ENDPOINT!r}")
+        return False
     req = urllib.request.Request(ENDPOINT, data=body, method="POST",
                                  headers={"Content-Type": "application/json; charset=utf-8"})
     try:

@@ -18,7 +18,7 @@ version = 1
 
 [tools]
 ruff = "0.15.16"
-semgrep = "1.180.0"
+semgrep = "1.188.0"
 
 [[rules]]
 id = "missing-timeout"

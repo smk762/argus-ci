@@ -246,7 +246,7 @@ jobs:
 To adopt it, write the baseline from an argus-ci checkout and commit it with the job:
 
 ```bash
-RUFF="uvx ruff@0.15.16" SEMGREP="uvx --from semgrep==1.180.0 semgrep" \
+RUFF="uvx ruff@0.15.16" SEMGREP="uvx --from semgrep==1.188.0 semgrep" \
   python3 suite-rules/check.py baseline --root ../argus-<repo>
 ```
 

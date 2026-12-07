@@ -103,7 +103,20 @@ def _flow_items(rest: str) -> list[str]:
             continue
         cur.append(ch)
     items.append("".join(cur))
-    return [x.strip().strip("\"'") for x in items if x.strip()]
+    return [_unquote(x) for x in items if x.strip()]
+
+
+_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+
+
+def _unquote(value: str) -> str:
+    """A scalar's value: one pair of outer quotes removed and its escapes decoded. Unquoted text is only stripped."""
+    value = value.strip()
+    if len(value) > 1 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if len(value) > 1 and value[0] == value[-1] == '"':
+        return re.sub(r'\\(.)', lambda m: _ESCAPES.get(m.group(1), m.group(0)), value[1:-1])
+    return value
 
 
 _PROPS = re.compile(r"^(?:[&!]\S*\s*)+")  # a node's anchor (`&defaults`) and tag (`!!map`), before its value
@@ -131,9 +144,11 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             while stack and stack[-1][0] > indent:
                 stack.pop()
             value = s[1:].strip()
-            items.add((tuple(k for _, k in stack), value.strip("\"'")))
+            cleaned = _PROPS.sub("", value).strip()
+            if cleaned[:1] not in ("|", ">"):  # a block scalar's indicator is not its value
+                items.add((tuple(k for _, k in stack), _unquote(cleaned)))
             if not _KEY.match(value):
-                if _PROPS.sub("", value)[:1] in ("|", ">"):
+                if cleaned[:1] in ("|", ">"):
                     block_indent = indent
                 continue
             # `- name: x` starts a mapping: `name` is a key at the item's content column, as its siblings are.

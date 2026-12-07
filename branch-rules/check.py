@@ -79,10 +79,20 @@ def _shallow_boundaries(repo: str) -> set[str]:
     return {line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()}
 
 
+def _is_ancestor(repo: str, commit: str, ref: str) -> bool:
+    """Whether ``commit`` is an ancestor of ``ref``. A git error (exit 128: a ref that doesn't resolve, a missing
+    object) raises: read as "not an ancestor" it would pass a check that never ran."""
+    found = _git(repo, "merge-base", "--is-ancestor", commit, ref)
+    if found.returncode in (0, 1):
+        return found.returncode == 0
+    detail = found.stderr.strip() or f"exit {found.returncode}"
+    raise ValueError(f"cannot tell whether {commit} is an ancestor of {ref}: {detail}")
+
+
 def _history_complete(repo: str, ref: str) -> bool:
     """False when a shallow boundary is still an ancestor of ``ref`` (the walk was cut)."""
     for boundary in _shallow_boundaries(repo):
-        if _git(repo, "merge-base", "--is-ancestor", boundary, ref).returncode == 0:
+        if _is_ancestor(repo, boundary, ref):
             return False
     return True
 
@@ -150,7 +160,7 @@ def _carried(repo: str, head: str, dev: str, main: str) -> list[str]:
         raise ValueError(only.stderr.strip() or f"cannot list commits on {main} that {dev} lacks")
     carried = []
     for sha in only.stdout.split():
-        if _git(repo, "merge-base", "--is-ancestor", sha, head).returncode == 0:
+        if _is_ancestor(repo, sha, head):
             carried.append(sha)
     return carried
 

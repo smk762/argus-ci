@@ -186,6 +186,16 @@ def run_semgrep(rules: list[Rule], root: Path, paths: list[str], *, exclude: tup
 _SKIPPED_FILE = ("Timeout", "OutOfMemory")
 
 
+def _command_data(s: str) -> str:
+    """Workflow-command message: a newline would end the command and let the rest run as a new one."""
+    return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _command_property(s: str) -> str:
+    """Workflow-command property value (``file=``): ``,`` and ``:`` would end it too."""
+    return _command_data(s).replace(":", "%3A").replace(",", "%2C")
+
+
 def _report_semgrep_errors(errors: list, root: Path) -> None:
     other: Counter[str] = Counter()
     for e in errors:
@@ -198,9 +208,10 @@ def _report_semgrep_errors(errors: list, root: Path) -> None:
         rel = os.path.relpath(os.path.join(root, path), root) if path else ""
         if kind in _SKIPPED_FILE or e.get("level") == "error":
             rule = str(e.get("rule_id") or "").rsplit(".", 1)[-1] or "every rule"
-            where = f" file={rel}" if rel else ""
-            print(f"::warning{where}::semgrep {kind} running {rule} on {rel or 'the scan'}: that rule did not check "
-                  "this file, so it may hide a violation.", file=sys.stderr)
+            where = f" file={_command_property(rel)}" if rel else ""
+            message = (f"semgrep {kind} running {rule} on {rel or 'the scan'}: that rule did not check this file, "
+                       "so it may hide a violation.")
+            print(f"::warning{where}::{_command_data(message)}", file=sys.stderr)
         else:
             other[kind] += 1
     if other:

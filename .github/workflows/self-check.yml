@@ -36,5 +36,6 @@ jobs:
       - run: uv run --no-project --with pyyaml python -m unittest scripts/test_check_workflows.py
       - run: python3 .github/actions/indexnow/test_indexnow.py
       - run: python3 .github/actions/pages-deploy/test_plan.py
+      - run: python3 -m unittest scripts/test_check_dependabot.py
       - run: python3 -m unittest adr/test_check.py adr/test_decisions.py
       - run: uv run --no-project --with pyyaml python scripts/check_workflows.py "$BASE"

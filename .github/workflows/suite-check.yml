@@ -178,3 +178,27 @@ jobs:
           script=.argus-ci/scripts/check_workflows.py
           [ -f "$script" ] || script=scripts/check_workflows.py
           uv run --no-project --with pyyaml python "$script" --pins .
+
+  dependabot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            scripts/check_dependabot.py
+          sparse-checkout-cone-mode: false
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: scripts/check_dependabot.py
+          sparse-checkout-cone-mode: false
+      - name: Dependabot updates set a cooldown
+        run: |
+          set -eu
+          script=.argus-ci/scripts/check_dependabot.py
+          [ -f "$script" ] || script=scripts/check_dependabot.py
+          python3 "$script"

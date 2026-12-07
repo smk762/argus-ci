@@ -10,6 +10,9 @@ updates:
     schedule:
       interval: monthly
     target-branch: dev
+    # A release must be a week old before it is proposed (scripts/check_dependabot.py).
+    cooldown:
+      default-days: 7
     groups:
       actions:
         patterns: ["*"]

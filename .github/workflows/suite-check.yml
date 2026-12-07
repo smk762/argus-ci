@@ -154,6 +154,25 @@ jobs:
           python3 "$script" --base "$(git merge-base "origin/$BASE_REF" HEAD)" --repo "$REPO" \
             --body-file "$RUNNER_TEMP/pr-body.md"
 
+  dockerfile-user:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: scripts/check_dockerfile_user.py
+          sparse-checkout-cone-mode: false
+      - name: Images do not run as root
+        run: |
+          set -eu
+          script=.argus-ci/scripts/check_dockerfile_user.py
+          [ -f "$script" ] || script=scripts/check_dockerfile_user.py
+          python3 "$script"
+
   actions-pinned:
     runs-on: ubuntu-latest
     steps:

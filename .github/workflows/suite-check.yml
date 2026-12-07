@@ -173,8 +173,66 @@ jobs:
           sparse-checkout-cone-mode: false
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       - name: Third-party actions are pinned to a commit SHA
+        # Warn-first, same as the blob/main suite-link warning above. The checker stays strict
+        # (exit 1 and ::error::). This step rewrites those annotations to ::warning:: and exits 0,
+        # so a consumer is not red while the fleet catches up. #91 merged the hard failure; this
+        # follow-up lives here because that PR can no longer take a commit. To enforce: delete this
+        # wrapper and let `uv run ... --pins .` fail the step, once every consumer `uses:` is a
+        # 40-character SHA (or an exempt ./, docker:// digest, or smk762/argus-ci ref).
         run: |
           set -eu
           script=.argus-ci/scripts/check_workflows.py
           [ -f "$script" ] || script=scripts/check_workflows.py
-          uv run --no-project --with pyyaml python "$script" --pins .
+          if [ ! -f "$script" ]; then
+            echo "::error::check_workflows.py is not in the checkout"
+            exit 1
+          fi
+          set +e
+          output=$(uv run --no-project --with pyyaml python "$script" --pins . 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output" | sed -e 's/^::error::/::warning::/' -e 's/^::error /::warning /'
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::SHA-pinned actions are warn-first (checker exit ${status}). To enforce, drop this wrapper and let the checker's exit code fail the step."
+          fi
+          exit 0
+
+  dependabot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            scripts/check_dependabot.py
+          sparse-checkout-cone-mode: false
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: scripts/check_dependabot.py
+          sparse-checkout-cone-mode: false
+      - name: Dependabot updates set a cooldown
+        # Warn-first, same as the blob/main suite-link warning. check_dependabot.py stays strict
+        # (exit 1 and ::error::). This step rewrites those annotations to ::warning:: and exits 0.
+        # To enforce: delete this wrapper and let `python3 "$script"` fail the step, once every
+        # consumer updates: entry has a cooldown: block. A missing script is a wiring bug and still fails.
+        run: |
+          set -eu
+          script=.argus-ci/scripts/check_dependabot.py
+          [ -f "$script" ] || script=scripts/check_dependabot.py
+          if [ ! -f "$script" ]; then
+            echo "::error::check_dependabot.py is not in the checkout"
+            exit 1
+          fi
+          set +e
+          output=$(python3 "$script" 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output" | sed -e 's/^::error::/::warning::/' -e 's/^::error /::warning /'
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::Dependabot cooldown is warn-first (checker exit ${status}). To enforce, drop this wrapper and let the checker's exit code fail the step."
+          fi
+          exit 0

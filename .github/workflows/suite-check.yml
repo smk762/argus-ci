@@ -10,6 +10,9 @@
 # Every pull request into a branch other than main also needs a decision record when it hits one
 # of the ADR triggers listed in adr/decisions.py: it adds docs/adr/NNNN-*.md, cites ADR-NNNN in its
 # body, or gives a `no-adr: <reason>` line. Release PRs into main carry changes already checked.
+#
+# Actions: every third-party `uses:` is a full commit SHA (scripts/check_workflows.py --pins).
+# Local `./` actions are exempt, `docker://` needs an image digest, and smk762/argus-ci stays on @v1.
 name: suite-check
 
 on:
@@ -150,3 +153,28 @@ jobs:
           printf '%s\n' "$body" > "$RUNNER_TEMP/pr-body.md"
           python3 "$script" --base "$(git merge-base "origin/$BASE_REF" HEAD)" --repo "$REPO" \
             --body-file "$RUNNER_TEMP/pr-body.md"
+
+  actions-pinned:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            scripts/check_workflows.py
+          sparse-checkout-cone-mode: false
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: scripts/check_workflows.py
+          sparse-checkout-cone-mode: false
+      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - name: Third-party actions are pinned to a commit SHA
+        run: |
+          set -eu
+          script=.argus-ci/scripts/check_workflows.py
+          [ -f "$script" ] || script=scripts/check_workflows.py
+          uv run --no-project --with pyyaml python "$script" --pins .

@@ -76,26 +76,49 @@ _GUARD_FORMS = (
 )
 
 
-def _guard(conds: list[str], comment: str, where: str = "") -> str:
+# A use between a guard and the first assignment to $X after it. Not after any assignment (`$VA`, apart from the
+# guard's `$V`): the range below runs from the guard to whichever assignment matched, a later one included. And not in
+# a loop that assigns $X, whose next pass reads the new value at a use above the assignment.
+_BEFORE_REASSIGNED = (
+    "\n          - pattern-not-inside: |\n              $X = $VA\n              ..."
+    "\n          - pattern-not-inside: |\n              for $I in $S:\n                  ...\n                  $X = $VA\n"
+    "                  ..."
+    "\n          - pattern-not-inside: |\n              while $W:\n                  ...\n                  $X = $VA\n"
+    "                  ..."
+)
+
+
+def _guard(conds: list[str], comment: str, where: str = "", assigned_before: bool = False) -> str:
     """A sanitizer for $X after a rejecting guard that one of `conds` dominates.
 
     Only the code after the `if` is cleared. Its body runs when the check failed
     (`if X not in cache: return FileResponse(root / X)`), so X is still unchecked there; the else
     branch is left out with it. And only until X is assigned again: `X = other` after the guard is
     a value the guard never saw.
+
+    That takes two blocks. Semgrep's range for a statement sequence starts at its first statement, so
+    `guard ... X = V ...` covers the uses between the guard and the assignment too: the first block clears
+    the code after a guard that X is never assigned after, and the second the uses before X is assigned
+    again. A guard whose `where` already needs an assignment to X before it (`assigned_before`) gets only
+    the first: the second's exclusions would cover every use it could clear.
     """
     out = [f"      # {comment}", "      - patterns:", "          - pattern-either:"]
-    after = []
+    upto = ["      - patterns:", "          - pattern-either:"]
+    body, after = [], []
     for c in conds:
         for form in _GUARD_FORMS:
             test = form.format(c=c)
             for rej in REJECTS:
-                out.append(f"              - pattern-inside: |\n                  {test}\n"
-                           f"                      ...\n                      {rej}\n                  ...")
-            after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...")
+                guarded = f"{test}\n                      ...\n                      {rej}\n                  ..."
+                out.append(f"              - pattern-inside: |\n                  {guarded}")
+                upto.append(f"              - pattern-inside: |\n                  {guarded}\n                  $X = $V")
+            body.append(f"          - pattern-not-inside: |\n              {test}\n                  ...")
             after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...\n"
                          "              ...\n              $X = $V\n              ...")
-    return "\n".join(out + after) + where + "\n          - pattern: $X"
+    first = "\n".join(out + body + after) + where + "\n          - pattern: $X"
+    if assigned_before:
+        return first
+    return first + "\n" + "\n".join(upto + body) + _BEFORE_REASSIGNED + where + "\n          - pattern: $X"
 
 
 def _commonpath(x: str) -> list[str]:
@@ -181,7 +204,7 @@ SANITIZERS = "\n".join([
     _guard(["not $X.is_relative_to(...)", "$X.parent != $B", "$B != $X.parent", *_commonpath("$X"), *_commonpath("str($X)")],
            "The same guard on a path resolved when it was assigned: `p = (root / X).resolve()`, then\n"
            "      # `if not p.is_relative_to(root): raise`. resolve() alone confines nothing, so p stays tainted until here.",
-           _RESOLVED),
+           _RESOLVED, assigned_before=True),
     _guard(_commonpath("os.path.$NORM($X)"),
            "commonpath() over the normalised path: `if os.path.commonpath([root, os.path.realpath(X)]) != root`.",
            _NORMALISED),
@@ -425,8 +448,10 @@ def _unpinned_keyword(k: int) -> str:
     `"https://{host}/x/{id}".format(host=h, id=i)` binds `h`, not `i`, and so does `.format(**{"host": h, "id": i})`.
     Semgrep can't compare a keyword's name with text, so the regex reads the call's top-level arguments and finds the
     keyword (`=` not followed by `=`), or the key of a `**{...}` literal, by a backreference to the field's name.
+    The name is captured whole (no word character may follow it): backtracking to a prefix would read `{host_url}` as `host` and bind
+    `host=` in `.format(host=CONST, **params)`.
     """
-    return (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{k}}}\{{([A-Za-z_]\w*)[^{{}}]*\}}"""
+    return (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{k}}}\{{([A-Za-z_]\w*)(?!\w)[^{{}}]*\}}"""
             rf"""[\s\S]*?{_FORMAT_ARGS}(?:\1\s*=(?!=)|\*\*\{{\s*(?:{_ATOM}+,\s*)*?["']\1["']\s*:)\s*(?P<U>{_VALUE})""")
 
 

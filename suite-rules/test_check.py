@@ -364,13 +364,32 @@ class Generate(unittest.TestCase):
         self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n"
                       "              ...\n              $X = $V\n              ...\n", guard)
         for form in _generate._GUARD_FORMS:
-            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 2)
+            # the body, in both blocks, and the guard-to-the-end range in the first
+            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 3)
+
+    def test_a_guard_clears_the_uses_before_a_later_assignment(self):
+        # `guard; open(X); X = other; open(X)`: the first open is checked. The range `guard ... X = V ...` that ends the
+        # first block's clearing starts at the guard, so a second block clears the uses up to the assignment, and only
+        # those: not after any assignment, and not in a loop that assigns X (its next pass reads the new value).
+        guard = _generate._guard(["$X not in $C"], "c")
+        _comment, _first, second = guard.split("\n      - patterns:\n")
+        self.assertIn("- pattern-inside: |\n                  if $X not in $C:\n                      ...\n"
+                      "                      raise ...\n                  ...\n                  $X = $V\n", second)
+        self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n", second)
+        self.assertIn("- pattern-not-inside: |\n              $X = $VA\n              ...\n", second)
+        self.assertIn("for $I in $S:\n                  ...\n                  $X = $VA\n", second)
+        self.assertIn("while $W:\n                  ...\n                  $X = $VA\n", second)
+        self.assertTrue(second.endswith("- pattern: $X"))
 
     def test_a_keyword_host_is_its_whole_value(self):
         import re
         for value in ("host", '"api." + host', "DEFAULT if not host else host", "pick(host, (1, [2]))", "f(g([host]))"):
             text = '"https://{host}/x/{id}".format(id=1, host=%s, z=2)' % value
             self.assertEqual(re.search(_generate._unpinned_keyword(0), text).group("U"), value)
+        # The field's whole name: `{host_url}` is not filled by `host=`, though `host` is a prefix of it.
+        self.assertIsNone(re.search(_generate._unpinned_keyword(0), '"https://{host_url}/x".format(host=CONST, **p)'))
+        self.assertEqual(re.search(_generate._unpinned_keyword(0),
+                                   '"https://{host_url}/x".format(host=CONST, host_url=h)').group("U"), "h")
         # Too deep to read: no binding at all, never the callee alone.
         self.assertIsNone(re.search(_generate._unpinned_keyword(0), '"https://{host}/".format(host=f(g(h([host]))))'))
         text = '"https://{host}/x/{id}".format(**{"id": uid, "host": h.lower()})'

@@ -90,6 +90,36 @@ def _emit(stmts: list, indent: int, flows: set, lines: list, truth: dict, label:
 
 # Hand-written cases: each `open(...)` line ends in `# FLOW` or `# SAFE`, its right answer.
 EXTRA = '''
+@app.get("/x/use-then-reassign")
+def use_then_reassign(name, other):
+    if name not in ALLOWED:
+        raise ValueError()
+    open(name)  # SAFE
+    name = other
+    return open(name)  # FLOW
+
+
+@app.get("/x/reassigned-twice")
+def reassigned_twice(name, other):
+    if name not in ALLOWED:
+        raise ValueError()
+    open(name)  # SAFE
+    name = other
+    open(name)  # FLOW
+    name = "x"
+    return open(name)  # SAFE
+
+
+@app.get("/x/reassigned-in-a-branch")
+def reassigned_in_a_branch(name, other, c):
+    if name not in ALLOWED:
+        raise ValueError()
+    open(name)  # SAFE
+    if c:
+        name = other
+        open(name)  # FLOW
+    return open(name)  # FLOW
+
 @app.get("/x/error-return")
 def error_return(name):
     if name not in ALLOWED:

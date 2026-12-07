@@ -157,6 +157,18 @@ severity = "LOW"
 message = "This reads a peer's URL variable itself, so ARGUS_<PEER>_URL never reaches it. Resolve it with argus_cortex.peers.peer_url(\"<peer>\", \"<YOUR_VAR>\") (resolve_peer, or apeer_url on an event loop): your variable first, then the suite-wide one."
 
 [[rules]]
+id = "urllib-scheme-allowlist"
+class = "ssrf"
+tool = "semgrep"
+# urllib.request.urlopen and Request open file:, ftp: and data: as well as http(s) when the URL is not a
+# literal. ruff S310 flags the call even after a scheme allowlist, so the fixed code (argus-lightbox#71,
+# argus-safelight#116) would stay red. This rule stays silent when the enclosing function checks the scheme,
+# or calls a helper in the same file that does. An argparse type= validator in a different function
+# (argus-darkroom#104's demo/smoke.py) is not seen: the allowlist has to be on the function that opens.
+severity = "HIGH"
+message = "urllib.request.urlopen or Request is given a URL that is not an http(s) literal, and nothing in this function allows only http and https. Check the scheme (urlsplit(url).scheme not in (\"http\", \"https\"): raise ...) before the call, or build the URL with a helper that does that check. Prefer an opener that registers only HTTPHandler and HTTPSHandler, so a redirect cannot switch scheme."
+
+[[rules]]
 id = "model-call-bypass"
 class = "unhandled_error"
 # SUITE.md: call a local or hosted model through argus_cortex.backends, not an HTTP client per model

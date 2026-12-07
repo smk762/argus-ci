@@ -154,6 +154,42 @@ jobs:
           python3 "$script" --base "$(git merge-base "origin/$BASE_REF" HEAD)" --repo "$REPO" \
             --body-file "$RUNNER_TEMP/pr-body.md"
 
+  dockerfile-user:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: scripts/check_dockerfile_user.py
+          sparse-checkout-cone-mode: false
+      - name: Images do not run as root
+        # Warn-first, same as the blob/main suite-link warning. check_dockerfile_user.py stays
+        # strict (exit 1 and ::error::). This step rewrites those annotations to ::warning:: and
+        # exits 0. To enforce: delete this wrapper and let `python3 "$script"` fail the step, once
+        # every consumer Dockerfile's final stage sets a non-root USER (or is an official image
+        # this checker already credits, such as postgres). A missing script is a wiring bug and still fails.
+        run: |
+          set -eu
+          script=.argus-ci/scripts/check_dockerfile_user.py
+          [ -f "$script" ] || script=scripts/check_dockerfile_user.py
+          if [ ! -f "$script" ]; then
+            echo "::error::check_dockerfile_user.py is not in the checkout"
+            exit 1
+          fi
+          set +e
+          output=$(python3 "$script" 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output" | sed -e 's/^::error::/::warning::/' -e 's/^::error /::warning /'
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::Non-root images are warn-first (checker exit ${status}). To enforce, drop this wrapper and let the checker's exit code fail the step."
+          fi
+          exit 0
+
   actions-pinned:
     runs-on: ubuntu-latest
     steps:

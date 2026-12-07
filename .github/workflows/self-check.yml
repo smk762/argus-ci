@@ -38,4 +38,5 @@ jobs:
       - run: python3 .github/actions/pages-deploy/test_plan.py
       - run: python3 -m unittest scripts/test_check_dependabot.py
       - run: python3 -m unittest adr/test_check.py adr/test_decisions.py
+      - run: python3 -m unittest scripts/test_check_dockerfile_user.py
       - run: uv run --no-project --with pyyaml python scripts/check_workflows.py "$BASE"

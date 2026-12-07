@@ -102,12 +102,21 @@ class Yaml(unittest.TestCase):
                          "    command: 'echo it''s # done'")
         self.assertEqual(decisions._strip_comment("title: 'Don''t vendor #12'"), "title: 'Don''t vendor #12'")
         _, items = decisions.yaml_entries("ports: ['it''s, 1', 2]\n")
-        self.assertEqual({i for p, i in items if p == ("ports",)}, {"it''s, 1", "2"})
+        self.assertEqual({i for p, i in items if p == ("ports",)}, {"it's, 1", "2"})
+
+    def test_a_quoted_item_loses_one_quote_pair_and_its_escapes(self):
+        _, items = decisions.yaml_entries('a: ["say \\"hi\\"", \'don\'\'t\', "\'quoted\'"]\nb:\n  - "x \\"y\\""\n  - \'it\'\'s\'\n')
+        self.assertEqual({i for p, i in items if p == ("a",)}, {'say "hi"', "don't", "'quoted'"})
+        self.assertEqual({i for p, i in items if p == ("b",)}, {'x "y"', "it's"})
 
     def test_a_block_scalar_in_a_list_item_is_skipped(self):
         keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
         self.assertEqual(keys, {("steps",), ("steps", "run")})
-        self.assertEqual({i for _, i in items}, {"run: |", "|"})
+        self.assertEqual({i for _, i in items}, {"run: |"})
+
+    def test_a_list_items_anchor_tag_or_block_indicator_is_not_its_value(self):
+        _, items = decisions.yaml_entries("a:\n  - &first foo\n  - !!str bar\n  - >-\n    folded\n  - baz\n")
+        self.assertEqual({i for _, i in items}, {"foo", "bar", "baz"})
 
     def test_a_mapping_in_a_list_item_keeps_its_keys_together(self):
         keys, _ = decisions.yaml_entries("jobs:\n  - name: foo\n    value: bar\n    with:\n      x: 1\n")

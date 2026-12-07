@@ -189,6 +189,16 @@ class Histories(unittest.TestCase):
         self.assertEqual(self.ancestry("feat")[0], 0)
         self.assertEqual(self.tree(), 1)
 
+    def test_a_git_error_in_the_ancestry_probe_fails_closed(self):
+        # merge-base --is-ancestor exits 128 on an error. Read as "not an ancestor" it would report nothing carried,
+        # and a complete history, for a walk that never ran.
+        self.release_merge()
+        with self.assertRaises(ValueError):
+            check._carried(str(self.repo), "no-such-ref", "dev", "main")
+        (self.repo / ".git" / "shallow").write_text(git(self.repo, "rev-parse", "dev"), encoding="utf-8")
+        with self.assertRaises(ValueError):
+            check._history_complete(str(self.repo), "no-such-ref")
+
     def test_unknown_or_option_like_ref_is_a_usage_error(self):
         self.assertEqual(self.tree("nope"), 2)
         # Passed as a value, not a flag: argparse must not eat it, and the check must reject it.

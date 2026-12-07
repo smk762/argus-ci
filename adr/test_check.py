@@ -74,6 +74,10 @@ class Lint(unittest.TestCase):
         self.assertEqual(adr.meta["title"], "Don't vendor")
         self.assertNotIn("#", adr.meta["note"])
 
+    def test_a_flow_list_splits_only_outside_quotes_and_unquotes_like_a_scalar(self):
+        adr, _ = check.parse("docs/adr/0001-x.md", "---\ntags: [\"a, b\", 'don''t', c,]\n---\n# 0001. X\n")
+        self.assertEqual(adr.meta["tags"], ["a, b", "don't", "c"])
+
     def test_a_doubled_single_quote_does_not_end_the_scalar(self):
         self.assertEqual(check._strip_comment("'Don''t vendor #12'  # why"), "'Don''t vendor #12'  ")
         adr, _ = check.parse("docs/adr/0001-x.md", "---\ntitle: 'Don''t vendor #12'  # why\n---\n# 0001. X\n")

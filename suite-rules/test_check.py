@@ -172,6 +172,16 @@ class SemgrepRun(unittest.TestCase):
         self.assertIn("1 PartialParsing", out.getvalue())
         self.assertNotIn("b.py", out.getvalue())
 
+    def test_a_file_name_cannot_break_out_of_the_warning(self):
+        # the path is the scanned repo's file name, contributor-controlled on a PR
+        err = {"level": "warn", "type": "Timeout", "rule_id": "semgrep.x", "path": "a,b:c\n::stop-commands::t 100%.py"}
+        out = io.StringIO()
+        with redirect_stderr(out):
+            check._report_semgrep_errors([err], Path("/repo"))
+        self.assertEqual(out.getvalue().splitlines(), [
+            "::warning file=a%2Cb%3Ac%0A%3A%3Astop-commands%3A%3At 100%25.py::semgrep Timeout running x on "
+            "a,b:c%0A::stop-commands::t 100%25.py: that rule did not check this file, so it may hide a violation."])
+
 
 class Prompts(unittest.TestCase):
     def test_prompt_named_values_are_collected(self):

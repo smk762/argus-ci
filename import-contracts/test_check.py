@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 HERE = Path(__file__).resolve().parent
 _spec = importlib.util.spec_from_file_location("import_contracts_check", HERE / "check.py")
@@ -61,6 +63,20 @@ class LintFixtures(unittest.TestCase):
             code, out, err = run("lint", "--root", tmp)
         self.assertEqual((code, err), (0, ""))
         self.assertIn("opt-in", out)
+
+    def test_the_path_fallback_runs_only_the_pinned_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "lint-imports"
+            config = Path(tmp) / ".importlinter"
+            for version, ok in (("2.0", False), (check.IMPORT_LINTER, True)):
+                fake.write_text(f"#!/bin/sh\necho 'import-linter {version}'\n", encoding="utf-8")
+                fake.chmod(0o755)
+                with mock.patch.dict(os.environ, {"PATH": tmp}):  # no uvx: the fallback is taken
+                    if ok:
+                        self.assertEqual(check._lint_argv(config), [str(fake), str(config)])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "not " + check.IMPORT_LINTER):
+                            check._lint_argv(config)
 
     def test_forbidding_an_uninstalled_package_needs_include_external_packages(self):
         # Without the setting, import-linter refuses the contract instead of seeing the import.

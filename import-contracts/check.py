@@ -80,12 +80,29 @@ def _pythonpath(root: Path) -> str:
     return os.pathsep.join(parts)
 
 
+def _installed_version(exe: str) -> str:
+    """The version ``lint-imports --version`` reports (``import-linter 2.17``), or "" when it reports none."""
+    try:
+        found = subprocess.run([exe, "--version"], capture_output=True, text=True, encoding="utf-8",
+                               errors="replace", check=False, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    words = found.stdout.split()
+    return words[-1] if found.returncode == 0 and words else ""
+
+
 def _lint_argv(config: Path) -> list[str]:
     pinned = f"import-linter=={IMPORT_LINTER}"
     if shutil.which("uvx"):
         return ["uvx", "--from", pinned, "lint-imports", str(config)]
-    if shutil.which("lint-imports"):
-        return ["lint-imports", str(config)]
+    exe = shutil.which("lint-imports")
+    if exe:
+        # Another version may read the contracts differently: only the pinned one may stand in for uvx.
+        version = _installed_version(exe)
+        if version == IMPORT_LINTER:
+            return [exe, str(config)]
+        raise ValueError(f"lint-imports on PATH is {version or 'an unknown version'}, not {IMPORT_LINTER}, "
+                         f"and uvx is not available to run {pinned}")
     raise ValueError(f"lint-imports is not on PATH and uvx is not available to run {pinned}")
 
 

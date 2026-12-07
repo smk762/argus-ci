@@ -167,11 +167,28 @@ jobs:
           sparse-checkout: scripts/check_dockerfile_user.py
           sparse-checkout-cone-mode: false
       - name: Images do not run as root
+        # Warn-first, same as the blob/main suite-link warning. check_dockerfile_user.py stays
+        # strict (exit 1 and ::error::). This step rewrites those annotations to ::warning:: and
+        # exits 0. To enforce: delete this wrapper and let `python3 "$script"` fail the step, once
+        # every consumer Dockerfile's final stage sets a non-root USER (or is an official image
+        # this checker already credits, such as postgres). A missing script is a wiring bug and still fails.
         run: |
           set -eu
           script=.argus-ci/scripts/check_dockerfile_user.py
           [ -f "$script" ] || script=scripts/check_dockerfile_user.py
-          python3 "$script"
+          if [ ! -f "$script" ]; then
+            echo "::error::check_dockerfile_user.py is not in the checkout"
+            exit 1
+          fi
+          set +e
+          output=$(python3 "$script" 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output" | sed -e 's/^::error::/::warning::/' -e 's/^::error /::warning /'
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::Non-root images are warn-first (checker exit ${status}). To enforce, drop this wrapper and let the checker's exit code fail the step."
+          fi
+          exit 0
 
   actions-pinned:
     runs-on: ubuntu-latest

@@ -2,8 +2,11 @@
 """Fail a Dockerfile whose final stage runs as root.
 
 An external ``FROM`` starts as root: the base image's own USER is not in this file, so it cannot
-be credited. ``FROM`` a stage built earlier in the same file keeps the user that stage ended with
-(argus-forge's final stage is ``FROM runtime-base``, and runtime-base already did ``USER forge``).
+be credited, except the official library images in ``_NONROOT_OFFICIAL``. ``postgres`` runs as
+``postgres``; argus-realms ``db/Dockerfile`` is ``FROM postgres:16-bookworm`` with no USER of its
+own. A same-named image on any other registry does not get that credit. ``FROM`` a stage built
+earlier in the same file keeps the user that stage ended with (argus-forge's final stage is
+``FROM runtime-base``, and runtime-base already did ``USER forge``).
 The final stage fails when its user is unset, ``root`` or ``0``. A group after the colon does not
 change that: ``1000:1000`` passes, ``0:0`` and ``root:root`` fail.
 
@@ -26,6 +29,22 @@ from pathlib import Path
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".argus-ci",
              "tests", "test", "fixtures", "testdata"}
 _ROOT_USERS = {"root", "0"}
+# Official Docker Hub library images whose own Dockerfile sets a non-root USER. Keyed by the
+# image name with the tag, digest, docker.io host and library/ prefix removed.
+_NONROOT_OFFICIAL = {"postgres": "postgres"}
+
+
+def _official_user(image: str) -> str | None:
+    """The user an official library image already runs as, or None when this file must say USER."""
+    ref = image.split("@", 1)[0].split(":", 1)[0]
+    parts = ref.split("/")
+    if parts and parts[0] == "docker.io":
+        parts = parts[1:]
+    if parts and parts[0] == "library":
+        parts = parts[1:]
+    if len(parts) != 1:
+        return None
+    return _NONROOT_OFFICIAL.get(parts[0])
 
 
 def _code(line: str) -> str:
@@ -83,7 +102,7 @@ def final_user(text: str) -> tuple[str | None, int]:
             image, name = rest[0], None
             if len(rest) >= 3 and rest[1].upper() == "AS":
                 name = rest[2]
-            user = stages[image] if image in stages else None
+            user = stages[image] if image in stages else _official_user(image)
             current, line_no = name, n
         elif op == "USER" and len(parts) >= 2:
             user, line_no = parts[1], n

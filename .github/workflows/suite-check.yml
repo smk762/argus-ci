@@ -207,7 +207,7 @@ jobs:
           path: .argus-ci
           sparse-checkout: scripts/check_workflows.py
           sparse-checkout-cone-mode: false
-      - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Third-party actions are pinned to a commit SHA
         # Warn-first, same as the blob/main suite-link warning above. The checker stays strict
         # (exit 1 and ::error::). This step rewrites those annotations to ::warning:: and exits 0,

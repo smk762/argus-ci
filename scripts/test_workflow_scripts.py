@@ -2,11 +2,42 @@
 
 The run scripts are read out of the workflow files and run under bash, so these test the shell that CI runs.
 """
+import re
 import subprocess
 import unittest
 from pathlib import Path
 
 import yaml
+
+
+_PICK = re.compile(r"^( *)(\w+)=\.argus-ci/(\S+)", re.MULTILINE)
+
+
+def pick_blocks(run: str) -> list[tuple[str, str, str]]:
+    """(variable, script path, block) for every ``VAR=.argus-ci/...`` pick in *run*, each on its own.
+
+    A block runs from its pick to the ``fi`` at the pick's indent that closes its guard, and never past the next
+    pick, so a second pick in one step is checked as its own block rather than riding on the first one's guard.
+    """
+    out = []
+    picks = list(_PICK.finditer(run))
+    for n, m in enumerate(picks):
+        segment = run[m.start() : picks[n + 1].start() if n + 1 < len(picks) else len(run)]
+        closed = re.match(r".*?^" + m.group(1) + r"fi\n", segment, re.MULTILINE | re.DOTALL)
+        out.append((m.group(2), m.group(3), closed.group(0) if closed else segment))
+    return out
+
+
+def pick_problems(var: str, rel: str, block: str) -> list[str]:
+    """What a pick's block lacks: the argus-ci-only fallback, and the fail-closed check on what it picked."""
+    found = []
+    if f'[ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || {var}={rel}' not in block:  # argus-ci: its working copy
+        found.append("no argus-ci-only fallback to the working copy")
+    if f'if [ ! -f "${var}" ]' not in block:
+        found.append(f"no fail-closed `if [ ! -f \"${var}\" ]`")
+    if '[ -f "$' in block.split("if [ ! -f")[0] or "if [ -f .argus-ci/" in block:
+        found.append("falls back to the caller's own tree")
+    return found
 
 
 class CalledCommitScripts(unittest.TestCase):
@@ -15,54 +46,58 @@ class CalledCommitScripts(unittest.TestCase):
     ROOT = Path(__file__).resolve().parent.parent
 
     def picks(self):
-        """(workflow, step name, run script) for every step that picks a script under .argus-ci/."""
-        import re
+        """(workflow, step name, variable, script path, block) for every script pick under .argus-ci/."""
         out = []
         for path in sorted((self.ROOT / ".github/workflows").glob("*.y*ml")):
             for job in (yaml.safe_load(path.read_text(encoding="utf-8")).get("jobs") or {}).values():
                 for step in job.get("steps") or []:
-                    run = step.get("run") or ""
-                    if re.search(r"^\s*\w+=\.argus-ci/", run, re.MULTILINE):
-                        out.append((path.name, step.get("name", ""), run))
+                    for var, rel, block in pick_blocks(step.get("run") or ""):
+                        out.append((path.name, step.get("name", ""), var, rel, block))
         return out
 
-    def run_script(self, run: str, repo: str, files: list[str]) -> subprocess.CompletedProcess:
-        """Run the step's script-picking block alone, in a tree holding *files*, as *repo*."""
+    def run_script(self, var: str, block: str, repo: str, files: list[str]) -> subprocess.CompletedProcess:
+        """Run one script-picking block alone, in a tree holding *files*, as *repo*."""
         import os
-        import re
         import tempfile
-        block = re.search(r"^( *)(\w+)=\.argus-ci/.*?^\1fi\n", run, re.MULTILINE | re.DOTALL)
         with tempfile.TemporaryDirectory() as tmp:
             for f in files:
                 (Path(tmp) / f).parent.mkdir(parents=True, exist_ok=True)
                 (Path(tmp) / f).write_text("", encoding="utf-8")
-            script = f'set -eu\n{block.group(0)}echo "chose ${block.group(2)}"\n'
+            script = f'set -eu\n{block}echo "chose ${var}"\n'
             env = {**os.environ, "GITHUB_REPOSITORY": repo}
             return subprocess.run(["bash", "-c", script], cwd=tmp, env=env, capture_output=True, text=True)
 
     def test_every_pick_is_guarded(self):
         picks = self.picks()
         self.assertGreaterEqual(len(picks), 9)
-        for name, step, run in picks:
-            with self.subTest(f"{name}: {step}"):
-                self.assertIn('[ "$GITHUB_REPOSITORY" != smk762/argus-ci ] ||', run)
-                self.assertNotIn('[ -f "$', run.split("if [ ! -f")[0])
-                self.assertNotIn("if [ -f .argus-ci/", run)
+        for name, step, var, rel, block in picks:
+            with self.subTest(f"{name}: {step}: {var}"):
+                self.assertEqual(pick_problems(var, rel, block), [])
+
+    def test_a_second_pick_in_one_step_is_checked_on_its_own(self):
+        guarded = (
+            "  a=.argus-ci/x.py\n"
+            '  [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || a=x.py\n'
+            '  if [ ! -f "$a" ]; then\n    echo "::error::$a is not in the checkout"\n    exit 1\n  fi\n'
+        )
+        run = guarded + '  b=.argus-ci/y.py\n  [ -f "$b" ] || b=y.py\n  python3 "$b"\n'
+        blocks = pick_blocks(run)
+        self.assertEqual([(v, r) for v, r, _ in blocks], [("a", "x.py"), ("b", "y.py")])
+        self.assertEqual(pick_problems(*blocks[0]), [])
+        self.assertTrue(pick_problems(*blocks[1]))
 
     def test_a_caller_without_the_called_script_fails_closed(self):
-        import re
-        for name, step, run in self.picks():
-            rel = re.search(r"^\s*\w+=\.argus-ci/(\S+)", run, re.MULTILINE).group(1)
-            with self.subTest(f"{name}: {step}"):
+        for name, step, var, rel, block in self.picks():
+            with self.subTest(f"{name}: {step}: {var}"):
                 # The caller's own tree has a same-named script (a PR could have written it): it must not run.
-                r = self.run_script(run, "smk762/argus-quarry", [rel])
+                r = self.run_script(var, block, "smk762/argus-quarry", [rel])
                 self.assertNotEqual(r.returncode, 0, r.stdout)
                 self.assertIn("is not in the checkout", r.stdout)
-                r = self.run_script(run, "smk762/argus-quarry", [".argus-ci/" + rel])
+                r = self.run_script(var, block, "smk762/argus-quarry", [".argus-ci/" + rel])
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn(f"chose .argus-ci/{rel}", r.stdout)
                 # argus-ci itself tests its own working copy.
-                r = self.run_script(run, "smk762/argus-ci", [rel])
+                r = self.run_script(var, block, "smk762/argus-ci", [rel])
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertIn(f"chose {rel}", r.stdout)
 

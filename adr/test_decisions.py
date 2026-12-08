@@ -125,6 +125,18 @@ class Yaml(unittest.TestCase):
         self.assertEqual(keys, {("jobs",), ("jobs", "name"), ("jobs", "value"), ("jobs", "with"),
                                 ("jobs", "with", "x")})
 
+    def test_a_mapping_item_is_recorded_as_its_own_keys_and_values(self):
+        _, items = decisions.yaml_entries("ports:\n  - target: 80\n    published: '8080'\n    extra:\n      - z\n  - '9000:90'\n")
+        self.assertEqual(items, {(("ports",), "extra:, published: 8080, target: 80"), (("ports",), "9000:90"),
+                                 (("ports", "extra"), "z")})
+
+    def test_a_long_syntax_port_changed_on_a_later_line_is_a_new_port(self):
+        old = "services:\n  web:\n    ports:\n      - target: 80\n        published: 8080\n"
+        self.assertEqual(decisions.compose("compose.yml", old, old.replace("8080", "9090")),
+                         ["compose.yml: adds port `published: 9090, target: 80` to service `web`"])
+        reordered = "services:\n  web:\n    ports:\n      - published: 8080\n        target: 80\n"
+        self.assertEqual(decisions.compose("compose.yml", old, reordered), [])
+
     def test_an_anchor_or_tag_still_opens_a_mapping(self):
         keys, _ = decisions.yaml_entries("defaults: &defaults\n  a: 1\nbase: !!map\n  b: 2\n")
         self.assertTrue({("defaults", "a"), ("base", "b")} <= keys, keys)
@@ -198,6 +210,11 @@ class Nevers(unittest.TestCase):
         doc = ("# Invariants\n\n## Runtime\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n\n"
                "## CI\n\n| Never | Enforced by |\n|---|---|\n| A red main | `t2` |\n")
         self.assertEqual(decisions._nevers(doc, any_heading=True), ["A leak", "A red main"])
+
+    def test_an_escaped_pipe_is_part_of_the_cell(self):
+        doc = "## Must never happen\n\n| Never | Enforced by |\n|---|---|\n| `a \\| b` leaks | `t` |\n"
+        self.assertEqual(decisions._nevers(doc), ["`a | b` leaks"])
+        self.assertEqual(len(decisions.must_never([("CLAUDE.md", doc, doc.replace("b`", "c`"))])), 1)
 
     def test_dropping_a_second_table_is_a_trigger_per_row_only(self):
         old = ("# Invariants\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n\n"

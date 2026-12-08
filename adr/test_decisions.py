@@ -73,9 +73,11 @@ class FixturePrs(unittest.TestCase):
 
 
 class Library(unittest.TestCase):
-    def test_only_cortex_is_a_library(self):
+    def test_cortex_and_atlas_are_libraries(self):
         self.assertTrue(decisions.is_library("smk762/argus-cortex"))
         self.assertTrue(decisions.is_library("argus-cortex"))
+        # argus-realms imports argus-atlas (chunk addressing): a new public module there is a decision too.
+        self.assertTrue(decisions.is_library("smk762/argus-atlas"))
         self.assertFalse(decisions.is_library("smk762/argus-curator"))
         self.assertFalse(decisions.is_library(None))
 

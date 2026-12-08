@@ -48,10 +48,12 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           set -eu
-          if [ -f .argus-ci/import-contracts/check.py ]; then
-            check=.argus-ci/import-contracts/check.py
-          else
-            check=import-contracts/check.py
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/import-contracts/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=import-contracts/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
           fi
           if [ "$EVENT" = "pull_request" ]; then
             python3 "$check" check --root . --base "origin/${BASE_REF}"

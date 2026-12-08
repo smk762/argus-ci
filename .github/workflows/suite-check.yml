@@ -110,8 +110,13 @@ jobs:
             echo "No docs/adr/: nothing to check."
             exit 0
           fi
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
           check=.argus-ci/adr/check.py
-          [ -f "$check" ] || check=adr/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=adr/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
+          fi
           fail=0
           python3 "$check" lint || fail=1
           if [ "$EVENT" = "pull_request" ]; then
@@ -146,8 +151,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
           script=.argus-ci/adr/decisions.py
-          [ -f "$script" ] || script=adr/decisions.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=adr/decisions.py
+          if [ ! -f "$script" ]; then
+            echo "::error::$script is not in the checkout"
+            exit 1
+          fi
           # The body as it is now: the event's copy is frozen, so an edited body needs only a re-run.
           body=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.body // ""' 2>/dev/null) || body=$EVENT_BODY
           printf '%s\n' "$body" > "$RUNNER_TEMP/pr-body.md"
@@ -174,10 +184,11 @@ jobs:
         # this checker already credits, such as postgres). A missing script is a wiring bug and still fails.
         run: |
           set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
           script=.argus-ci/scripts/check_dockerfile_user.py
-          [ -f "$script" ] || script=scripts/check_dockerfile_user.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=scripts/check_dockerfile_user.py
           if [ ! -f "$script" ]; then
-            echo "::error::check_dockerfile_user.py is not in the checkout"
+            echo "::error::$script is not in the checkout"
             exit 1
           fi
           set +e
@@ -217,10 +228,11 @@ jobs:
         # 40-character SHA (or an exempt ./, docker:// digest, or smk762/argus-ci ref).
         run: |
           set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
           script=.argus-ci/scripts/check_workflows.py
-          [ -f "$script" ] || script=scripts/check_workflows.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=scripts/check_workflows.py
           if [ ! -f "$script" ]; then
-            echo "::error::check_workflows.py is not in the checkout"
+            echo "::error::$script is not in the checkout"
             exit 1
           fi
           set +e
@@ -257,10 +269,11 @@ jobs:
         # consumer updates: entry has a cooldown: block. A missing script is a wiring bug and still fails.
         run: |
           set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
           script=.argus-ci/scripts/check_dependabot.py
-          [ -f "$script" ] || script=scripts/check_dependabot.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=scripts/check_dependabot.py
           if [ ! -f "$script" ]; then
-            echo "::error::check_dependabot.py is not in the checkout"
+            echo "::error::$script is not in the checkout"
             exit 1
           fi
           set +e

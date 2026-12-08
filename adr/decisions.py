@@ -13,8 +13,8 @@ The triggers, read from the diff between REF and HEAD (this list is their only s
     number goes up. Within a list (`oneOf` branches) a major counts as bumped when it goes away and a higher one is
     there; a branch added beside the old ones, or the branches reordered, is not a bump;
   * a public module removed under `src/` (no path part starting with `_`), or a name removed from a module's
-    `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports) adding a public
-    module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
+    `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
+    which argus-realms imports) adding a public module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
     ADR-0002), so adding one is a refactor, not a decision;
   * a "Must never happen" statement removed or reworded: a row of the root CLAUDE.md's "Must never happen" table, or
     of INVARIANTS.md's table, where a repo keeps the rows a check enforces. A new row, a new "Enforced by", or a row
@@ -357,8 +357,10 @@ def _all(text: str | None) -> set[str] | None:
     return exports
 
 
-LIBRARIES = frozenset({"argus-cortex"})
-"""Repos whose modules other repos import: adding a public module there is a decision."""
+LIBRARIES = frozenset({"argus-cortex", "argus-atlas"})
+"""Repos whose modules other repos import: adding a public module there is a decision. argus-cortex is imported
+by every stage; argus-atlas by argus-realms (`argus-atlas>=0.4.1,<0.5`, its chunk addressing). A repo joins when
+another repo's pyproject depends on it."""
 
 
 def public_api(path: str, old: str | None, new: str | None, *, library: bool = False) -> list[str]:

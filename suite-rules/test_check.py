@@ -138,6 +138,20 @@ class Baseline(unittest.TestCase):
             self.assertEqual(json.loads(p.read_text())["tools"], {"ruff": "1"})
         self.assertEqual(check.read_baseline(Path("/nonexistent")), Counter())
 
+    def test_a_count_below_one_is_refused(self):
+        # Totals are compared per rule: a -3 entry would make room for 3 new hits under another key.
+        entry = {"rule": "r", "path": "a.py", "text": "x"}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "b.json"
+            for bad in ([{**entry, "count": 5}, {**entry, "text": "dummy", "count": -3}],
+                        [{**entry, "count": 0}], [{**entry, "count": 1.5}], [{**entry, "count": "2"}],
+                        [{**entry, "count": True}]):
+                p.write_text(json.dumps({"entries": bad}), encoding="utf-8")
+                with self.subTest(bad), self.assertRaises(ValueError):
+                    check.read_baseline(p)
+            p.write_text(json.dumps({"entries": [entry, {**entry, "text": "y", "count": 2}]}), encoding="utf-8")
+            self.assertEqual(sum(check.read_baseline(p).values()), 3)
+
 
 class SemgrepRun(unittest.TestCase):
     """A semgrep that crashed must fail the check, never read as a clean run."""

@@ -43,10 +43,21 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
+      # Inputs reach a run script through env, never ${{ }}: a templated value is spliced into the script as code.
       - name: ruff check
-        run: uvx ruff${{ inputs.ruff-version != '' && format('@{0}', inputs.ruff-version) || '' }} check ${{ inputs.lint-paths }}
+        env:
+          RUFF: ruff${{ inputs.ruff-version != '' && format('@{0}', inputs.ruff-version) || '' }}
+          LINT_PATHS: ${{ inputs.lint-paths }}
+        run: |
+          # shellcheck disable=SC2086 # LINT_PATHS is a space-separated list on purpose
+          uvx "$RUFF" check $LINT_PATHS
       - name: ruff format --check
-        run: uvx ruff${{ inputs.ruff-version != '' && format('@{0}', inputs.ruff-version) || '' }} format --check ${{ inputs.lint-paths }}
+        env:
+          RUFF: ruff${{ inputs.ruff-version != '' && format('@{0}', inputs.ruff-version) || '' }}
+          LINT_PATHS: ${{ inputs.lint-paths }}
+        run: |
+          # shellcheck disable=SC2086 # LINT_PATHS is a space-separated list on purpose
+          uvx "$RUFF" format --check $LINT_PATHS
 
   test:
     runs-on: ubuntu-latest
@@ -60,8 +71,12 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           enable-cache: true
-      - run: uv venv --python ${{ matrix.python-version }}
-      - run: uv pip install -e ".[${{ inputs.test-extras }}]"
+      - env:
+          PYTHON_VERSION: ${{ matrix.python-version }}
+        run: uv venv --python "$PYTHON_VERSION"
+      - env:
+          TEST_EXTRAS: ${{ inputs.test-extras }}
+        run: uv pip install -e ".[$TEST_EXTRAS]"
       - run: uv run --no-sync pytest --tb=short -q
       - name: Post-test checks
         if: inputs.post-test != ''

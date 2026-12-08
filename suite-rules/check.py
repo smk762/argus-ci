@@ -231,10 +231,19 @@ def counts(hits: list[Hit]) -> Counter[str]:
 
 
 def read_baseline(path: Path) -> Counter[str]:
+    """The baselined hits per key. A count that is not a whole number of at least 1 is a ValueError: the
+    ratchet compares totals per rule, so a zero or negative entry would make room for hits under another key."""
     if not path.is_file():
         return Counter()
     data = json.loads(path.read_text(encoding="utf-8"))
-    return Counter({f"{e['rule']}|{e['path']}|{e['text']}": int(e.get("count", 1)) for e in data.get("entries") or []})
+    out: Counter[str] = Counter()
+    for e in data.get("entries") or []:
+        key = f"{e['rule']}|{e['path']}|{e['text']}"
+        n = e.get("count", 1)
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise ValueError(f"{path}: entry {key!r} has count {n!r}; a count is a whole number of at least 1")
+        out[key] = n
+    return out
 
 
 # The catalogue when baselines did not yet record their rules: what a baseline with no "rules" list knows.
@@ -546,10 +555,15 @@ def main(argv: list[str] | None = None) -> int:
         n = write_baseline(root / a.write, hits, tools, [r.id for r in rules])
         print(f"wrote {n} hits to {a.write}")
         return 0
-    base = read_baseline(Path(a.base_baseline)) if a.base_baseline else None
+    try:
+        base = read_baseline(Path(a.base_baseline)) if a.base_baseline else None
+        head = read_baseline(root / a.baseline)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
     head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
-    rep = compare(hits, read_baseline(root / a.baseline), base, base_rules,
+    rep = compare(hits, head, base, base_rules,
                   head_rules if head_rules is not None else frozenset(), frozenset(r.id for r in rules))
     by_rule = {r.id: r for r in rules}
     if rep["new"]:

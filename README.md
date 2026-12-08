@@ -107,7 +107,8 @@ their changes were checked on `dev`. A PR hits a trigger when it:
 - bumps a wire schema's major version: a `*_version` property's `default` or `const` in a
   `*schema*.json`;
 - removes a public module under `src/` (no path part starting with `_`), or removes a name from a module's
-  `__all__`. In argus-cortex, the one library repo, adding a public module counts too: every stage imports cortex.
+  `__all__`. In a library repo, adding a public module counts too: argus-cortex (every stage imports it) and
+  argus-atlas (argus-realms imports it) are the library repos (`LIBRARIES`).
   A service's modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
 - removes or rewords a "Must never happen" statement in `CLAUDE.md`. A new row, or a change to how a row
   is enforced, isn't a change of mind;

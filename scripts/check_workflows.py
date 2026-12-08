@@ -3,8 +3,9 @@
 inputs and secrets are a public API.
 
 Hygiene, for every workflow here: a top-level `permissions:` block (least privilege, inherited by
-every caller of a reusable workflow) and no `pull_request_target` trigger. In every workflow and composite
-action, a third-party `uses:` names a full commit SHA (Dependabot bumps it): a tag can be repointed under every
+every caller of a reusable workflow) and no `pull_request_target` trigger. No `run:` script, in a workflow or
+a composite action, holds a `${{ }}` expression: the value is spliced into the script as code, so an input or
+`github` field reaches it through `env:` and is read as "$VAR". In every workflow and composite action, a third-party `uses:` names a full commit SHA (Dependabot bumps it): a tag can be repointed under every
 consumer at once. A local (`./`) action is exempt. A `docker://` ref is not a git SHA; it has to end in
 `@sha256:<64 hex>` (ai-code-auditor scripts/check_pinned_refs.py). `smk762/argus-ci/` stays on a major tag:
 consumers pin `@v1`.
@@ -53,8 +54,21 @@ def _call(doc: object) -> dict | None:
 
 
 def _at(base: str, path: Path) -> dict | None:
-    r = subprocess.run(["git", "show", f"{base}:{path.as_posix()}"], capture_output=True, text=True)
-    return _call(yaml.safe_load(r.stdout)) if r.returncode == 0 else None
+    """The `workflow_call` block of *path* at *base*; None when it is not reusable there or not there at all.
+
+    *path* is repo-relative: git reads `<rev>:<path>` from the repository root. Any git failure other than the
+    file being absent at *base* is a RuntimeError, never None: None skips the compatibility check for that file.
+    """
+    if path.is_absolute():
+        raise ValueError(f"{path}: give the path relative to the repository root")
+    spec = f"{base}:{path.as_posix()}"
+    r = subprocess.run(["git", "show", spec], capture_output=True, text=True)
+    if r.returncode == 0:
+        return _call(yaml.safe_load(r.stdout))
+    listed = subprocess.run(["git", "ls-tree", "--name-only", base, "--", path.as_posix()], capture_output=True, text=True)
+    if listed.returncode == 0 and not listed.stdout.strip():
+        return None  # absent at base: a new workflow
+    raise RuntimeError(f"git show {spec} failed: {(r.stderr or listed.stderr).strip()}")
 
 
 def _required(spec: dict) -> bool:
@@ -96,6 +110,26 @@ def hygiene(name: str, doc: object) -> list[str]:
     if "pull_request_target" in triggers:
         out.append(f"{name}: `pull_request_target` runs fork code with secrets; use `pull_request`")
     return out
+
+
+def _steps(doc: dict) -> list[dict]:
+    steps = []
+    for job in (doc.get("jobs") or {}).values():
+        if isinstance(job, dict):
+            steps += job.get("steps") or []
+    runs = doc.get("runs")
+    if isinstance(runs, dict):
+        steps += runs.get("steps") or []
+    return [s for s in steps if isinstance(s, dict)]
+
+
+def templated_runs(name: str, doc: object) -> list[str]:
+    """Every `run:` script that holds a `${{ }}` expression (script injection); pass it through `env:`."""
+    if not isinstance(doc, dict):
+        return []
+    return [f"{name}: step `{step.get('name') or step['run'].splitlines()[0][:60]}` puts `${{{{ }}}}` in its run "
+            "script; pass the value through `env:` and read it as \"$VAR\""
+            for step in _steps(doc) if isinstance(step.get("run"), str) and "${{" in step["run"]]
 
 
 _SHA = re.compile(r"@[0-9a-f]{40}$")
@@ -177,12 +211,17 @@ def main(argv: list[str]) -> int:
     errors, warnings = [], []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        errors += hygiene(path.name, doc) + unpinned(path.name, doc)
+        errors += hygiene(path.name, doc) + unpinned(path.name, doc) + templated_runs(path.name, doc)
     for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
-        errors += unpinned(path.as_posix(), yaml.safe_load(path.read_text(encoding="utf-8")))
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        errors += unpinned(path.as_posix(), doc) + templated_runs(path.as_posix(), doc)
     for fname in sorted(listed):
         path = WORKFLOWS / fname
-        old = _at(base, path)
+        try:
+            old = _at(base, path)
+        except (RuntimeError, ValueError) as exc:
+            print(f"::error::{exc}")
+            return 2
         if old is None:
             continue
         if not path.is_file():

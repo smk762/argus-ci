@@ -1,10 +1,11 @@
 """check_dependabot.py: every updates entry has a cooldown block (argus-mint#112 and the same edit elsewhere)."""
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_dependabot import main, problems  # noqa: E402
+from check_dependabot import _code, main, problems  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "dependabot-cooldown"
 
@@ -77,8 +78,51 @@ updates:
         self.assertEqual(main(["check", str(before)]), 1)
         self.assertEqual(main(["check", str(after)]), 0)
 
-    def test_a_missing_file_passes(self):
-        self.assertEqual(main(["check", "/tmp/no-such-dependabot-root"]), 0)
+    def test_a_repo_without_a_config_passes_and_a_missing_path_fails(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.assertEqual(main(["check", root]), 0)
+            self.assertEqual(main(["check", str(Path(root) / "no-such-dir")]), 2)  # a typo must not pass
+
+    def test_a_dependabot_yaml_is_checked_too(self):
+        with tempfile.TemporaryDirectory() as root:
+            github = Path(root) / ".github"
+            github.mkdir()
+            (github / "dependabot.yaml").write_text("updates:\n  - package-ecosystem: pip\n", encoding="utf-8")
+            self.assertEqual(main(["check", root]), 1)
+            (github / "dependabot.yaml").write_text(ARGUS_CI_COOLED, encoding="utf-8")
+            self.assertEqual(main(["check", root]), 0)
+            (github / "dependabot.yml").write_text(ARGUS_CI_COOLED, encoding="utf-8")
+            self.assertEqual(main(["check", root]), 1)  # both: which one Dependabot reads is ambiguous
+
+    def test_an_empty_cooldown_followed_by_a_sibling_is_null(self):
+        text = "updates:\n  - package-ecosystem: pip\n    cooldown:\n    schedule:\n      interval: weekly\n"
+        self.assertTrue(problems(text))
+        trailing = "updates:\n  - package-ecosystem: pip\n    cooldown:\n    # later\n"
+        self.assertTrue(problems(trailing))
+        cooled = "updates:\n  - package-ecosystem: pip\n    cooldown:\n      # a week\n      default-days: 7\n"
+        self.assertEqual(problems(cooled), [])
+
+    def test_a_compact_list_at_the_key_indent(self):
+        text = "version: 2\nupdates:\n- package-ecosystem: pip\n  cooldown:\n    default-days: 7\n- package-ecosystem: npm\n  directory: /\nregistries: {}\n"
+        missed = problems(text)
+        self.assertEqual(len(missed), 1, missed)
+        self.assertIn("npm", missed[0])
+
+    def test_a_bare_dash_item(self):
+        text = "updates:\n  -\n    package-ecosystem: pip\n    cooldown:\n      default-days: 7\n  -\n    package-ecosystem: npm\n"
+        missed = problems(text)
+        self.assertEqual(len(missed), 1, missed)
+        self.assertIn("npm", missed[0])
+        self.assertEqual(problems("updates:\n  - cooldown:\n      default-days: 7\n    package-ecosystem: pip\n"), [])
+
+    def test_comments_after_apostrophes_and_escaped_quotes(self):
+        self.assertEqual(_code("prefix: don't bump # note"), "prefix: don't bump")
+        self.assertEqual(_code('prefix: "a\\"b # c" # note'), 'prefix: "a\\"b # c"')
+        self.assertEqual(_code("prefix: 'it''s # x' # note"), "prefix: 'it''s # x'")
+        self.assertEqual(_code("- 'a # b' # note"), "- 'a # b'")
+        # A commented-out cooldown after an apostrophe in a plain value is still a comment.
+        text = "updates:\n  - package-ecosystem: pip # don't\n    commit-message: {prefix: don't}  # cooldown:\n"
+        self.assertTrue(problems(text))
 
 
 if __name__ == "__main__":

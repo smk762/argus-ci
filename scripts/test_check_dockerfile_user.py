@@ -68,6 +68,28 @@ class FinalStage(unittest.TestCase):
         self.assertEqual(len(joined), 1)
         self.assertIn("from qwen_tts", joined[0])
 
+    def test_a_comment_or_blank_line_inside_a_continuation_does_not_end_it(self):
+        # Docker drops the comment and the blank line, so `USER app` is an argument to RUN, not an instruction.
+        text = "FROM python:3.12-slim\nRUN apt-get install -y foo \\\n    # pin\n\n    USER app\nCMD [\"x\"]\n"
+        self.assertIsNone(final_user(text)[0])
+        self.assertTrue(problems_text(text, "D"))
+
+    def test_uid_0_in_any_numeric_form_is_root(self):
+        for user in ("00", "000", "+0", "00:1000"):
+            self.assertTrue(runs_as_root(user), user)
+        self.assertFalse(runs_as_root("01000"))
+
+    def test_a_registry_port_is_not_a_tag(self):
+        # host `postgres` on port 5000 is not the official library image.
+        self.assertIsNone(final_user("FROM postgres:5000/team/app:1.0\n")[0])
+        self.assertIsNone(final_user("FROM postgres:5000/postgres\n")[0])
+        self.assertEqual(final_user("FROM postgres:16@sha256:abc\n")[0], "postgres")
+
+    def test_stage_names_are_case_insensitive(self):
+        text = "FROM golang:1.23 AS Builder\nUSER app\nFROM builder\nCMD [\"x\"]\n"
+        self.assertEqual(final_user(text)[0], "app")
+        self.assertEqual(final_user("FROM python:3.12 AS base\nUSER app\nFROM BASE\n")[0], "app")
+
     def test_cli_on_the_fixtures_and_a_tree_skips_jinja_and_fixtures(self):
         before = FIXTURES / "argus-assay-87-before.Dockerfile"
         after = FIXTURES / "argus-assay-87-after.Dockerfile"

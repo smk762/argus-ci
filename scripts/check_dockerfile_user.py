@@ -23,12 +23,13 @@ Usage: check_dockerfile_user.py [ROOT | FILE ...]
 from __future__ import annotations
 
 import os
+import re
 import sys
 from pathlib import Path
 
 SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".argus-ci",
              "tests", "test", "fixtures", "testdata"}
-_ROOT_USERS = {"root", "0"}
+_ROOT_USERS = {"root"}  # and any numeric form of uid 0 (runs_as_root)
 # Official Docker Hub library images whose own Dockerfile sets a non-root USER. Keyed by the
 # image name with the tag, digest, docker.io host and library/ prefix removed.
 _NONROOT_OFFICIAL = {"postgres": "postgres"}
@@ -36,7 +37,9 @@ _NONROOT_OFFICIAL = {"postgres": "postgres"}
 
 def _official_user(image: str) -> str | None:
     """The user an official library image already runs as, or None when this file must say USER."""
-    ref = image.split("@", 1)[0].split(":", 1)[0]
+    ref = image.split("@", 1)[0]
+    if ref.rfind(":") > ref.rfind("/"):  # a tag; a colon before the last `/` is a registry port (host:5000/app)
+        ref = ref[: ref.rfind(":")]
     parts = ref.split("/")
     if parts and parts[0] == "docker.io":
         parts = parts[1:]
@@ -71,6 +74,8 @@ def _logical(text: str) -> list[tuple[int, str]]:
         if not buf:
             start = n
         code = _code(raw)
+        if buf and not code.strip():
+            continue  # Docker drops comment and blank lines inside a continuation; the instruction goes on
         if code.endswith("\\"):
             buf += code[:-1] + " "
             continue
@@ -101,8 +106,8 @@ def final_user(text: str) -> tuple[str | None, int]:
                 continue
             image, name = rest[0], None
             if len(rest) >= 3 and rest[1].upper() == "AS":
-                name = rest[2]
-            user = stages[image] if image in stages else _official_user(image)
+                name = rest[2].lower()  # stage names are case-insensitive: `AS Builder` is `FROM builder`
+            user = stages[image.lower()] if image.lower() in stages else _official_user(image)
             current, line_no = name, n
         elif op == "USER" and len(parts) >= 2:
             user, line_no = parts[1], n
@@ -110,7 +115,12 @@ def final_user(text: str) -> tuple[str | None, int]:
 
 
 def runs_as_root(user: str | None) -> bool:
-    return user is None or user.split(":", 1)[0] in _ROOT_USERS
+    if user is None:
+        return True
+    name = user.split(":", 1)[0].strip()
+    if re.fullmatch(r"\+?\d+", name):
+        return int(name) == 0  # Docker parses a numeric USER as an integer: `00` and `+0` are uid 0
+    return name in _ROOT_USERS
 
 
 def problems_text(text: str, path: str) -> list[str]:

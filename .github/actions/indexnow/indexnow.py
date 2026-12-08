@@ -15,6 +15,7 @@ next deploy, never a failed job.
 from __future__ import annotations
 
 import html as htmllib
+import http.client
 import json
 import re
 import sys
@@ -25,7 +26,10 @@ from pathlib import Path
 from urllib.parse import urljoin, urlsplit
 
 ENDPOINT = "https://api.indexnow.org/indexnow"
-MAX_URLS = 10_000  # IndexNow's per-request limit
+MAX_URLS = 10_000  # IndexNow's per-request limit: submit sends batches of this size
+# urlopen does not wrap every failure: a dropped connection while reading the status line is an http.client error or
+# an OSError (ConnectionResetError, RemoteDisconnected). Any of them is "not sent", never a crashed step.
+NET_ERRORS = (OSError, http.client.HTTPException)
 NOINDEX = re.compile(r"<meta[^>]+name=[\"']robots[\"'][^>]+content=[\"'][^\"']*noindex", re.I)
 CANONICAL = re.compile(r"<link[^>]+rel=[\"']canonical[\"'][^>]*>", re.I)
 HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)
@@ -64,7 +68,7 @@ def urls(root: Path, site: str) -> list[str]:
                 continue
             url = parts._replace(netloc=parts.netloc.lower()).geturl()  # one URL per page, on the `host` field's host
         found.add(url)
-    return sorted(found)[:MAX_URLS]
+    return sorted(found)
 
 
 def _get(url: str) -> str | None:
@@ -74,7 +78,7 @@ def _get(url: str) -> str | None:
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "argus-ci-indexnow"}), timeout=15) as r:
             return r.read().decode("utf-8", "replace")
-    except (urllib.error.URLError, TimeoutError):
+    except NET_ERRORS:  # URLError and TimeoutError are OSErrors
         return None
 
 
@@ -94,10 +98,23 @@ def submit(site: str, key: str, url_file: Path) -> bool:
     else:
         print(f"::warning::indexnow: {key_url} isn't serving the key; nothing sent")
         return False
-    body = json.dumps({"host": urlsplit(site).netloc, "key": key, "keyLocation": key_url, "urlList": url_list}).encode()
     if urlsplit(ENDPOINT).scheme not in ("http", "https"):
         print(f"::warning::indexnow: refusing a non-http(s) endpoint {ENDPOINT!r}")
         return False
+    sent = 0
+    for start in range(0, len(url_list), MAX_URLS):
+        batch = url_list[start:start + MAX_URLS]
+        if not _post(site, key, key_url, batch):
+            # The next deploy resends everything; IndexNow takes a URL sent twice.
+            print(f"::warning::indexnow: {sent} of {len(url_list)} URL(s) accepted before a batch failed")
+            return False
+        sent += len(batch)
+    return True
+
+
+def _post(site: str, key: str, key_url: str, batch: list[str]) -> bool:
+    """POST one batch of at most MAX_URLS. True when IndexNow accepted it."""
+    body = json.dumps({"host": urlsplit(site).netloc, "key": key, "keyLocation": key_url, "urlList": batch}).encode()
     req = urllib.request.Request(ENDPOINT, data=body, method="POST",
                                  headers={"Content-Type": "application/json; charset=utf-8"})
     try:
@@ -105,14 +122,14 @@ def submit(site: str, key: str, url_file: Path) -> bool:
             status = r.status
     except urllib.error.HTTPError as e:
         status = e.code
-    except (urllib.error.URLError, TimeoutError) as e:
-        print(f"::warning::indexnow: request failed: {e}")
+    except NET_ERRORS as e:
+        print(f"::warning::indexnow: request failed: {e!r}")
         return False
     # 200 accepted; 202 accepted while IndexNow still checks the key.
     if status in (200, 202):
-        print(f"indexnow: {len(url_list)} URL(s) accepted ({status})")
+        print(f"indexnow: {len(batch)} URL(s) accepted ({status})")
         return True
-    print(f"::warning::indexnow: {status} for {len(url_list)} URL(s)")
+    print(f"::warning::indexnow: {status} for {len(batch)} URL(s)")
     return False
 
 

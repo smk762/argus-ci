@@ -44,17 +44,20 @@ jobs:
         with:
           enable-cache: true
       # Inputs reach a run script through env, never ${{ }}: a templated value is spliced into the script as code.
-      # LINT_PATHS is unquoted on purpose: it is a space-separated list of paths.
       - name: ruff check
         env:
           RUFF: ruff${{ inputs.ruff-version != '' && format('@{0}', inputs.ruff-version) || '' }}
           LINT_PATHS: ${{ inputs.lint-paths }}
-        run: uvx "$RUFF" check $LINT_PATHS
+        run: |
+          # shellcheck disable=SC2086 # LINT_PATHS is a space-separated list on purpose
+          uvx "$RUFF" check $LINT_PATHS
       - name: ruff format --check
         env:
           RUFF: ruff${{ inputs.ruff-version != '' && format('@{0}', inputs.ruff-version) || '' }}
           LINT_PATHS: ${{ inputs.lint-paths }}
-        run: uvx "$RUFF" format --check $LINT_PATHS
+        run: |
+          # shellcheck disable=SC2086 # LINT_PATHS is a space-separated list on purpose
+          uvx "$RUFF" format --check $LINT_PATHS
 
   test:
     runs-on: ubuntu-latest

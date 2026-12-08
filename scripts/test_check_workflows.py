@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_workflows import _call, compare, hygiene, main, pin_errors, unpinned  # noqa: E402
+from check_workflows import _call, compare, hygiene, main, pin_errors, templated_runs, unpinned  # noqa: E402
 
 import yaml  # noqa: E402
 
@@ -120,6 +120,27 @@ class PythonCi(unittest.TestCase):
         # The input reaches the script through env, so the step script itself is never templated.
         self.assertEqual(step["env"]["POST_TEST"], "${{ inputs.post-test }}")
         self.assertNotIn("${{", step["run"])
+
+
+class ScriptInjection(unittest.TestCase):
+    """No `${{ }}` in a run script: the value would be spliced into the script as code."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_templated_run_is_flagged_and_env_passes(self):
+        bad = yaml.safe_load('jobs:\n  j:\n    steps:\n      - run: pip install ".[${{ inputs.extras }}]"\n')
+        self.assertEqual(len(templated_runs("w", bad)), 1)
+        good = yaml.safe_load('jobs:\n  j:\n    steps:\n      - env:\n          X: ${{ inputs.extras }}\n'
+                              '        run: pip install ".[$X]"\n')
+        self.assertEqual(templated_runs("w", good), [])
+        composite = yaml.safe_load('runs:\n  using: composite\n  steps:\n      - run: echo ${{ github.head_ref }}\n'
+                                   '        shell: bash\n')
+        self.assertEqual(len(templated_runs("action.yml", composite)), 1)
+
+    def test_no_workflow_or_action_here_templates_a_run_script(self):
+        files = [*(self.ROOT / ".github/workflows").glob("*.y*ml"), *(self.ROOT / ".github/actions").glob("**/action.y*ml")]
+        found = [e for p in files for e in templated_runs(p.name, yaml.safe_load(p.read_text(encoding="utf-8")))]
+        self.assertEqual(found, [])
 
 
 class Ownership(unittest.TestCase):

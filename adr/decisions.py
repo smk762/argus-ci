@@ -123,11 +123,22 @@ _PROPS = re.compile(r"^(?:[&!]\S*\s*)+")  # a node's anchor (`&defaults`) and ta
 
 
 def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, ...], str]]]:
-    """The mapping keys (each as its full path) and the list items (parent path, item) in block-style YAML."""
+    """The mapping keys (each as its full path) and the list items (parent path, item) in block-style YAML.
+
+    An item that is a mapping (`- target: 80` / `published: 8080`, a long-syntax port) is recorded as its own keys
+    and values, sorted and joined (`published: 8080, target: 80`), so a change to any of them is a different item.
+    """
     keys: set[tuple[str, ...]] = set()
     items: set[tuple[tuple[str, ...], str]] = set()
     stack: list[tuple[int, str]] = []
     block_indent: int | None = None  # inside a `|` / `>` scalar: skip lines indented past this
+    mapping_item: tuple[tuple[str, ...], int, list[str]] | None = None  # (parent path, content column, key: value)
+
+    def close_item() -> None:
+        nonlocal mapping_item
+        if mapping_item is not None:
+            items.add((mapping_item[0], ", ".join(sorted(mapping_item[2]))))
+            mapping_item = None
     for raw in text.split("\n"):
         line = _strip_comment(raw)
         if not line.strip():
@@ -140,19 +151,22 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
         s = line.strip()
         if s in ("---", "...") or s.startswith("%"):
             continue
+        if mapping_item is not None and indent < mapping_item[1]:  # back out of the item: the next one, or its parent
+            close_item()
         if s.startswith("- ") or s == "-":
             while stack and stack[-1][0] > indent:
                 stack.pop()
             value = s[1:].strip()
             cleaned = _PROPS.sub("", value).strip()
-            if cleaned[:1] not in ("|", ">"):  # a block scalar's indicator is not its value
-                items.add((tuple(k for _, k in stack), _unquote(cleaned)))
             if not _KEY.match(value):
-                if cleaned[:1] in ("|", ">"):
+                if cleaned[:1] in ("|", ">"):  # a block scalar's indicator is not its value
                     block_indent = indent
+                else:
+                    items.add((tuple(k for _, k in stack), _unquote(cleaned)))
                 continue
             # `- name: x` starts a mapping: `name` is a key at the item's content column, as its siblings are.
             indent, s = indent + len(s) - len(value), value
+            mapping_item = (tuple(k for _, k in stack), indent, [])
         m = _KEY.match(s)
         if not m:
             continue
@@ -162,12 +176,15 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             stack.pop()
         path = (*(k for _, k in stack), key)
         keys.add(path)
+        if mapping_item is not None and indent == mapping_item[1]:
+            mapping_item[2].append(f"{key}: {_unquote(rest)}".rstrip())
         if rest.startswith("[") and rest.endswith("]"):
             items.update((path, item) for item in _flow_items(rest))
         elif rest[:1] in ("|", ">"):
             block_indent = indent
         if not rest or rest[:1] in ("|", ">"):
             stack.append((indent, key))
+    close_item()
     return keys, items
 
 
@@ -395,7 +412,9 @@ def _nevers(text: str | None, *, any_heading: bool = False) -> list[str]:
                 rows.pop()  # the row before each table's `|---|` is its header
             after_row = False
         else:
-            rows.append(" ".join(line.strip().strip("|").split("|")[0].split()))
+            # A cell ends at an unescaped pipe; `\|` is a pipe in the cell's text.
+            first = re.split(r"(?<!\\)\|", line.strip().strip("|"))[0].replace("\\|", "|")
+            rows.append(" ".join(first.split()))
             after_row = True
     return rows
 

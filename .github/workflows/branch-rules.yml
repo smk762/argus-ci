@@ -45,10 +45,12 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -eu
-          if [ -f .argus-ci/branch-rules/check.py ]; then
-            check=.argus-ci/branch-rules/check.py
-          else
-            check=branch-rules/check.py
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/branch-rules/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=branch-rules/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
           fi
           head="$HEAD_REF"
           # A fork's branch named dev is not this repo's dev.
@@ -81,10 +83,12 @@ jobs:
       - name: Diff main against its merge base with dev
         run: |
           set -eu
-          if [ -f .argus-ci/branch-rules/check.py ]; then
-            check=.argus-ci/branch-rules/check.py
-          else
-            check=branch-rules/check.py
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/branch-rules/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=branch-rules/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
           fi
           python3 "$check" main-tree --dev origin/dev --main origin/main
 
@@ -118,9 +122,11 @@ jobs:
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
         run: |
           set -eu
-          if [ -f .argus-ci/branch-rules/check.py ]; then
-            check=.argus-ci/branch-rules/check.py
-          else
-            check=branch-rules/check.py
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/branch-rules/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=branch-rules/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
           fi
           python3 "$check" no-main-ancestry --head "$HEAD_SHA" --dev origin/dev --main origin/main

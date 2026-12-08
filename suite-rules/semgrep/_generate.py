@@ -110,8 +110,20 @@ _RESOLVED = "\n          - pattern-inside: |\n              $X = $R.resolve(...)
 _NORMALISED = "\n          - metavariable-regex:\n              metavariable: $NORM\n              regex: ^(realpath|abspath|normpath)$"
 
 
+# What `C` in `if X in C:` must look like for its body to count as checked: an UPPER_CASE constant
+# (`ALLOWED`, `settings.ALLOWED_HOSTS`), a name that says it is an allow-list (`allowed_hosts`, `permitted`), or a
+# literal container. A cache, a `seen` set or a list loaded at runtime holds whatever was put in it.
+ALLOWLIST_NAME = r"^(?:(?:.*\.)?[A-Z][A-Z0-9_]*|(?:.*\.)?\w*(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$"
+
+# A local assigned a non-empty literal container (`models = {"a.glb": 1}`) in the same function, not reassigned
+# before the check. An empty or module-level container (`cache = {}`) is filled at runtime, so it is no allow-list.
+# `(...)` would be any parenthesised expression, so a tuple is `($E, ...)`.
+_LITERALS = ("{$K: $V, ...}", "{$E, ...}", "[$E, ...]", "($E, ...)")
+
+
 def _in_allowlist_body() -> str:
-    """The body of `if X in ALLOWED` when that check dominates and the if has no else.
+    """The body of `if X in ALLOWED` when that check dominates and the if has no else, and the container is an
+    allow-list (ALLOWLIST_NAME, or a local literal): one block for each kind.
 
     Inside the body an `and` operand is true; an `or` operand is not (`if X in ALLOWED or flag`),
     and a negated test is the complement. The else branch is the complement too.
@@ -122,18 +134,31 @@ def _in_allowlist_body() -> str:
         "if ... and $X in $C:",
         "if ... and $X in $C and ...:",
     )
-    lines = [
-        "      # The body of `if X in ALLOWED`, when that check dominates and the if has no else.",
-        "      - patterns:",
-        "          - pattern-either:",
-    ]
-    for form in forms:
-        lines.append(f"              - pattern-inside: |\n                  {form}\n                      ...")
-    for form in forms:
-        lines.append("          - pattern-not-inside: |\n"
-                     f"              {form}\n                  ...\n              else:\n                  ...")
-    lines.append("          - pattern: $X")
-    return "\n".join(lines)
+
+    def block(comment: str, container: str) -> list[str]:
+        lines = [f"      # {comment}", "      - patterns:", "          - pattern-either:"]
+        for form in forms:
+            lines.append(f"              - pattern-inside: |\n                  {form}\n                      ...")
+        for form in forms:
+            lines.append("          - pattern-not-inside: |\n"
+                         f"              {form}\n                  ...\n              else:\n                  ...")
+        return [*lines, container, "          - pattern: $X"]
+
+    named = ("          - metavariable-regex:\n              metavariable: $C\n"
+             f"              regex: '{ALLOWLIST_NAME}'")
+    local = ["          - pattern-either:"]
+    local += [f"              - pattern-inside: |\n                  {d} $FN(...):\n                      ...\n"
+              f"                      $C = {lit}\n                      ..."
+              for lit in _LITERALS for d in ("def", "async def")]
+    local += [f"          - pattern-not-inside: |\n              $C = {lit}\n              ...\n              $C = $NEW\n"
+              "              ..." for lit in _LITERALS]
+    return "\n".join([
+        *block("The body of `if X in ALLOWED`, when that check dominates and the if has no else, and the container\n"
+               "      # is an allow-list: a constant, an allow-named name or a literal. `if url in cache:` is not one.",
+               named),
+        *block("The same, when the container is a function's own non-empty literal, not reassigned since.",
+               "\n".join(local)),
+    ])
 
 
 # Callee names, anchored on the function's own name (the last dotted part).

@@ -88,10 +88,16 @@ def _flow_split(inner: str) -> list[str]:
     return [x.strip() for x in items if x.strip()]
 
 
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+
+
 def _scalar(raw: str) -> str:
+    """The value of one scalar: one pair of matching quotes removed and decoded; a plain scalar as written."""
     if len(raw) > 1 and raw[0] == raw[-1] == "'":
         return raw[1:-1].replace("''", "'")  # a single-quoted scalar's `''` is one quote
-    return raw.strip("'\"")
+    if len(raw) > 1 and raw[0] == raw[-1] == '"':
+        return re.sub(r"\\(.)", lambda m: _ESCAPES.get(m.group(1), m.group(1)), raw[1:-1])  # `\"` and `\\`
+    return raw  # a plain scalar's quotes (`owners'`) are part of it
 
 
 def _value(raw: str) -> object:

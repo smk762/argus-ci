@@ -450,8 +450,9 @@ def _unpinned_keyword(k: int) -> str:
     `"https://{host}/x/{id}".format(host=h, id=i)` binds `h`, not `i`, and so does `.format(**{"host": h, "id": i})`.
     Semgrep can't compare a keyword's name with text, so the regex reads the call's top-level arguments and finds the
     keyword (`=` not followed by `=`), or the key of a `**{...}` literal, by a backreference to the field's name.
+    `(?!\\w)` keeps the whole name: `{host_url}` never backtracks to `host` and binds `host=`.
     """
-    return (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{k}}}\{{([A-Za-z_]\w*)[^{{}}]*\}}"""
+    return (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{k}}}\{{([A-Za-z_]\w*)(?!\w)[^{{}}]*\}}"""
             rf"""[\s\S]*?{_FORMAT_ARGS}(?:\1\s*=(?!=)|\*\*\{{\s*(?:{_ATOM}+,\s*)*?["']\1["']\s*:)\s*(?P<U>{_VALUE})""")
 
 

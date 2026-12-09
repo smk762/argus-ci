@@ -55,6 +55,9 @@ rules:
                   - pattern: urllib.request.urlopen($HELPER(...))
                   - pattern: urllib.request.Request($HELPER(...), ...)
                   - pattern: urllib.request.Request($HELPER(...))
+              # urlopen(Request(url)): Request is not a helper. Its own URL is checked in the branch below.
+              - pattern-not: urllib.request.urlopen(urllib.request.Request(...), ...)
+              - pattern-not: urllib.request.urlopen(urllib.request.Request(...))
               - pattern-not-inside: |
                   def $HELPER(...):
                     ...

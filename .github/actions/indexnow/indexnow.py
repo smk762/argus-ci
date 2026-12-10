@@ -30,9 +30,22 @@ MAX_URLS = 10_000  # IndexNow's per-request limit: submit sends batches of this 
 # urlopen does not wrap every failure: a dropped connection while reading the status line is an http.client error or
 # an OSError (ConnectionResetError, RemoteDisconnected). Any of them is "not sent", never a crashed step.
 NET_ERRORS = (OSError, http.client.HTTPException)
-NOINDEX = re.compile(r"<meta[^>]+name=[\"']robots[\"'][^>]+content=[\"'][^\"']*noindex", re.I)
+META = re.compile(r"<meta\b[^>]*>", re.I)
+ATTR = re.compile(r"""([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
 CANONICAL = re.compile(r"<link[^>]+rel=[\"']canonical[\"'][^>]*>", re.I)
 HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)
+
+
+def noindex(html: str) -> bool:
+    """A robots meta tag says noindex (or `none`), whatever order its attributes come in."""
+    for tag in META.finditer(html):
+        attrs = {m.group(1).lower(): htmllib.unescape(next(v for v in m.group(2, 3, 4) if v is not None))
+                 for m in ATTR.finditer(tag.group(0))}
+        if attrs.get("name", "").strip().lower() != "robots":
+            continue
+        if set(re.split(r"[\s,]+", attrs.get("content", "").lower())) & {"noindex", "none"}:
+            return True
+    return False
 
 
 def page_url(rel: Path, site: str) -> str:
@@ -55,7 +68,7 @@ def urls(root: Path, site: str) -> list[str]:
         if rel.as_posix() in ("404.html", "404/index.html"):
             continue
         html = path.read_text("utf-8", "replace")
-        if not re.search(r"<html[\s>]", html, re.I) or NOINDEX.search(html):
+        if not re.search(r"<html[\s>]", html, re.I) or noindex(html):
             continue
         url = page_url(rel, site)
         tag = CANONICAL.search(html)

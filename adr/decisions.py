@@ -132,13 +132,15 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
     items: set[tuple[tuple[str, ...], str]] = set()
     stack: list[tuple[int, str]] = []
     block_indent: int | None = None  # inside a `|` / `>` scalar: skip lines indented past this
-    mapping_item: tuple[tuple[str, ...], int, list[str]] | None = None  # (parent path, content column, key: value)
+    # The mapping items still open, outermost first: (parent path, content column, key: value). An item can hold a
+    # list of mapping items of its own (a container's `ports:` with `- containerPort: 80`), so they nest.
+    open_items: list[tuple[tuple[str, ...], int, list[str]]] = []
 
-    def close_item() -> None:
-        nonlocal mapping_item
-        if mapping_item is not None:
-            items.add((mapping_item[0], ", ".join(sorted(mapping_item[2]))))
-            mapping_item = None
+    def close_items(indent: int) -> None:
+        """Record each open item that a line at `indent` has backed out of (all of them for -1)."""
+        while open_items and indent < open_items[-1][1]:
+            parent, _, pairs = open_items.pop()
+            items.add((parent, ", ".join(sorted(pairs))))
     for raw in text.split("\n"):
         line = _strip_comment(raw)
         if not line.strip():
@@ -151,8 +153,7 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
         s = line.strip()
         if s in ("---", "...") or s.startswith("%"):
             continue
-        if mapping_item is not None and indent < mapping_item[1]:  # back out of the item: the next one, or its parent
-            close_item()
+        close_items(indent)  # back out of an item: to the next one, or to its parent
         if s.startswith("- ") or s == "-":
             while stack and stack[-1][0] > indent:
                 stack.pop()
@@ -166,7 +167,7 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
                 continue
             # `- name: x` starts a mapping: `name` is a key at the item's content column, as its siblings are.
             indent, s = indent + len(s) - len(value), value
-            mapping_item = (tuple(k for _, k in stack), indent, [])
+            open_items.append((tuple(k for _, k in stack), indent, []))
         m = _KEY.match(s)
         if not m:
             continue
@@ -176,15 +177,15 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             stack.pop()
         path = (*(k for _, k in stack), key)
         keys.add(path)
-        if mapping_item is not None and indent == mapping_item[1]:
-            mapping_item[2].append(f"{key}: {_unquote(rest)}".rstrip())
+        if open_items and indent == open_items[-1][1]:
+            open_items[-1][2].append(f"{key}: {_unquote(rest)}".rstrip())
         if rest.startswith("[") and rest.endswith("]"):
             items.update((path, item) for item in _flow_items(rest))
         elif rest[:1] in ("|", ">"):
             block_indent = indent
         if not rest or rest[:1] in ("|", ">"):
             stack.append((indent, key))
-    close_item()
+    close_items(-1)
     return keys, items
 
 

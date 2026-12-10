@@ -124,6 +124,25 @@ updates:
         text = "updates:\n  - package-ecosystem: pip # don't\n    commit-message: {prefix: don't}  # cooldown:\n"
         self.assertTrue(problems(text))
 
+    def test_a_tab_after_the_indicator_separates_like_a_space(self):
+        self.assertEqual(_code("prefix:\t'a # b' # note"), "prefix:\t'a # b'")
+        self.assertEqual(_code("-\t'a # b' # note"), "-\t'a # b'")
+
+    def test_flow_indicators_open_a_quote_only_inside_a_flow_collection(self):
+        # In block context `chore,'deps` and `fix[x]'s` are plain scalars: the quote is text, the `#` a comment.
+        self.assertEqual(_code("prefix: chore,'deps # note"), "prefix: chore,'deps")
+        self.assertEqual(_code("prefix: fix[x]'s # note"), "prefix: fix[x]'s")
+        self.assertEqual(_code("prefix: a{'b # note"), "prefix: a{'b")
+        # Inside a flow collection they still do.
+        self.assertEqual(_code("patterns: ['a # b','c # d'] # note"), "patterns: ['a # b','c # d']")
+        self.assertEqual(_code("x: {a: 'b # c', d: [e,'f # g']} # note"), "x: {a: 'b # c', d: [e,'f # g']}")
+        # A flow collection can go on over several lines.
+        from check_dependabot import _scan
+
+        code, depth = _scan("patterns: ['a',", 0)
+        self.assertEqual(depth, 1)
+        self.assertEqual(_scan("  'b # c',\t'd # e'] # note", depth), ("  'b # c',\t'd # e']", 0))
+
 
 if __name__ == "__main__":
     unittest.main()

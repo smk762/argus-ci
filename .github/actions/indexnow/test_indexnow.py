@@ -30,9 +30,21 @@ class Urls(unittest.TestCase):
             "_next/x/index.html": PAGE.format(""),
             "strip.html": "<div>fragment</div>",
             "hidden/index.html": PAGE.format('<meta name="robots" content="noindex,follow">'),
+            # Attribute order is free: content before name is the same robots tag.
+            "reversed/index.html": PAGE.format('<meta content="noindex" name="robots">'),
+            "unquoted.html": PAGE.format("<meta content='follow, NOINDEX' name=ROBOTS>"),
+            "none.html": PAGE.format('<meta name="robots" content="none">'),
             "index.html": PAGE.format(""),
         })
         self.assertEqual(got, [f"{SITE}/"])
+
+    def test_a_meta_tag_that_is_not_a_robots_noindex_keeps_the_page(self):
+        got = self.build({
+            "a.html": PAGE.format('<meta name="description" content="noindex">'),
+            "b.html": PAGE.format('<meta content="index,follow" name="robots">'),
+            "c.html": PAGE.format('<meta name="robots" content="noindexing-later">'),
+        })
+        self.assertEqual(got, [f"{SITE}/a", f"{SITE}/b", f"{SITE}/c"])
 
     def test_uses_a_same_host_canonical_and_drops_a_foreign_one(self):
         got = self.build({

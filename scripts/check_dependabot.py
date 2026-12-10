@@ -21,26 +21,36 @@ _ECOSYSTEM = re.compile(r"package-ecosystem:\s*(\S+)")
 _COOLDOWN = re.compile(r"cooldown\s*:(.*)$")
 
 
-def _opens_scalar(line: str, i: int) -> bool:
-    """True when a quote at ``line[i]`` starts a scalar: first on the line, or after ``: ``, ``- ``, ``[``, ``{`` or ``,``.
+def _opens_scalar(line: str, i: int, in_flow: bool = False) -> bool:
+    """True when a quote (or a ``[`` / ``{``) at ``line[i]`` starts a node: first on the line, or after ``: `` or ``- ``,
+    and inside a flow collection also after ``[``, ``{`` or ``,``. A space or a tab separates.
 
-    A quote anywhere else (``prefix: don't bump``) is part of a plain scalar and opens nothing.
+    A quote anywhere else (``prefix: don't bump``, or ``prefix: chore,'deps`` outside a flow collection) is part of a
+    plain scalar and opens nothing.
     """
     before = line[:i]
-    prev = before.rstrip(" ")
+    prev = before.rstrip(" \t")
     if not prev:
         return True
-    if prev[-1] in "[{,":
+    if in_flow and prev[-1] in "[{,":
         return True
     if len(prev) == len(before):
         return False  # `a:'b'` and `x-'y'`: no space after the indicator, so the quote is plain text
-    return prev[-1] == ":" or (prev[-1] == "-" and (len(prev) == 1 or prev[-2] == " "))
+    return prev[-1] == ":" or (prev[-1] == "-" and (len(prev) == 1 or prev[-2] in " \t"))
 
 
 def _code(line: str) -> str:
     """The line with a trailing comment removed. A ``#`` inside a quoted scalar stays.
 
     In double quotes a backslash escapes the next character; in single quotes ``''`` is a literal quote.
+    """
+    return _scan(line, 0)[0]
+
+
+def _scan(line: str, depth: int) -> tuple[str, int]:
+    """``_code`` for a line that starts ``depth`` flow collections deep, and the depth it ends at.
+
+    Only inside a flow collection (a ``[`` or ``{`` where a node starts) do ``[``, ``{`` and ``,`` open a quote.
     """
     out: list[str] = []
     quote: str | None = None
@@ -58,13 +68,17 @@ def _code(line: str) -> str:
         if quote:
             if ch == quote:
                 quote = None
-        elif ch in "\"'" and _opens_scalar(line, i):
+        elif ch in "\"'" and _opens_scalar(line, i, depth > 0):
             quote = ch
+        elif ch in "[{" and _opens_scalar(line, i, depth > 0):
+            depth += 1
+        elif ch in "]}" and depth:
+            depth -= 1
         elif ch == "#" and (i == 0 or line[i - 1].isspace()):
             break
         out.append(ch)
         i += 1
-    return "".join(out).rstrip()
+    return "".join(out).rstrip(), depth
 
 
 def _is_item(text: str) -> bool:
@@ -77,8 +91,9 @@ def _entries(text: str) -> list[tuple[int, list[tuple[int, int, str]]]]:
     lines = text.splitlines()
     start: int | None = None
     base = 0
+    depth = 0  # a flow collection can go on over several lines
     for i, raw in enumerate(lines):
-        code = _code(raw.expandtabs(2))
+        code, depth = _scan(raw.expandtabs(2), depth)
         if not code.strip():
             continue
         indent = len(code) - len(code.lstrip(" "))
@@ -89,7 +104,7 @@ def _entries(text: str) -> list[tuple[int, list[tuple[int, int, str]]]]:
         return []
     body: list[tuple[int, int | None, str]] = []
     for i in range(start + 1, len(lines)):
-        code = _code(lines[i].expandtabs(2))
+        code, depth = _scan(lines[i].expandtabs(2), depth)
         if not code.strip():
             body.append((i + 1, None, ""))
             continue

@@ -258,6 +258,7 @@ class Catalogue(unittest.TestCase):
         rules, tools = check.load_rules()
         self.assertIn("ruff", tools)
         self.assertIn("semgrep", tools)
+        self.assertIn("pyyaml", tools)
         for r in rules:
             d = check.HERE / "fixtures" / r.id
             self.assertTrue(check._fixture_files(d, "positive"), r.id)

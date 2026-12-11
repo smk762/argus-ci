@@ -8,8 +8,8 @@
 # A repo opts in through the suite-rules.yml reusable workflow. Existing violations live in the
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
-# To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep)
-# on that line, with the reason in the comment.
+# To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
+# and compose-loopback) on that line, with the reason in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.
@@ -19,6 +19,9 @@ version = 1
 [tools]
 ruff = "0.15.16"
 semgrep = "1.188.0"
+# compose-loopback loads compose files with PyYAML. CI installs this pin; the auditor's runner
+# has to as well, the same way it installs ruff and semgrep.
+pyyaml = "6.0.4"
 
 [[rules]]
 id = "missing-timeout"
@@ -180,3 +183,16 @@ kind = "convention"
 tool = "semgrep"
 severity = "LOW"
 message = "A model endpoint (/chat/completions, /api/chat, /api/generate, /v1/completions) is called with an HTTP client of its own. Call models through argus_cortex.backends.RemoteBackend (a subclass's post_json), so the call shares the suite's retry policy, error wrapping and tracing."
+
+[[rules]]
+id = "compose-loopback"
+class = "fail_open"
+# The suite's compose readers each skipped a spelling they did not parse (an inline list, the long
+# syntax, a later entry, an ephemeral host port, host networking), so a port published off loopback
+# could pass. This reads the file as YAML and fails closed on a ports value it cannot read. A
+# convention until ai-code-auditor has a class for it: CI still fails the hit, and the auditor does
+# not count it. Docker run -p / --publish is not compose YAML and is out of scope.
+kind = "convention"
+tool = "compose"
+severity = "MEDIUM"
+message = "A compose service publishes a port off loopback, uses network_mode: host, or has a ports value this check cannot read. Bind the port to 127.0.0.1, another 127.0.0.0/8 address, ::1 or localhost, or to a compose default that is one of those (\"${BIND:-127.0.0.1}:8080:80\"). An empty ports list publishes nothing. To allow one service, put `# nosemgrep: compose-loopback <reason>` on its line or on the port's line."

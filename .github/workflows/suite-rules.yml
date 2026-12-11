@@ -45,7 +45,10 @@ jobs:
           t = tomllib.load(open(".argus-ci/suite-rules/catalogue.toml", "rb"))["tools"]
           print(f"RUFF=uvx ruff@{t['ruff']}")
           print(f"SEMGREP=uvx --from semgrep=={t['semgrep']} semgrep")
+          print(f"PYYAML={t['pyyaml']}")
           PY
+      - name: PyYAML for compose-loopback
+        run: uv pip install --system --break-system-packages "pyyaml==$PYYAML"
       - name: The base branch's baseline
         if: github.event_name == 'pull_request'
         env:

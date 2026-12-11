@@ -1,0 +1,7 @@
+# Long syntax with no host_ip: Docker binds 0.0.0.0.
+services:
+  api:
+    image: api
+    ports:
+      - target: 80
+        published: 8080

@@ -26,8 +26,11 @@ jobs:
           t = tomllib.load(open("suite-rules/catalogue.toml", "rb"))["tools"]
           print(f"RUFF=uvx ruff@{t['ruff']}")
           print(f"SEMGREP=uvx --from semgrep=={t['semgrep']} semgrep")
+          print(f"PYYAML={t['pyyaml']}")
           PY
-      - run: python3 -m unittest suite-rules/test_check.py
+      - name: PyYAML for compose-loopback
+        run: uv pip install --system --break-system-packages "pyyaml==$PYYAML"
+      - run: python3 -m unittest suite-rules/test_check.py suite-rules/test_compose_ports.py
       - run: python3 -m unittest suite-rules/test_generator_oracle.py  # needs $SEMGREP from the step above
       - run: python3 suite-rules/check.py fixtures
       - name: Generated rules are up to date

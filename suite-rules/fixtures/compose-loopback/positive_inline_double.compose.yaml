@@ -1,0 +1,5 @@
+# Flow sequence, double quotes. A block-only reader never enters this ports key.
+services:
+  api:
+    image: api
+    ports: ["8080:80"]

@@ -130,6 +130,18 @@ class Yaml(unittest.TestCase):
         self.assertEqual(items, {(("ports",), "extra:, published: 8080, target: 80"), (("ports",), "9000:90"),
                                  (("ports", "extra"), "z")})
 
+    def test_a_mapping_item_holding_a_list_of_mapping_items_keeps_both(self):
+        # A k8s container with `ports:` and `- containerPort: 80`: the outer item is recorded, and so is its
+        # `image:` after the nested list, so changing the image is a different item.
+        text = ("containers:\n  - name: c\n    ports:\n      - containerPort: 80\n        protocol: TCP\n"
+                "    image: app:1\n  - name: d\n")
+        _, items = decisions.yaml_entries(text)
+        self.assertEqual(items, {(("containers",), "image: app:1, name: c, ports:"),
+                                 (("containers", "ports"), "containerPort: 80, protocol: TCP"),
+                                 (("containers",), "name: d")})
+        _, changed = decisions.yaml_entries(text.replace("app:1", "app:2"))
+        self.assertIn((("containers",), "image: app:2, name: c, ports:"), changed - items)
+
     def test_a_long_syntax_port_changed_on_a_later_line_is_a_new_port(self):
         old = "services:\n  web:\n    ports:\n      - target: 80\n        published: 8080\n"
         self.assertEqual(decisions.compose("compose.yml", old, old.replace("8080", "9090")),

@@ -5,6 +5,10 @@ A service fails the rule when it publishes a port on anything other than loopbac
 publishes nothing and passes. Docker's ``run -p`` / ``--publish`` are not compose YAML and are
 not read here.
 
+The check reads ``*compose*.yml`` and ``*compose*.yaml`` outside ``.github/``. Loopback is any
+``127.0.0.0/8`` address, ``::1`` and ``localhost``. Silence one service with
+``# nosemgrep: compose-loopback <reason>`` on its line or on the port's line.
+
 PyYAML's default resolver treats a small unquoted pair such as ``3:3`` as a sexagesimal integer
 (YAML 1.1; ``3:3`` becomes ``183``). A larger pair such as ``8080:80`` stays a string, because a
 sexagesimal field only goes to 59, but the small form would hide the mapping. The loader below

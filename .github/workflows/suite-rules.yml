@@ -48,7 +48,13 @@ jobs:
           print(f"PYYAML={t['pyyaml']}")
           PY
       - name: PyYAML for compose-loopback
-        run: uv pip install --system --break-system-packages "pyyaml==$PYYAML"
+        # The runner cannot write /usr/local, so `uv pip install --system` is permission denied.
+        # A venv under RUNNER_TEMP is writable; later steps find that python first. Callers of this
+        # workflow get the same install.
+        run: |
+          uv venv "$RUNNER_TEMP/pyyaml"
+          uv pip install --python "$RUNNER_TEMP/pyyaml/bin/python" "pyyaml==$PYYAML"
+          echo "$RUNNER_TEMP/pyyaml/bin" >> "$GITHUB_PATH"
       - name: The base branch's baseline
         if: github.event_name == 'pull_request'
         env:

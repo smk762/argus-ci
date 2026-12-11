@@ -75,7 +75,7 @@ class FinalStage(unittest.TestCase):
         self.assertTrue(problems_text(text, "D"))
 
     def test_uid_0_in_any_numeric_form_is_root(self):
-        for user in ("00", "000", "+0", "00:1000"):
+        for user in ("00", "000", "+0", "-0", "-00", "-0:0", "00:1000"):
             self.assertTrue(runs_as_root(user), user)
         self.assertFalse(runs_as_root("01000"))
 

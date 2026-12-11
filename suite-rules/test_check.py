@@ -386,10 +386,16 @@ class Generate(unittest.TestCase):
         guard = _generate._guard(["$X not in $C"], "c")
         # Not its own body, where the check failed, and not once $X is assigned again.
         self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n", guard)
-        self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n"
-                      "              ...\n              $X = $V\n              ...\n", guard)
         for form in _generate._GUARD_FORMS:
-            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 2)
+            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 1)
+            # The assignment is anchored after the guard ...
+            self.assertIn("- pattern-inside: |\n                        " + form.format(c="$X not in $C")
+                          + "\n                            ...\n                        ...\n                        $X = $V\n", guard)
+        # ... but the region it clears starts at the assignment (or the statement holding it), not at the guard, so
+        # the reads between the guard and the assignment stay checked.
+        self.assertIn("- pattern-not-inside:\n              patterns:\n                - pattern-either:\n"
+                      "                    - pattern-inside: |\n                        $X = $V\n                        ...\n", guard)
+        self.assertIn("                    - pattern-inside: |\n                        for $I in $S:\n", guard)
 
     def test_a_keyword_host_is_its_whole_value(self):
         import re
@@ -637,6 +643,25 @@ class TaintFixtures(unittest.TestCase):
         self.assertEqual(len(rules), 2)
         for res in check.fixtures(rules):
             self.assertTrue(res["ok"], f"{res['rule']}: {res['note']}")
+
+    def test_a_move_or_link_destination_is_a_sink(self):
+        # `src.rename(root / dest)` writes wherever dest points; a string's two-argument replace() is no file call.
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "import os\nfrom pathlib import Path\nfrom fastapi import FastAPI\n\napp = FastAPI()\nROOT = Path('/srv')\n\n\n"
+            "@app.post('/m/{dest}')\ndef move(dest: str):\n"
+            "    (ROOT / 'in').rename(ROOT / dest)\n"  # line 11
+            "    (ROOT / 'in').replace(ROOT / dest)\n"
+            "    (ROOT / 'in').symlink_to(ROOT / dest)\n"
+            "    (ROOT / 'in').hardlink_to(ROOT / dest)\n"
+            "    os.rename(ROOT / 'in', ROOT / dest)\n"
+            "    os.replace(ROOT / dest, ROOT / 'out')\n"  # line 16
+            "    return 'x'.replace(dest, '')\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [11, 12, 13, 14, 15, 16])
 
 
 LABELLED = """services:

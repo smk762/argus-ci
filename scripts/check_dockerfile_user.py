@@ -118,8 +118,10 @@ def runs_as_root(user: str | None) -> bool:
     if user is None:
         return True
     name = user.split(":", 1)[0].strip()
-    if re.fullmatch(r"\+?\d+", name):
-        return int(name) == 0  # Docker parses a numeric USER as an integer: `00` and `+0` are uid 0
+    if re.fullmatch(r"[+-]?[0-9]+", name):
+        # Docker (Go's strconv.Atoi) parses a numeric USER as an integer: `00`, `+0` and `-0` are uid 0.
+        # ASCII digits only, as Atoi: a Unicode digit is a user name to Docker.
+        return int(name) == 0
     return name in _ROOT_USERS
 
 

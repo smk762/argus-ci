@@ -1,0 +1,5 @@
+services:
+  api:
+    image: api
+    ports:
+      - target: 8107

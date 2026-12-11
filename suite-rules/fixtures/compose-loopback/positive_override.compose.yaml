@@ -1,0 +1,5 @@
+# The tag says how compose merges the list. The list itself is still published.
+services:
+  api:
+    image: api
+    ports: !override ["8080:80"]

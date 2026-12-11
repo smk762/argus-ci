@@ -84,7 +84,7 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
   to pass an overlay file's entry for a service that a compose file beside it labels, and never reports it.
 - **`peer-url-fallback` lists the suite's peer names** in its regex, in `semgrep/peer-url-fallback.yml`. A new
   `argus.peer` label needs its name added there, or reads of its URL go unchecked.
-- **The tool pins** (ruff, semgrep) live in the catalogue's `[tools]`. CI and the auditor both read them from there.
+- **The tool pins** (ruff, semgrep, pyyaml) live in the catalogue's `[tools]`. CI and the auditor both read them from there.
 - **Before adding or widening a rule**, run it over every repo's `origin/dev`, and record the false positives in the PR.
 
 ## Releasing

@@ -319,6 +319,28 @@ A variable that holds something other than a peer's base URL (a stream endpoint 
 The rule doesn't see a read through a repo's own helper (`_env("DARKROOM_URL")`), a CLI option's
 `envvar=` (typer, click), or a pydantic-settings field named by `env_prefix`.
 
+### Published ports
+
+**`compose-loopback`** reads every `*compose*.yml` / `*compose*.yaml` (not under `.github/`) as YAML and
+fails when a service publishes a port off loopback, sets `network_mode: host`, or has a `ports:` value
+the check cannot read. Loopback is `127.0.0.1` (any other `127.0.0.0/8` address), `::1` and `localhost`.
+A compose default counts when the variable is unset: `"${BIND:-127.0.0.1}:8080:80"` and
+`"${PUBLISH:-127.0.0.1:8080}:8080"` pass; `"${BIND}:8080:80"` and `"${BIND:-0.0.0.0}:8080:80"` do not.
+An empty `ports:` publishes nothing and passes. A port with no host address (`"8080"`, `"8080:80"`, or
+long syntax with no `host_ip`) is published on every interface, including when the host port is
+ephemeral. `network_mode: host` fails even if the ports themselves are loopback, because Docker ignores
+`ports` and shares the host network.
+
+The file is parsed with PyYAML (the catalogue's `pyyaml` pin), so an inline list, a quoted or bare
+entry, the long syntax (`target` / `published` / `host_ip`) and a later entry are all read. A `ports:`
+value that is not a list, and a compose file that is not valid YAML, fail the check instead of being
+skipped. Anchors merged with `<<:` are part of the service. Compose's `!reset` and `!override` are
+read as the value under the tag; any other local tag fails the file. To allow one service, put
+`# nosemgrep: compose-loopback <reason>` on the service's line or on the port's line.
+
+Docker `run -p` / `--publish` in a Makefile or a script is not compose YAML, so this rule does not
+read it.
+
 | Input | Default | Meaning |
 |---|---|---|
 | `rules-ref` | `v1` | argus-ci ref the catalogue is read from. Keep it in step with the `@ref` you call. |

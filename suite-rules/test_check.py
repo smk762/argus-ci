@@ -642,7 +642,7 @@ class TaintFixtures(unittest.TestCase):
 LABELLED = """services:
   argus-widget:
     build: .
-    ports: ["8199:8199"]
+    ports: ["127.0.0.1:8199:8199"]  # loopback, so compose-loopback stays silent here
     labels:
       argus.peer: widget
       argus.service: argus-widget

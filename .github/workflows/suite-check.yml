@@ -309,10 +309,11 @@ jobs:
         # A missing script is a wiring bug and still fails.
         run: |
           set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
           script=.argus-ci/scripts/check_image_latest.py
-          [ -f "$script" ] || script=scripts/check_image_latest.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=scripts/check_image_latest.py
           if [ ! -f "$script" ]; then
-            echo "::error::check_image_latest.py is not in the checkout"
+            echo "::error::$script is not in the checkout"
             exit 1
           fi
           set +e

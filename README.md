@@ -378,8 +378,9 @@ auditor doesn't count their hits as findings:
   `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`.
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
-  `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A function kept for
-  a reason takes `# nosemgrep: dockerfile-user-copy <reason>` on its `def` line.
+  `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,
+  gid or home that the shared check does not cover stays, with
+  `# nosemgrep: dockerfile-user-copy <reason>` on its `def` line.
 - `model-call-bypass`: a model endpoint (`/chat/completions`, `/api/chat`, `/api/generate`,
   `/v1/completions`) is called through `argus_cortex.backends.RemoteBackend`, not an HTTP client of
   the stage's own, so the call gets the suite's retry policy, error wrapping and tracing. It flags a

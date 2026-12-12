@@ -60,6 +60,22 @@ severity = "HIGH"
 message = "Request input reaches a filesystem path. Use argus_cortex.fs.safe_join(root, value), or safe_name for a single id, which returns the resolved path under root or raises PathRefused."
 
 [[rules]]
+id = "data-path-join"
+class = "path_traversal"
+tool = "semgrep"
+# ai-code-auditor#771: request-path-to-fs only taints route parameters and request objects, so a path joined from data
+# (an index or manifest file, a database row, a response body, a process's output, a file's text) goes unseen. This
+# taints values read from data in the same function, and reports one joined under a root (`root / x`,
+# os.path.join(root, x), Path(root, x), joinpath, with_name, a string with text ahead of it) that reaches the
+# filesystem (open, read, write, unlink, move, copy, mkdir, exists, is_file). A data root joined with a literal, or a
+# data path used whole, is not reported. Only argus_cortex.fs clears it (safe_join / safe_name / safe_basename on the
+# value, is_within as a guard or around the use), resolved through the imports, plus a hand-written containment check
+# on the resolved path and an allow-list guard. A value that reaches the join through another function's parameter is
+# not seen: semgrep's taint here is per function.
+severity = "MEDIUM"
+message = "A value read from data (JSON, YAML, a database row, a response body, a process's output, a file's text) is joined under a root and reaches the filesystem unchecked. Join it with argus_cortex.fs.safe_join(root, value), or check a single id with safe_name: both raise PathRefused for a value that leaves the root."
+
+[[rules]]
 id = "request-url-outbound"
 class = "ssrf"
 tool = "semgrep"
@@ -121,6 +137,20 @@ kind = "convention"
 tool = "semgrep"
 severity = "LOW"
 message = "This redefines a helper argus-cortex ships (safe_join, safe_name, env_flag, WriteGuard, DEFAULT_EXPOSED_LABELS). Import it from argus_cortex instead."
+
+[[rules]]
+id = "cortex-fs-copy"
+class = "fail_open"
+# ai-code-auditor#771: a copy of argus_cortex.fs.safe_join under another name (_inside, _resolve_within,
+# resolve_under_root, contained, _confined...): a def named like a path helper that resolves a path, checks it is
+# under a root, and returns it or raises. A bool predicate (its caller decides whether inside is allowed or refused,
+# and is_within answers False for a path it can't resolve), a lexical helper that never resolves, a wrapper that
+# calls argus_cortex.fs and archive extraction are left alone (ai-code-auditor#780's oracle). Its own rule, not part
+# of cortex-copy, so its hits may enter a baseline once. A convention: its hits are not findings.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "This is a local copy of argus_cortex.fs.safe_join under another name: it resolves a path, checks it is under a root and hands it back. Import argus_cortex.fs.safe_join (or safe_name for a single id) instead."
 
 [[rules]]
 id = "service-peer-label"

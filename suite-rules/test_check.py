@@ -662,8 +662,8 @@ class TaintFixtures(unittest.TestCase):
     """The taint rules against their fixtures: each positive file is one bypass the sanitizers must not clear."""
 
     def test_taint_rules_hold_on_their_fixtures(self):
-        rules = [r for r in check.load_rules()[0] if r.id in ("request-path-to-fs", "request-url-outbound")]
-        self.assertEqual(len(rules), 2)
+        rules = [r for r in check.load_rules()[0] if r.id in ("request-path-to-fs", "request-url-outbound", "data-path-join")]
+        self.assertEqual(len(rules), 3)
         for res in check.fixtures(rules):
             self.assertTrue(res["ok"], f"{res['rule']}: {res['note']}")
 
@@ -685,6 +685,21 @@ class TaintFixtures(unittest.TestCase):
             Path(d, "app.py").write_text(code)
             hits = check.run_semgrep([rule], Path(d), [])
         self.assertEqual(sorted(h.line for h in hits), [11, 12, 13, 14, 15, 16])
+
+    def test_only_argus_cortex_fs_clears_a_data_path(self):
+        # The same call clears the value when it is cortex's and nothing when it is a local function of that name.
+        rule = next(r for r in check.load_rules()[0] if r.id == "data-path-join")
+        body = (
+            "\n\ndef read(root: Path, text: str) -> str:\n"
+            "    name = json.loads(text)['id']\n"
+            "    safe_name(name)\n"
+            "    return (root / name).read_text()\n"  # line 8 in both files
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "cortex.py").write_text("import json\nfrom pathlib import Path\nfrom argus_cortex.fs import safe_name" + body)
+            Path(d, "local.py").write_text("import json\nfrom pathlib import Path\nfrom mylib import safe_name" + body)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual([(h.path, h.line) for h in hits], [("local.py", 8)])
 
 
 LABELLED = """services:

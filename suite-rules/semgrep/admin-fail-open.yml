@@ -1,0 +1,106 @@
+rules:
+  - id: admin-fail-open
+    languages: [python]
+    severity: WARNING
+    message: >-
+      An admin or access check that lets a request through when its token is unset, or a dev opt-out written by hand.
+      Use argus_cortex.auth.bearer(...) (closed when the token is unset), or admin_bearer(listen_host=...) for the
+      suite's one dev opt-out (ARGUS_ADMIN_INSECURE=1, loopback only); ARGUS_ADMIN_OPEN is its deprecated name.
+    metadata:
+      class: fail_open
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude:
+        - "argus_cortex/"
+        - "tests/"
+        - "test_*.py"
+        - "*_test.py"
+        - "conftest.py"
+    pattern-either:
+      # 1. The open-when-unset switch with anything but False. cortex keeps it public; outside cortex the opt-out
+      #    goes through admin_bearer, which checks the bind. api_token's switch is fine when it is computed from the
+      #    bind (is_loopback_host), so only a literal True counts there. api_token_required only reports the state.
+      - patterns:
+          - pattern-either:
+              - pattern: bearer(..., open_when_unset=$V, ...)
+              - pattern: $M.bearer(..., open_when_unset=$V, ...)
+          - pattern-not: bearer(..., open_when_unset=False, ...)
+          - pattern-not: $M.bearer(..., open_when_unset=False, ...)
+      - pattern: api_token(..., open_without_token=True, ...)
+      - pattern: $M.api_token(..., open_without_token=True, ...)
+      # 2. The dev opt-out read by hand, under either name. A declared Setting (for .env.example) is not a read.
+      - patterns:
+          - pattern-either:
+              - pattern: '"ARGUS_ADMIN_OPEN"'
+              - pattern: '"ARGUS_ADMIN_INSECURE"'
+          - pattern-not-inside: Setting(...)
+          - pattern-not-inside: $M.Setting(...)
+      # 3. "No token configured, let it through": a branch on a token-named value that returns, in a function that
+      #    then compares a credential.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+                    <... $C.compare_digest(...) ...>
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+                    <... compare_digest(...) ...>
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+                    <... check_bearer(...) ...>
+              - pattern-inside: |
+                  def $F(...):
+                    ...
+                    <... enforce_role(...) ...>
+          - pattern-either:
+              - pattern: |
+                  if not $T:
+                    ...
+                    return
+              - pattern: |
+                  if not $T:
+                    ...
+                    return $X
+          # Returning False or raising is the closed answer (a verify function's "no secret, nothing verifies").
+          - pattern-not: |
+              if not $T:
+                ...
+                return False
+          - metavariable-regex:
+              metavariable: $T
+              regex: (?i)^[\w.]*(token|secret|api_?key)\w*$
+      # 4. "Check the token only if there is one": the check sits under `if <token>:` with no else that refuses.
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  if $T:
+                    ...
+                    <... $C.compare_digest(...) ...>
+              - pattern: |
+                  if $T:
+                    ...
+                    <... compare_digest(...) ...>
+              - pattern: |
+                  if $T:
+                    ...
+                    <... check_bearer(...) ...>
+              - pattern: |
+                  if $T:
+                    ...
+                    <... enforce_role(...) ...>
+          - pattern-not: |
+              if $T:
+                ...
+              else:
+                ...
+          # A branch that returns (bare) when the check passes: falling through it is the refusal, not a pass.
+          - pattern-not: |
+              if $T:
+                ...
+                return
+          - metavariable-regex:
+              metavariable: $T
+              regex: (?i)^[\w.]*(token|secret|api_?key)\w*$

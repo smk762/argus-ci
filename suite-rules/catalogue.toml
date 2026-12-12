@@ -196,3 +196,18 @@ kind = "convention"
 tool = "compose"
 severity = "MEDIUM"
 message = "A compose service publishes a port off loopback, uses network_mode: host, or has a ports value this check cannot read. Bind the port to 127.0.0.1, another 127.0.0.0/8 address, ::1 or localhost, or to a compose default that is one of those (\"${BIND:-127.0.0.1}:8080:80\"). An empty ports list publishes nothing. To allow one service, put `# nosemgrep: compose-loopback <reason>` on its line or on the port's line."
+
+[[rules]]
+id = "admin-fail-open"
+class = "fail_open"
+# ai-code-auditor#771: the helper-shaped part of fail_open. An admin or access check that passes when its token is
+# unset was written by hand in six repos, with two names for the dev opt-out and differing bind
+# checks. argus_cortex.auth.admin_bearer is the one reference (closed by default; ARGUS_ADMIN_INSECURE=1 opens it
+# only while the token is unset and the listen and publish binds are loopback). This flags: bearer(open_when_unset=)
+# with anything but False and api_token(open_without_token=True) outside cortex; the opt-out read by hand under
+# either name (ARGUS_ADMIN_OPEN is deprecated); a "token unset, return" branch in a function that then compares a
+# credential; and a credential check under `if <token>:` with no else. The rest of the class (bind/CORS exposure,
+# a missing verdict counting as a pass, empty allow-lists, dependency errors) is per-instance logic, not this rule.
+tool = "semgrep"
+severity = "HIGH"
+message = "An admin or access check lets a request through when its token is unset, or a dev opt-out is written by hand. Use argus_cortex.auth.bearer(...), closed when the token is unset, or admin_bearer(listen_host=...) for the suite's one dev opt-out (ARGUS_ADMIN_INSECURE=1, loopback only; ARGUS_ADMIN_OPEN is its deprecated name)."

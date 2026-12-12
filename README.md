@@ -319,6 +319,28 @@ A variable that holds something other than a peer's base URL (a stream endpoint 
 The rule doesn't see a read through a repo's own helper (`_env("DARKROOM_URL")`), a CLI option's
 `envvar=` (typer, click), or a pydantic-settings field named by `env_prefix`.
 
+### Admin checks that fail open
+
+**`admin-fail-open`** (ai-code-auditor#771, class `fail_open`, a guard) sends every admin or access check to
+`argus_cortex.auth`: `bearer(...)`, closed while its token is unset, or `admin_bearer(listen_host=...)` for the
+suite's one dev opt-out (`ARGUS_ADMIN_INSECURE=1`, honoured only while the token is unset and the server listens and
+is published on loopback). Outside `argus_cortex/`, it flags:
+
+- `bearer(..., open_when_unset=<anything but False>)`, and `api_token(..., open_without_token=True)` with a literal
+  `True` (computed from the bind, as `is_loopback_host(host)`, passes; `api_token_required` only reports the state);
+- the opt-out read by hand: a `"ARGUS_ADMIN_INSECURE"` or `"ARGUS_ADMIN_OPEN"` string literal (the second is the
+  deprecated name), except inside a declared `Setting(...)`;
+- a `if not <token>:` branch that returns (anything but `False`) in a function that then compares a credential
+  (`compare_digest`, `check_bearer`, `enforce_role`);
+- a credential check under `if <token>:` with no `else`, unless that branch returns bare when the check passes
+  (then falling through is the refusal).
+
+A token-named value is one whose name holds `token`, `secret` or `api_key`. The rule reads Python only: the old flag
+name in compose files, `.env.example` and docs is renamed by hand (argus-cortex `docs/paved-roads.md`, section 3). It
+doesn't see a check through a repo's own compare helper, or a multi-token check (argus-echo's clone consumers) that
+cortex has no helper for yet: those stay in the baseline. The rest of `fail_open` (bind and CORS exposure, a missing
+verdict counted as a pass, empty allow-lists, a dependency error read as a pass) is per-instance logic, not this rule.
+
 ### Published ports
 
 **`compose-loopback`** reads every `*compose*.yml` / `*compose*.yaml` (not under `.github/`) as YAML and

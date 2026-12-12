@@ -180,10 +180,12 @@ jobs:
           sparse-checkout-cone-mode: false
       - name: Images do not run as root
         # Warn-first, same as the blob/main suite-link warning. check_dockerfile_user.py stays
-        # strict (exit 1 and ::error::). This step rewrites those annotations to ::warning:: and
-        # exits 0. To enforce: delete this wrapper and let `python3 "$script"` fail the step, once
-        # every consumer Dockerfile's final stage sets a non-root USER (or is an official image
-        # this checker already credits, such as postgres). A missing script is a wiring bug and still fails.
+        # strict (exit 1 and ::error::): the final stage must not be root, and a named USER must be
+        # created by useradd/adduser in that stage (or a stage it FROMs). USER node on official node
+        # needs no useradd; FROM postgres with no USER is credited, FROM node with no USER is not.
+        # This step rewrites those annotations to ::warning:: and exits 0.
+        # To enforce: delete this wrapper and let `python3 "$script"` fail the step, once every
+        # consumer Dockerfile passes. A missing script is a wiring bug and still fails.
         run: |
           set -eu
           # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.

@@ -8,8 +8,9 @@
     python check.py prompts  [--root .] [--allowlist .suite-prompts-allowlist.txt] [--write] [paths ...]
 
 Standard library only (Python 3.11+), plus PyYAML for ``compose-loopback`` (the catalogue's
-``[tools].pyyaml`` pin; the workflow installs it). ``agent-instruction-owners`` and
-``entrypoints-on-top`` are stdlib. ruff and semgrep come from $RUFF and $SEMGREP
+``[tools].pyyaml`` pin; the workflow installs it). ``dockerfile-user-copy`` is stdlib and reads
+test files, which the other rules skip. ``agent-instruction-owners`` and ``entrypoints-on-top``
+are stdlib. ruff and semgrep come from $RUFF and $SEMGREP
 (default: ``ruff`` / ``semgrep`` on PATH), so CI can pin them: RUFF="uvx ruff@0.15.16".
 
 A hit is keyed by rule, file and the normalised text of its line, not its line number, so code
@@ -89,7 +90,7 @@ def load_rules(path: Path = CATALOGUE) -> tuple[list[Rule], dict[str, str]]:
             raise ValueError(f"{rule.id}: a ruff rule needs codes")
         if rule.tool == "semgrep" and not rule.semgrep_config.is_file():
             raise ValueError(f"{rule.id}: missing {rule.semgrep_config.relative_to(HERE)}")
-        if rule.tool not in ("ruff", "semgrep", "compose", "codeowners", "entrypoints"):
+        if rule.tool not in ("ruff", "semgrep", "compose", "dockerfile-copy", "codeowners", "entrypoints"):
             raise ValueError(f"{rule.id}: unknown tool {rule.tool}")
         rules.append(rule)
     ids = [r.id for r in rules]
@@ -252,6 +253,8 @@ def scan(root: Path, paths: list[str] | None = None, *, rules: list[Rule] | None
     paths = paths or []
     hits = (run_ruff(rules, root, paths, exclude=exclude) + run_semgrep(rules, root, paths, exclude=exclude)
             + run_compose(rules, root, paths, exclude=exclude)
+            + _run_tool(rules, root, paths, tool="dockerfile-copy", module="dockerfile_user_copy",
+                        exclude=exclude)
             + _run_tool(rules, root, paths, tool="codeowners", module="codeowners_stubs", exclude=exclude)
             + _run_tool(rules, root, paths, tool="entrypoints", module="entrypoints", exclude=exclude))
     return sorted(hits, key=lambda h: (h.path, h.line, h.rule))

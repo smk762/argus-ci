@@ -35,7 +35,7 @@ jobs:
           uv venv "$RUNNER_TEMP/pyyaml"
           uv pip install --python "$RUNNER_TEMP/pyyaml/bin/python" "pyyaml==$PYYAML"
           echo "$RUNNER_TEMP/pyyaml/bin" >> "$GITHUB_PATH"
-      - run: python3 -m unittest suite-rules/test_check.py suite-rules/test_compose_ports.py suite-rules/test_codeowners_stubs.py suite-rules/test_entrypoints.py
+      - run: python3 -m unittest suite-rules/test_check.py suite-rules/test_compose_ports.py suite-rules/test_dockerfile_user_copy.py suite-rules/test_codeowners_stubs.py suite-rules/test_entrypoints.py
       - run: python3 -m unittest suite-rules/test_generator_oracle.py  # needs $SEMGREP from the step above
       - run: python3 suite-rules/check.py fixtures
       - name: Generated rules are up to date

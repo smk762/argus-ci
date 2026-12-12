@@ -72,6 +72,27 @@ jobs:
 
 Inputs: `repo-name` (default: the repository's name), `suite-url` (default: cortex `dev`).
 
+### Images do not run as root
+
+The `dockerfile-user` job runs `scripts/check_dockerfile_user.py` over the caller's Dockerfiles
+(not `*.jinja`, and not files under `tests/`, `fixtures/` or other vendored trees). It is
+warn-first: the checker exits 1 and prints `::error::`, and the job rewrites that to `::warning::`
+and exits 0. A missing script still fails.
+
+The final stage fails when its user is unset, `root` or `0` (`1000:1000` passes, `0:0` does not).
+`FROM` and `USER` are case-insensitive, and a `USER` in a builder stage does not cross an external
+`FROM`. Continuations join across LF and CRLF, and a comment or blank line inside one does not end
+it. A named user (`USER proof`, not a numeric uid) must be created by `useradd` or `adduser` in the
+final stage or a stage it `FROM`s, with the username as that command's only operand, so
+`useradd --uid 1000 proof --shell /bin/sh` does not count. `--uid 1000`, `--uid=1000` and `-u 1000`
+all set the uid; any uid other than 0 counts, including `--system` with no uid. `USER node` on the
+official `node` image and `postgres` on the official `postgres` image need no `useradd`. A numeric
+`USER` needs none. `FROM postgres` with no `USER` is credited, because that library image already
+runs as `postgres`; `FROM node` with no `USER` is not. `USER`'s value is read as Docker reads it:
+quotes are removed (`USER "0"` is root), and `$VAR` / `${VAR}` expand from the `ARG` and `ENV`
+defaults in scope (a global `ARG` counts once the stage declares it again). A variable with no
+default fails, since a build arg can be anything.
+
 ### Architecture decision records
 
 A repo with `docs/adr/` also gets its ADRs checked, in the format argus-cortex
@@ -355,6 +376,11 @@ auditor doesn't count their hits as findings:
   `.parent / "argus-x"`). Repos talk over HTTP or a versioned schema (SUITE.md's shared rules).
 - `cortex-copy`: no local copy of a helper cortex ships (`safe_join`, `safe_name`, `env_flag`,
   `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`.
+- `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
+  (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
+  `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,
+  gid or home that the shared check does not cover stays, with
+  `# nosemgrep: dockerfile-user-copy <reason>` on its `def` line.
 - `model-call-bypass`: a model endpoint (`/chat/completions`, `/api/chat`, `/api/generate`,
   `/v1/completions`) is called through `argus_cortex.backends.RemoteBackend`, not an HTTP client of
   the stage's own, so the call gets the suite's retry policy, error wrapping and tracing. It flags a

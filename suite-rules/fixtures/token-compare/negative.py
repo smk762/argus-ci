@@ -46,3 +46,27 @@ def counted(token_counter: int, maxTokens: int, tokenLength: int, token_expires_
 
 def same_hashes(token_hashes: list, stored_hashes: list) -> bool:
     return token_hashes == stored_hashes
+
+
+# The lexer's tokens, not credentials (#114): a token's type or kind compared with a tokenize / token constant
+# or an enum member, and a tokenizer.
+def comment_lines(source: str) -> list[int]:
+    import io
+    import tokenize
+
+    return [tok.start[0] for tok in tokenize.generate_tokens(io.StringIO(source).readline) if tok.type == tokenize.COMMENT]
+
+
+def is_operator(tok) -> bool:
+    import token
+
+    return tok.type == token.OP or token.NAME != tok.type
+
+
+def is_keyword(tok, TokenKind) -> bool:
+    return tok.kind == TokenKind.KEYWORD
+
+
+class Model:
+    def same_tokenizer(self, other) -> bool:
+        return self.tokenizer == other.tokenizer

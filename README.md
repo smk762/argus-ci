@@ -388,6 +388,48 @@ auditor doesn't count their hits as findings:
   (`openai`, `anthropic`) are out of scope. A call that isn't asking a model for text (an Ollama
   `keep_alive` to load or unload one) takes a reasoned `# nosemgrep: model-call-bypass`.
 
+### Agent instruction stubs
+
+**`agent-instruction-owners`** (argus-cortex#333) keeps `AGENTS.md` and
+`.cursor/rules/agent-coding-packs.mdc` from changing without an owner. When either file is at the
+repo root, `.github/CODEOWNERS` must match it with at least one owner (`@user`, `@org/team`, or an
+email). A repo with neither file is skipped.
+
+The last matching pattern wins. `/AGENTS.md` matches only the root file; `AGENTS.md` matches that
+name in any directory; `*`, `*.md` and `/.cursor/rules/` match the way gitignore does (`*` does not
+cross `/`, a trailing `/` covers the directory). A `#` comment is not a pattern, and a pattern with
+no owner leaves the file unowned unless the line is in a `[Section] @owner` block, which supplies
+the owner. `!` does not take an owner away. To allow one file, put
+`# nosemgrep: agent-instruction-owners <reason>` on the line the hit reports.
+
+### Entry points
+
+**`entrypoints-on-top`** (argus-cortex#332) keeps `cli`, `server` and `__main__` above the library.
+It runs when a package under `src/<pkg>/` (or the package named by `.importlinter`'s
+`root_package`) has one of those as `<stem>.py` or `<stem>/__init__.py`. A UI, docs or workflow
+repo, and a library with none of the three, is skipped.
+
+A public library module, including the package `__init__.py` and modules nested under it, must not
+import an entry point that exists. Entry points may import each other. A top-level module whose
+name starts with `_` is outside the check (`__main__` is an entry point, not a private module).
+The check sees a direct import: `import <pkg>.cli`, `from <pkg>.cli import ...`, `from <pkg> import cli`,
+and the same with a relative import. An `ignore_imports` line of the contract covers that direct
+import, the way import-linter's baseline does.
+
+`.importlinter` must have `[importlinter:contract:entrypoints-on-top]`, in either shape the suite
+already uses:
+
+- `type = forbidden` (cortex, forge, lens). `forbidden_modules` is exactly the entry points that
+  exist, so a name with no file yet is not listed (import-linter errors with "Module does not
+  exist"). `source_modules` lists every other public top-level module. A private module may be
+  listed and does not have to be. The root package is not a source: naming it includes the entry
+  points, and import-linter then skips the overlap. `as_packages = false`,
+  `allow_indirect_imports = true`, and a wildcard are refused.
+- `type = layers` (scout). `containers` is the package. The entry points share the top layer, a
+  missing name is only `(name)`, and every public top-level module is in a lower layer.
+
+To allow one import, put `# nosemgrep: entrypoints-on-top <reason>` on its line. `check.py scan`
+prints which module is missing or which import crossed the line.
 
 ### Test prompts
 

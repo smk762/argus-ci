@@ -2,6 +2,7 @@
 triggers, and the verdict passes exactly when the PR records its decision."""
 from __future__ import annotations
 
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -115,6 +116,49 @@ class Compose(unittest.TestCase):
     @given(services)
     def test_an_unchanged_file_never_triggers(self, svcs: dict[str, list[str]]) -> None:
         self.assertEqual(dec.compose("compose.yaml", compose_text(svcs), compose_text(svcs)), [])
+
+
+# A major number of any length, leading zeros included: a short run of digits, repeated (up to 7,200 digits).
+majors = st.builds(lambda digits, times: digits * times, st.text("0123456789", min_size=1, max_size=6),
+                   st.integers(1, 1200))
+versions = st.builds(lambda lead, major, rest: lead + major + rest, st.sampled_from(["", "v", " ", " v"]), majors,
+                     st.sampled_from(["", ".0", ".12.3", "-rc1", " beta"]))
+
+
+def magnitude(major: str) -> tuple[int, str]:
+    """Orders digit strings as the numbers they spell, without converting them: by length, then by text."""
+    digits = major.lstrip("0") or "0"
+    return len(digits), digits
+
+
+def schema(version: object) -> str:
+    return json.dumps({"properties": {"schema_version": {"const": version}}})
+
+
+class WireSchema(unittest.TestCase):
+    @given(st.sampled_from(["", "v", " ", " v"]), majors, majors, st.sampled_from(["", ".0", ".12.3", "-rc1"]))
+    @example("", "1", "9" * 4301, "")  # a major of more than 4300 digits raised ValueError instead of comparing
+    @example("v", "0" * 5000 + "2", "2", ".0")
+    def test_a_major_that_goes_up_triggers_and_no_other_change_does(self, lead, old, new, rest) -> None:
+        self.assertEqual(dec._major(lead + old + rest) == dec._major(lead + new + rest),
+                         magnitude(old) == magnitude(new))
+        got = dec.wire_schema("wire.schema.json", schema(lead + old + rest), schema(lead + new + rest))
+        if magnitude(new) > magnitude(old):
+            self.assertEqual(got, [f"wire.schema.json: `schema_version` major version "
+                                   f"{lead + old + rest} -> {lead + new + rest}"])
+        else:
+            self.assertEqual(got, [])
+
+    @given(st.text(), st.text())
+    @example(schema("1"), schema("9" * 4301))
+    def test_never_raises(self, old: str, new: str) -> None:
+        dec.wire_schema("wire.schema.json", old, new)
+        dec.verdict([("schema/wire.schema.json", old, new)], "")
+
+    @given(st.one_of(versions, st.text(max_size=20)), st.one_of(versions, st.text(max_size=20)))
+    def test_never_raises_on_generated_versions(self, old: str, new: str) -> None:
+        dec._major(old)
+        dec.wire_schema("wire.schema.json", schema(old), schema(new))
 
 
 TRIGGER = ("compose.yaml", "services:\n  a:\n    image: x\n", "services:\n  a:\n    image: x\n  b:\n    image: y\n")

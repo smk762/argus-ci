@@ -30,7 +30,9 @@ MAX_URLS = 10_000  # IndexNow's per-request limit: submit sends batches of this 
 # urlopen does not wrap every failure: a dropped connection while reading the status line is an http.client error or
 # an OSError (ConnectionResetError, RemoteDisconnected). Any of them is "not sent", never a crashed step.
 NET_ERRORS = (OSError, http.client.HTTPException)
-META = re.compile(r"<meta\b[^>]*>", re.I)
+# A `>` inside a quoted value (`data-x="a>b"`) doesn't end the tag; an apostrophe in an unquoted one (`don't`) opens
+# nothing. Possessive, so a page with no closing `>` fails in one pass.
+META = re.compile(r"""<meta\b(?:=\s*"[^"]*"|=\s*'[^']*'|[^>])*+>""", re.I)
 ATTR = re.compile(r"""([^\s"'<>/=]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
 CANONICAL = re.compile(r"<link[^>]+rel=[\"']canonical[\"'][^>]*>", re.I)
 HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)

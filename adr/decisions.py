@@ -44,7 +44,7 @@ from pathlib import Path, PurePosixPath
 
 ADR_FILE = re.compile(r"^docs/adr/\d{4}-[a-z0-9-]+\.md$")
 CITES = re.compile(r"\bADR-\d{4}\b")
-NO_ADR = re.compile(r"^\s*no-adr:\s*(\S.*)$", re.MULTILINE)
+NO_ADR = re.compile(r"^[ \t]*no-adr:[ \t]*(\S.*)$", re.MULTILINE)  # [ \t]: an empty reason never borrows the next line
 
 # path, text at base (None: added), text at head (None: deleted). Beside a changed CLAUDE.md or INVARIANTS.md, the
 # other one, unchanged, comes with the same text on both sides (_with_rule_docs).
@@ -53,18 +53,26 @@ Change = tuple[str, str | None, str | None]
 
 # ── a little block-style YAML: enough for compose services, ports and workflow inputs ────────────────────────────
 
-_KEY = re.compile(r"""^(?:"([^"]+)"|'([^']+)'|([^\s"'#:][^:#]*?))\s*:(?:\s+(.*))?$""")
+# A key: quoted (`"a \" b"`, `'it''s'`), or plain. A plain key holds `#` and `:` when no space comes before or after
+# them (`a#b`, `:0`, `a:b`): a comment and the key's own `: ` both need one.
+_KEY = re.compile(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s"'#:]|:(?=\S))(?:[^:]|:(?=\S))*?)\s*:(?:\s+(.*))?$""")
 
 
-def _opens_scalar(s: str, i: int) -> bool:
-    """Whether a quote at s[i] starts a quoted scalar: at the start of a value (after `key: `, `- `, `[`, `{` or
-    `,`), not mid-word as the apostrophe in `Don't`."""
-    before = s[:i].rstrip()
-    return (not before or before[-1] in "[{," or (before[-1] in ":-" and i > len(before))) if i else True
+def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
+    """Whether a quote (or a flow collection's bracket) at s[i] starts a value: after `key: `, `- `, `[`, `{`, or a
+    `,` inside a flow collection (*in_flow*); not mid-word as the apostrophe in `Don't`. A `[` or `{` opens a flow
+    collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing."""
+    while True:
+        before = s[:i].rstrip()
+        if not before:
+            return True
+        if before[-1] not in "[{":
+            return (before[-1] == "," and in_flow) or (before[-1] in ":-" and i > len(before))
+        i = len(before) - 1  # the bracket: is it where a value starts?
 
 
 def _strip_comment(s: str) -> str:
-    out, quote, escaped = [], None, False
+    out, quote, escaped, depth = [], None, False, 0  # depth: the flow collections open at this point
     for i, ch in enumerate(s):
         if quote:
             if escaped:
@@ -75,8 +83,12 @@ def _strip_comment(s: str) -> str:
                 escaped = True  # `''` inside a single-quoted scalar is a quote, not its end
             elif ch == quote:
                 quote = None
-        elif ch in "\"'" and _opens_scalar(s, i):
+        elif ch in "\"'" and _opens_scalar(s, i, depth > 0):
             quote = ch
+        elif ch in "[{" and _opens_scalar(s, i, depth > 0):
+            depth += 1
+        elif ch in "]}" and depth:
+            depth -= 1
         elif ch == "#" and (i == 0 or s[i - 1].isspace()):
             break
         out.append(ch)
@@ -171,8 +183,8 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
         m = _KEY.match(s)
         if not m:
             continue
-        key = next(g for g in m.groups()[:3] if g is not None).strip()
-        rest = _PROPS.sub("", (m.group(4) or "").strip())
+        key = _unquote(m.group(1))
+        rest = _PROPS.sub("", (m.group(2) or "").strip())
         while stack and stack[-1][0] >= indent:
             stack.pop()
         path = (*(k for _, k in stack), key)

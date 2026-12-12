@@ -124,7 +124,12 @@ def _raw_latest(line: str) -> dict[str, str] | None:
     match = _TYPE_RAW.search(code)
     if match is None:
         return None
-    attrs = _fields(code[match.start():])
+    spec = code[match.start():]
+    quote = code[match.start() - 1:match.start()]
+    if quote in ("'", '"') and len(spec) > 1 and spec.endswith(quote):
+        # A YAML-quoted scalar (`tags: "type=raw,..."`): its closing quote is not part of the last field.
+        spec = spec[:-1].replace("''", "'") if quote == "'" else spec[:-1]
+    attrs = _fields(spec)
     if attrs.get("type", "").lower() != "raw" or attrs.get("value") != "latest":
         return None
     return attrs

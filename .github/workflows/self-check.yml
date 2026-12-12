@@ -40,4 +40,7 @@ jobs:
       - run: python3 -m unittest adr/test_check.py adr/test_decisions.py
       - run: python3 -m unittest scripts/test_check_dockerfile_user.py
       - run: python3 -m unittest scripts/test_check_image_latest.py
+      # Property tests of the checkers' own parsers (argus-ci#117). CI sets CI=true, so tests/properties/support.py
+      # runs a fixed (derandomized) example set; HYPOTHESIS_PROFILE=deep locally hunts with thousands.
+      - run: uv run --no-project --with hypothesis==6.170.33 --with pyyaml==6.0.4 python -m unittest tests/properties/test_*.py
       - run: uv run --no-project --with pyyaml python scripts/check_workflows.py "$BASE"

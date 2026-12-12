@@ -19,6 +19,7 @@ are read as the value under the tag; any other local tag fails the file.
 """
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 from pathlib import Path, PurePosixPath
@@ -182,9 +183,14 @@ def _item(mapping: dict, name: str):
     return None
 
 
-def interpolate(text: str) -> str | None:
+_MAX_NESTING = 32  # ``${A:-${B:-...}}`` deeper than this is unreadable, not a RecursionError
+
+
+def interpolate(text: str, _depth: int = 0) -> str | None:
     """The text with every compose variable unset. None when a required variable, or a
     ``${...}`` this can't read, means the published address is not in the file."""
+    if _depth > _MAX_NESTING:
+        return None
     out: list[str] = []
     i, n = 0, len(text)
     while i < n:
@@ -197,7 +203,7 @@ def interpolate(text: str) -> str | None:
             i += 2
             continue
         if i + 1 < n and text[i + 1] == "{":
-            got = _subst(text, i + 2)
+            got = _subst(text, i + 2, _depth)
             if got is None:
                 return None
             value, i = got
@@ -212,7 +218,7 @@ def interpolate(text: str) -> str | None:
     return "".join(out)
 
 
-def _subst(text: str, i: int) -> tuple[str, int] | None:
+def _subst(text: str, i: int, depth: int) -> tuple[str, int] | None:
     name = _NAME.match(text, i)
     if not name:
         return None
@@ -229,7 +235,7 @@ def _subst(text: str, i: int) -> tuple[str, int] | None:
         return None
     i += 1
     if op in (":-", "-"):
-        resolved = interpolate(default)
+        resolved = interpolate(default, depth + 1)
         return None if resolved is None else (resolved, i)
     if op in (":?", "?"):
         return None  # required: the value is not in the file
@@ -274,14 +280,11 @@ def _loopback(ip: str) -> bool:
         ip = ip[1:-1]
     if ip.lower() == "localhost" or ip == "::1":
         return True
-    parts = ip.split(".")
-    if len(parts) != 4 or parts[0] != "127":
-        return False
+    # Four dotted decimals, as Docker reads them: int() would also take `01`, `+1`, ` 1`, `1_0` and `٣`.
     try:
-        nums = [int(part) for part in parts]
+        return ipaddress.IPv4Address(ip).is_loopback
     except ValueError:
         return False
-    return all(0 <= n <= 255 for n in nums)
 
 
 def _bind_problem(ip: str | None) -> str | None:

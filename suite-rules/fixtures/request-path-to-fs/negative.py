@@ -93,25 +93,21 @@ def chain(name: str):
     return FileResponse(p)
 
 
-def is_safe_name(value: str) -> bool:
-    return value.isalnum()
+@app.get("/within/{name}")
+def within(name: str):
+    from argus_cortex.fs import is_within
+
+    p = RECORDINGS / name
+    if not is_within(RECORDINGS, p):
+        raise HTTPException(404)
+    return FileResponse(p)
 
 
-@app.get("/pred/{name}")
-def pred(name: str):
-    if not is_safe_name(name):
-        raise HTTPException(400)
-    return FileResponse(RECORDINGS / name)
+@app.get("/named/{name}")
+def named(name: str):
+    from argus_cortex import fs
 
-
-def validate_name(value: str) -> None:
-    if not value.isalnum():
-        raise HTTPException(400)
-
-
-@app.get("/val/{name}")
-def val(name: str):
-    validate_name(name)
+    fs.safe_name(name)
     return FileResponse(RECORDINGS / name)
 
 

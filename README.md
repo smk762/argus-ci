@@ -48,6 +48,26 @@ jobs:
 | `ruff-version`    | `""`                 | Pin ruff via `uvx` (e.g. `0.15.16`); empty = latest.         |
 | `lint-paths`      | `src/ tests/`        | Paths passed to `ruff check` / `ruff format --check`.        |
 | `post-test`       | `""`                 | Extra command run after pytest with the test venv (`.venv`) active. Its `GITHUB_TOKEN` is read-only. |
+| `typecheck`       | `false`              | Run mypy on `typecheck-paths` in the test env, once (first `python-versions` entry). See below. |
+| `typecheck-paths` | `src/`               | Paths mypy checks. The repo's own mypy config (`[tool.mypy]`, `mypy.ini`) applies. |
+| `cov-fail-under`  | `0`                  | Fail the tests below this total coverage percent (pytest-cov, over `src/` when it exists). `0` is off. |
+
+### Type check and coverage floor
+
+Both are off by default. Turn them on at the figures the repo has today, then raise them:
+
+```yaml
+    with:
+      typecheck: true
+      cov-fail-under: 72   # today's total, from a local `pytest --cov=src`
+```
+
+`typecheck` runs mypy (pinned in [`typecheck/check.py`](typecheck/check.py)) with the test venv's Python, so it
+sees the package and its dependencies. A file with a type error fails the job unless it is listed in
+`.typecheck-baseline.txt` (one repo-relative path per line, as mypy prints it; `#` starts a comment). The baseline
+only shrinks: a listed file that now passes fails the job until it is removed, and on a pull request an entry the
+base branch doesn't have fails it. To seed the baseline, run `mypy src/` and list the files it reports.
+`cov-fail-under` uses the repo's own pytest-cov when its extras bring one, else a pinned one.
 
 ## `suite-check.yml`
 

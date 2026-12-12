@@ -1,0 +1,21 @@
+name: typecheck self-test
+
+# Proves typecheck/check.py (python-ci.yml's `typecheck` input) with the pinned mypy: a seeded
+# type error fails, a baselined one passes, a baseline entry that now passes fails, and the
+# baseline may not grow compared with the base branch. Also checks python-ci.yml wires it.
+
+on:
+  pull_request:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: uv run --no-project --with "$(python3 typecheck/check.py pin)" --with pyyaml python -m unittest typecheck/test_check.py

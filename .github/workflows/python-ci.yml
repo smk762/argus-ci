@@ -31,6 +31,18 @@ on:
         description: "Optional command run after pytest in the test env (e.g. a schema check). Its GITHUB_TOKEN is read-only."
         type: string
         default: ""
+      typecheck:
+        description: "Run mypy (pinned in argus-ci typecheck/check.py) on typecheck-paths in the test env. A file with an error must be in .typecheck-baseline.txt, which may only shrink."
+        type: boolean
+        default: false
+      typecheck-paths:
+        description: "Paths mypy checks when typecheck is on. The repo's own mypy config ([tool.mypy]) applies."
+        type: string
+        default: "src/"
+      cov-fail-under:
+        description: "Fail the tests below this total coverage percent (pytest-cov). 0 turns coverage off."
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -77,7 +89,22 @@ jobs:
       - env:
           TEST_EXTRAS: ${{ inputs.test-extras }}
         run: uv pip install -e ".[$TEST_EXTRAS]"
-      - run: uv run --no-sync pytest --tb=short -q
+      - name: pytest
+        env:
+          COV_FAIL_UNDER: ${{ inputs.cov-fail-under }}
+        run: |
+          set -eu
+          if [ "$COV_FAIL_UNDER" != 0 ]; then
+            # The repo's own pytest-cov when its extras bring one; otherwise this pin.
+            uv run --no-sync python -c "import pytest_cov" 2>/dev/null || uv pip install "pytest-cov==7.1.0"
+            # src/ when there is one (the template's layout), else the repo's [tool.coverage.run] source.
+            cov=--cov
+            [ ! -d src ] || cov=--cov=src
+            uv run --no-sync pytest --tb=short -q "$cov" --cov-report=term-missing:skip-covered \
+              --cov-fail-under="$COV_FAIL_UNDER"
+          else
+            uv run --no-sync pytest --tb=short -q
+          fi
       - name: Post-test checks
         if: inputs.post-test != ''
         # The test env is .venv, active here, so a bare `pytest` or `python -m pkg` sees the installed package.
@@ -88,6 +115,41 @@ jobs:
         run: |
           source .venv/bin/activate
           eval "$POST_TEST"
+      # The type check runs once, on the first Python version, after the tests: installing mypy into
+      # the venv can't change what pytest saw, and one version means one baseline.
+      - if: inputs.typecheck && matrix.python-version == fromJSON(inputs.python-versions)[0] && github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: typecheck/check.py
+          sparse-checkout-cone-mode: false
+      - name: Type check
+        if: inputs.typecheck && matrix.python-version == fromJSON(inputs.python-versions)[0]
+        env:
+          TYPECHECK_PATHS: ${{ inputs.typecheck-paths }}
+          EVENT: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/typecheck/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=typecheck/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
+          fi
+          uv pip install "$(python3 "$check" pin)"
+          # The venv's python, so mypy sees the installed package and its dependencies.
+          if [ "$EVENT" = "pull_request" ]; then
+            git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+            # shellcheck disable=SC2086 # TYPECHECK_PATHS is a space-separated list on purpose
+            .venv/bin/python "$check" check --root . --base "origin/${BASE_REF}" $TYPECHECK_PATHS
+          else
+            # shellcheck disable=SC2086
+            .venv/bin/python "$check" check --root . $TYPECHECK_PATHS
+          fi
 
   build:
     runs-on: ubuntu-latest

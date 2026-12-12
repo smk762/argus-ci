@@ -52,7 +52,7 @@ runs:
     # Resending unchanged URLs on every deploy is noise to the search engines: send a set of URLs once a day.
     - if: inputs.step == 'submit'
       id: sent
-      uses: actions/cache/restore@v4
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/indexnow-sent
         key: indexnow-${{ steps.urls.outputs.hash }}-${{ steps.urls.outputs.day }}
@@ -76,7 +76,7 @@ runs:
       run: 'echo "indexnow: these URLs were already sent today"'
 
     - if: steps.submit.outputs.accepted == 'true'
-      uses: actions/cache/save@v4
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
         path: ${{ runner.temp }}/indexnow-sent

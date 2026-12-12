@@ -1,0 +1,11 @@
+[importlinter]
+root_package = widget
+
+[importlinter:contract:entrypoints-on-top]
+name = widget entry points
+type = forbidden
+source_modules =
+    widget.lib
+forbidden_modules =
+    widget.cli
+    widget.__main__

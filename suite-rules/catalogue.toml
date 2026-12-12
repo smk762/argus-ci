@@ -8,8 +8,9 @@
 # A repo opts in through the suite-rules.yml reusable workflow. Existing violations live in the
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
-# To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep)
-# on that line, with the reason in the comment.
+# To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
+# compose-loopback, dockerfile-user-copy, agent-instruction-owners and entrypoints-on-top) on that
+# line, with the reason in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.
@@ -18,7 +19,10 @@ version = 1
 
 [tools]
 ruff = "0.15.16"
-semgrep = "1.180.0"
+semgrep = "1.188.0"
+# compose-loopback loads compose files with PyYAML. CI installs this pin; the auditor's runner
+# has to as well, the same way it installs ruff and semgrep.
+pyyaml = "6.0.4"
 
 [[rules]]
 id = "missing-timeout"
@@ -157,6 +161,22 @@ severity = "LOW"
 message = "This reads a peer's URL variable itself, so ARGUS_<PEER>_URL never reaches it. Resolve it with argus_cortex.peers.peer_url(\"<peer>\", \"<YOUR_VAR>\") (resolve_peer, or apeer_url on an event loop): your variable first, then the suite-wide one."
 
 [[rules]]
+id = "urllib-scheme-allowlist"
+class = "ssrf"
+tool = "semgrep"
+# urllib.request.urlopen and Request open file:, ftp: and data: as well as http(s) when the URL is not a
+# literal. ruff S310 flags the call even after a scheme allowlist, so the fixed code (argus-lightbox#71,
+# argus-safelight#116) would stay red. This rule stays silent when the URL has a fixed http(s) prefix, when the
+# enclosing function checks the scheme of the URL it opens (`not in` a collection, `!= "https"`, or
+# `startswith(("http://", "https://"))`), when that URL is the result of a helper in the same file that checks it
+# or was first given to a same-file validator, or when the Request is opened by a listed safe opener
+# (`http_open.urlopen`, #98); a check on some other URL does not count (pack-argus-ci-8b549c5435). An argparse
+# type= validator in a different function (argus-darkroom#104's demo/smoke.py) and a base URL checked in __init__
+# are not seen: the allowlist has to be on the function that opens.
+severity = "HIGH"
+message = "urllib.request.urlopen or Request is given a URL that is not an http(s) literal, and nothing in this function allows only http and https for that URL. Check the scheme of the URL you open (urlsplit(url).scheme not in (\"http\", \"https\"): raise ...) before the call, or build the URL with a helper that does that check. Prefer an opener that registers only HTTPHandler and HTTPSHandler, so a redirect cannot switch scheme."
+
+[[rules]]
 id = "model-call-bypass"
 class = "unhandled_error"
 # SUITE.md: call a local or hosted model through argus_cortex.backends, not an HTTP client per model
@@ -167,3 +187,66 @@ kind = "convention"
 tool = "semgrep"
 severity = "LOW"
 message = "A model endpoint (/chat/completions, /api/chat, /api/generate, /v1/completions) is called with an HTTP client of its own. Call models through argus_cortex.backends.RemoteBackend (a subclass's post_json), so the call shares the suite's retry policy, error wrapping and tracing."
+
+[[rules]]
+id = "compose-loopback"
+class = "fail_open"
+# The suite's compose readers each skipped a spelling they did not parse (an inline list, the long
+# syntax, a later entry, an ephemeral host port, host networking), so a port published off loopback
+# could pass. This reads the file as YAML and fails closed on a ports value it cannot read. A
+# convention until ai-code-auditor has a class for it: CI still fails the hit, and the auditor does
+# not count it. Docker run -p / --publish is not compose YAML and is out of scope.
+kind = "convention"
+tool = "compose"
+severity = "MEDIUM"
+message = "A compose service publishes a port off loopback, uses network_mode: host, or has a ports value this check cannot read. Bind the port to 127.0.0.1, another 127.0.0.0/8 address, ::1 or localhost, or to a compose default that is one of those (\"${BIND:-127.0.0.1}:8080:80\"). An empty ports list publishes nothing. To allow one service, put `# nosemgrep: compose-loopback <reason>` on its line or on the port's line."
+
+[[rules]]
+id = "admin-fail-open"
+class = "fail_open"
+# ai-code-auditor#771: the helper-shaped part of fail_open. An admin or access check that passes when its token is
+# unset was written by hand in six repos, with two names for the dev opt-out and differing bind
+# checks. argus_cortex.auth.admin_bearer is the one reference (closed by default; ARGUS_ADMIN_INSECURE=1 opens it
+# only while the token is unset and the listen and publish binds are loopback). This flags: bearer(open_when_unset=)
+# with anything but False and api_token(open_without_token=True) outside cortex; the opt-out read by hand under
+# either name (ARGUS_ADMIN_OPEN is deprecated); a "token unset, return" branch in a function that then compares a
+# credential; and a credential check under `if <token>:` with no else. The rest of the class (bind/CORS exposure,
+# a missing verdict counting as a pass, empty allow-lists, dependency errors) is per-instance logic, not this rule.
+tool = "semgrep"
+severity = "HIGH"
+message = "An admin or access check lets a request through when its token is unset, or a dev opt-out is written by hand. Use argus_cortex.auth.bearer(...), closed when the token is unset, or admin_bearer(listen_host=...) for the suite's one dev opt-out (ARGUS_ADMIN_INSECURE=1, loopback only; ARGUS_ADMIN_OPEN is its deprecated name)."
+
+[[rules]]
+id = "dockerfile-user-copy"
+class = "fail_open"
+# A test that re-parses Dockerfile USER / useradd misses the next fix to the shared check and
+# fails open on the case that fix covered. Convention: CI fails the hit, the auditor does not
+# count it. The shared check is scripts/check_dockerfile_user.py (suite-check, warn-first).
+kind = "convention"
+tool = "dockerfile-copy"
+severity = "LOW"
+message = "This test reimplements the Dockerfile USER / useradd parser, or asserts a useradd/adduser shape (a uid, a gid, a home) the shared check does not cover. Use argus-ci scripts/check_dockerfile_user.py (the suite-check dockerfile-user job) for the parser: it reads only the final stage, joins CRLF continuations, drops comments, and accepts useradd/adduser with the username as the last operand. Delete that parser. A uid, gid or home check that stays local takes `# nosemgrep: dockerfile-user-copy <reason>` on its def line."
+
+[[rules]]
+id = "agent-instruction-owners"
+class = "fail_open"
+# AGENTS.md and the Cursor pack rule can redirect an agent (argus-cortex#333). When either file is
+# at the repo root, .github/CODEOWNERS must give it an owner. Owning a file is not a fail-open.
+# class is fail_open because that is the placeholder for a convention the auditor has no class for
+# yet: CI still fails the hit, and the auditor does not count it. A repo with neither file is skipped.
+kind = "convention"
+tool = "codeowners"
+severity = "MEDIUM"
+message = "AGENTS.md or .cursor/rules/agent-coding-packs.mdc is at the repo root and .github/CODEOWNERS does not give that file an owner. Add a pattern that matches it (/AGENTS.md, AGENTS.md, *, a directory pattern) with at least one owner (@user, @org/team, or an email). The last matching pattern wins; a comment or a pattern with no owner does not count. To allow one file, put `# nosemgrep: agent-instruction-owners <reason>` on the reported line."
+
+[[rules]]
+id = "entrypoints-on-top"
+class = "fail_open"
+# cli, server and __main__ stay above the library (argus-cortex#332). A layering breach is not a
+# fail-open. class is fail_open because that is the placeholder for a convention the auditor has no
+# class for yet: CI still fails the hit, and the auditor does not count it. A repo with no src
+# package (or import-linter root package) that contains one of those modules is skipped.
+kind = "convention"
+tool = "entrypoints"
+severity = "MEDIUM"
+message = "Library code imports cli, server or __main__, or .importlinter's entrypoints-on-top contract does not match the package. forbidden_modules must list only the entry points that exist as <pkg>/<stem>.py or <pkg>/<stem>/__init__.py (import-linter errors with \"Module does not exist\" otherwise), and source_modules must list every other public top-level module. A layers contract with those entry points alone on the top layer, and a missing name only as (name), is the same rule. A private top-level module (name starting with _) is not part of the list. To allow one import, put `# nosemgrep: entrypoints-on-top <reason>` on its line."

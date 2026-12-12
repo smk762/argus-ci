@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_workflows import _call, compare, hygiene  # noqa: E402
+from check_workflows import _call, compare, hygiene, main, pin_errors, templated_runs, unpinned  # noqa: E402
 
 import yaml  # noqa: E402
 
@@ -60,6 +60,47 @@ class Hygiene(unittest.TestCase):
         self.assertEqual(len(hygiene("w", yaml.safe_load("on: [push]\n"))), 1)
         self.assertEqual(len(hygiene("w", yaml.safe_load("on:\n  pull_request_target:\npermissions: {}\n"))), 1)
 
+    def test_third_party_actions_must_be_sha_pinned(self):
+        sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
+        digest = "sha256:" + "a" * 64
+        wf = yaml.safe_load(
+            "jobs:\n"
+            "  a:\n    steps:\n"
+            f"      - uses: actions/checkout@{sha} # v7.0.1\n"
+            "      - uses: actions/setup-node@v7\n"
+            "      - uses: actions/checkout@11d5960\n"  # a short SHA is still movable
+            "      - uses: ./.github/actions/local\n"
+            "      - uses: docker://alpine:3\n"
+            f"      - uses: docker://alpine:3@{digest}\n"
+            "      - run: echo\n"
+            "  b:\n    uses: other/repo/.github/workflows/x.yml@main\n"
+            "  c:\n    uses: smk762/argus-ci/.github/workflows/suite-check.yml@v1\n"
+        )
+        found = unpinned("w", wf)
+        self.assertEqual(len(found), 4)
+        text = " ".join(found)
+        self.assertIn("actions/setup-node@v7", text)
+        self.assertIn("actions/checkout@11d5960", text)
+        self.assertIn("docker://alpine:3", text)
+        self.assertNotIn(digest, text)
+        self.assertIn("other/repo", text)
+        self.assertNotIn("argus-ci", text)
+        self.assertNotIn("./.github", text)
+        composite = yaml.safe_load("runs:\n  using: composite\n  steps:\n    - uses: actions/cache/save@v4\n")
+        self.assertEqual(len(unpinned("action.yml", composite)), 1)
+
+    def test_pkg_template_33_before_fails_and_after_passes(self):
+        # argus-pkg-template#33 pinned render.yml's actions/checkout@v7 and astral-sh/setup-uv@v7.
+        fixtures = Path(__file__).resolve().parent / "fixtures" / "unpinned"
+        before = fixtures / "argus-pkg-template-33-before.yml"
+        after = fixtures / "argus-pkg-template-33-after.yml"
+        missed = pin_errors(before)
+        self.assertEqual(len(missed), 6)
+        self.assertTrue(all("@v7" in line for line in missed))
+        self.assertEqual(pin_errors(after), [])
+        self.assertEqual(main(["--pins", str(before)]), 1)
+        self.assertEqual(main(["--pins", str(after)]), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
@@ -75,7 +116,31 @@ class PythonCi(unittest.TestCase):
         step = next(s for s in wf["jobs"]["test"]["steps"] if s.get("name") == "Post-test checks")
         lines = [ln.strip() for ln in step["run"].splitlines() if ln.strip()]
         self.assertEqual(lines[0], "source .venv/bin/activate")
-        self.assertEqual(lines[-1], "${{ inputs.post-test }}")
+        self.assertEqual(lines[-1], 'eval "$POST_TEST"')
+        # The input reaches the script through env, so the step script itself is never templated.
+        self.assertEqual(step["env"]["POST_TEST"], "${{ inputs.post-test }}")
+        self.assertNotIn("${{", step["run"])
+
+
+class ScriptInjection(unittest.TestCase):
+    """No `${{ }}` in a run script: the value would be spliced into the script as code."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_templated_run_is_flagged_and_env_passes(self):
+        bad = yaml.safe_load('jobs:\n  j:\n    steps:\n      - run: pip install ".[${{ inputs.extras }}]"\n')
+        self.assertEqual(len(templated_runs("w", bad)), 1)
+        good = yaml.safe_load('jobs:\n  j:\n    steps:\n      - env:\n          X: ${{ inputs.extras }}\n'
+                              '        run: pip install ".[$X]"\n')
+        self.assertEqual(templated_runs("w", good), [])
+        composite = yaml.safe_load('runs:\n  using: composite\n  steps:\n      - run: echo ${{ github.head_ref }}\n'
+                                   '        shell: bash\n')
+        self.assertEqual(len(templated_runs("action.yml", composite)), 1)
+
+    def test_no_workflow_or_action_here_templates_a_run_script(self):
+        files = [*(self.ROOT / ".github/workflows").glob("*.y*ml"), *(self.ROOT / ".github/actions").glob("**/action.y*ml")]
+        found = [e for p in files for e in templated_runs(p.name, yaml.safe_load(p.read_text(encoding="utf-8")))]
+        self.assertEqual(found, [])
 
 
 class Ownership(unittest.TestCase):
@@ -85,8 +150,8 @@ class Ownership(unittest.TestCase):
 
     def files(self):
         out = [*(self.ROOT / ".github/workflows").glob("*.yml"), *(self.ROOT / "scripts").glob("*.py"),
-               *(self.ROOT / "adr").glob("*.py"), self.ROOT / "suite-rules/check.py"]
-        return [p for p in out if not p.name.startswith("test_")]
+               *(self.ROOT / "adr").glob("*.py"), *self.ROOT.glob("*/check.py")]
+        return [p for p in dict.fromkeys(out) if not p.name.startswith("test_")]
 
     def test_no_rag_or_qdrant_logic(self):
         # agent-composer owns rag_and_chat; a job that needs it calls agent-composer's API.

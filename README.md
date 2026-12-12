@@ -48,6 +48,26 @@ jobs:
 | `ruff-version`    | `""`                 | Pin ruff via `uvx` (e.g. `0.15.16`); empty = latest.         |
 | `lint-paths`      | `src/ tests/`        | Paths passed to `ruff check` / `ruff format --check`.        |
 | `post-test`       | `""`                 | Extra command run after pytest with the test venv (`.venv`) active. Its `GITHUB_TOKEN` is read-only. |
+| `typecheck`       | `false`              | Run mypy on `typecheck-paths` in the test env, once (first `python-versions` entry). See below. |
+| `typecheck-paths` | `src/`               | Paths mypy checks. The repo's own mypy config (`[tool.mypy]`, `mypy.ini`) applies. |
+| `cov-fail-under`  | `0`                  | Fail the tests below this total coverage percent (pytest-cov, over `src/` when it exists). `0` is off. |
+
+### Type check and coverage floor
+
+Both are off by default. Turn them on at the figures the repo has today, then raise them:
+
+```yaml
+    with:
+      typecheck: true
+      cov-fail-under: 72   # today's total, from a local `pytest --cov=src`
+```
+
+`typecheck` runs mypy (pinned in [`typecheck/check.py`](typecheck/check.py)) with the test venv's Python, so it
+sees the package and its dependencies. A file with a type error fails the job unless it is listed in
+`.typecheck-baseline.txt` (one repo-relative path per line, as mypy prints it; `#` starts a comment). The baseline
+only shrinks: a listed file that now passes fails the job until it is removed, and on a pull request an entry the
+base branch doesn't have fails it. To seed the baseline, run `mypy src/` and list the files it reports.
+`cov-fail-under` uses the repo's own pytest-cov when its extras bring one, else a pinned one.
 
 ## `suite-check.yml`
 
@@ -71,6 +91,27 @@ jobs:
 ```
 
 Inputs: `repo-name` (default: the repository's name), `suite-url` (default: cortex `dev`).
+
+### Images do not run as root
+
+The `dockerfile-user` job runs `scripts/check_dockerfile_user.py` over the caller's Dockerfiles
+(not `*.jinja`, and not files under `tests/`, `fixtures/` or other vendored trees). It is
+warn-first: the checker exits 1 and prints `::error::`, and the job rewrites that to `::warning::`
+and exits 0. A missing script still fails.
+
+The final stage fails when its user is unset, `root` or `0` (`1000:1000` passes, `0:0` does not).
+`FROM` and `USER` are case-insensitive, and a `USER` in a builder stage does not cross an external
+`FROM`. Continuations join across LF and CRLF, and a comment or blank line inside one does not end
+it. A named user (`USER proof`, not a numeric uid) must be created by `useradd` or `adduser` in the
+final stage or a stage it `FROM`s, with the username as that command's only operand, so
+`useradd --uid 1000 proof --shell /bin/sh` does not count. `--uid 1000`, `--uid=1000` and `-u 1000`
+all set the uid; any uid other than 0 counts, including `--system` with no uid. `USER node` on the
+official `node` image and `postgres` on the official `postgres` image need no `useradd`. A numeric
+`USER` needs none. `FROM postgres` with no `USER` is credited, because that library image already
+runs as `postgres`; `FROM node` with no `USER` is not. `USER`'s value is read as Docker reads it:
+quotes are removed (`USER "0"` is root), and `$VAR` / `${VAR}` expand from the `ARG` and `ENV`
+defaults in scope (a global `ARG` counts once the stage declares it again). A variable with no
+default fails, since a build arg can be anything.
 
 ### Architecture decision records
 
@@ -107,7 +148,8 @@ their changes were checked on `dev`. A PR hits a trigger when it:
 - bumps a wire schema's major version: a `*_version` property's `default` or `const` in a
   `*schema*.json`;
 - removes a public module under `src/` (no path part starting with `_`), or removes a name from a module's
-  `__all__`. In argus-cortex, the one library repo, adding a public module counts too: every stage imports cortex.
+  `__all__`. In a library repo, adding a public module counts too: argus-cortex (every stage imports it) and
+  argus-atlas (argus-realms imports it) are the library repos (`LIBRARIES`).
   A service's modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
 - removes or rewords a "Must never happen" statement in `CLAUDE.md`. A new row, or a change to how a row
   is enforced, isn't a change of mind;
@@ -246,7 +288,7 @@ jobs:
 To adopt it, write the baseline from an argus-ci checkout and commit it with the job:
 
 ```bash
-RUFF="uvx ruff@0.15.16" SEMGREP="uvx --from semgrep==1.180.0 semgrep" \
+RUFF="uvx ruff@0.15.16" SEMGREP="uvx --from semgrep==1.188.0 semgrep" \
   python3 suite-rules/check.py baseline --root ../argus-<repo>
 ```
 
@@ -318,6 +360,50 @@ A variable that holds something other than a peer's base URL (a stream endpoint 
 The rule doesn't see a read through a repo's own helper (`_env("DARKROOM_URL")`), a CLI option's
 `envvar=` (typer, click), or a pydantic-settings field named by `env_prefix`.
 
+### Admin checks that fail open
+
+**`admin-fail-open`** (ai-code-auditor#771, class `fail_open`, a guard) sends every admin or access check to
+`argus_cortex.auth`: `bearer(...)`, closed while its token is unset, or `admin_bearer(listen_host=...)` for the
+suite's one dev opt-out (`ARGUS_ADMIN_INSECURE=1`, honoured only while the token is unset and the server listens and
+is published on loopback). Outside `argus_cortex/`, it flags:
+
+- `bearer(..., open_when_unset=<anything but False>)`, and `api_token(..., open_without_token=True)` with a literal
+  `True` (computed from the bind, as `is_loopback_host(host)`, passes; `api_token_required` only reports the state);
+- the opt-out read by hand: a `"ARGUS_ADMIN_INSECURE"` or `"ARGUS_ADMIN_OPEN"` string literal (the second is the
+  deprecated name), except inside a declared `Setting(...)`;
+- a `if not <token>:` branch that returns (anything but `False`) in a function that then compares a credential
+  (`compare_digest`, `check_bearer`, `enforce_role`);
+- a credential check under `if <token>:` with no `else`, unless that branch returns bare when the check passes
+  (then falling through is the refusal).
+
+A token-named value is one whose name holds `token`, `secret` or `api_key`. The rule reads Python only: the old flag
+name in compose files, `.env.example` and docs is renamed by hand (argus-cortex `docs/paved-roads.md`, section 3). It
+doesn't see a check through a repo's own compare helper, or a multi-token check (argus-echo's clone consumers) that
+cortex has no helper for yet: those stay in the baseline. The rest of `fail_open` (bind and CORS exposure, a missing
+verdict counted as a pass, empty allow-lists, a dependency error read as a pass) is per-instance logic, not this rule.
+
+### Published ports
+
+**`compose-loopback`** reads every `*compose*.yml` / `*compose*.yaml` (not under `.github/`) as YAML and
+fails when a service publishes a port off loopback, sets `network_mode: host`, or has a `ports:` value
+the check cannot read. Loopback is `127.0.0.1` (any other `127.0.0.0/8` address), `::1` and `localhost`.
+A compose default counts when the variable is unset: `"${BIND:-127.0.0.1}:8080:80"` and
+`"${PUBLISH:-127.0.0.1:8080}:8080"` pass; `"${BIND}:8080:80"` and `"${BIND:-0.0.0.0}:8080:80"` do not.
+An empty `ports:` publishes nothing and passes. A port with no host address (`"8080"`, `"8080:80"`, or
+long syntax with no `host_ip`) is published on every interface, including when the host port is
+ephemeral. `network_mode: host` fails even if the ports themselves are loopback, because Docker ignores
+`ports` and shares the host network.
+
+The file is parsed with PyYAML (the catalogue's `pyyaml` pin), so an inline list, a quoted or bare
+entry, the long syntax (`target` / `published` / `host_ip`) and a later entry are all read. A `ports:`
+value that is not a list, and a compose file that is not valid YAML, fail the check instead of being
+skipped. Anchors merged with `<<:` are part of the service. Compose's `!reset` and `!override` are
+read as the value under the tag; any other local tag fails the file. To allow one service, put
+`# nosemgrep: compose-loopback <reason>` on the service's line or on the port's line.
+
+Docker `run -p` / `--publish` in a Makefile or a script is not compose YAML, so this rule does not
+read it.
+
 | Input | Default | Meaning |
 |---|---|---|
 | `rules-ref` | `v1` | argus-ci ref the catalogue is read from. Keep it in step with the `@ref` you call. |
@@ -332,6 +418,11 @@ auditor doesn't count their hits as findings:
   `.parent / "argus-x"`). Repos talk over HTTP or a versioned schema (SUITE.md's shared rules).
 - `cortex-copy`: no local copy of a helper cortex ships (`safe_join`, `safe_name`, `env_flag`,
   `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`.
+- `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
+  (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
+  `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,
+  gid or home that the shared check does not cover stays, with
+  `# nosemgrep: dockerfile-user-copy <reason>` on its `def` line.
 - `model-call-bypass`: a model endpoint (`/chat/completions`, `/api/chat`, `/api/generate`,
   `/v1/completions`) is called through `argus_cortex.backends.RemoteBackend`, not an HTTP client of
   the stage's own, so the call gets the suite's retry policy, error wrapping and tracing. It flags a
@@ -343,6 +434,48 @@ auditor doesn't count their hits as findings:
   (`openai`, `anthropic`) are out of scope. A call that isn't asking a model for text (an Ollama
   `keep_alive` to load or unload one) takes a reasoned `# nosemgrep: model-call-bypass`.
 
+### Agent instruction stubs
+
+**`agent-instruction-owners`** (argus-cortex#333) keeps `AGENTS.md` and
+`.cursor/rules/agent-coding-packs.mdc` from changing without an owner. When either file is at the
+repo root, `.github/CODEOWNERS` must match it with at least one owner (`@user`, `@org/team`, or an
+email). A repo with neither file is skipped.
+
+The last matching pattern wins. `/AGENTS.md` matches only the root file; `AGENTS.md` matches that
+name in any directory; `*`, `*.md` and `/.cursor/rules/` match the way gitignore does (`*` does not
+cross `/`, a trailing `/` covers the directory). A `#` comment is not a pattern, and a pattern with
+no owner leaves the file unowned unless the line is in a `[Section] @owner` block, which supplies
+the owner. `!` does not take an owner away. To allow one file, put
+`# nosemgrep: agent-instruction-owners <reason>` on the line the hit reports.
+
+### Entry points
+
+**`entrypoints-on-top`** (argus-cortex#332) keeps `cli`, `server` and `__main__` above the library.
+It runs when a package under `src/<pkg>/` (or the package named by `.importlinter`'s
+`root_package`) has one of those as `<stem>.py` or `<stem>/__init__.py`. A UI, docs or workflow
+repo, and a library with none of the three, is skipped.
+
+A public library module, including the package `__init__.py` and modules nested under it, must not
+import an entry point that exists. Entry points may import each other. A top-level module whose
+name starts with `_` is outside the check (`__main__` is an entry point, not a private module).
+The check sees a direct import: `import <pkg>.cli`, `from <pkg>.cli import ...`, `from <pkg> import cli`,
+and the same with a relative import. An `ignore_imports` line of the contract covers that direct
+import, the way import-linter's baseline does.
+
+`.importlinter` must have `[importlinter:contract:entrypoints-on-top]`, in either shape the suite
+already uses:
+
+- `type = forbidden` (cortex, forge, lens). `forbidden_modules` is exactly the entry points that
+  exist, so a name with no file yet is not listed (import-linter errors with "Module does not
+  exist"). `source_modules` lists every other public top-level module. A private module may be
+  listed and does not have to be. The root package is not a source: naming it includes the entry
+  points, and import-linter then skips the overlap. `as_packages = false`,
+  `allow_indirect_imports = true`, and a wildcard are refused.
+- `type = layers` (scout). `containers` is the package. The entry points share the top layer, a
+  missing name is only `(name)`, and every public top-level module is in a lower layer.
+
+To allow one import, put `# nosemgrep: entrypoints-on-top <reason>` on its line. `check.py scan`
+prints which module is missing or which import crossed the line.
 
 ### Test prompts
 
@@ -360,6 +493,33 @@ python3 suite-rules/check.py prompts --root ../argus-<repo> --write
 ```
 
 Pass extra paths to scan in full, test or not (`check.py prompts --root . demo/`).
+## `import-contracts.yml`
+
+Runs [import-linter](https://import-linter.readthedocs.io/) (`lint-imports`) on the caller's
+`.importlinter`. A repo without that file is skipped: committing the file is how a repo opts in. It takes
+no inputs. This is the shared run for the contracts in ai-code-auditor#57. Each repo's own `.importlinter`
+is a separate change.
+
+```yaml
+jobs:
+  import-contracts:
+    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@v1
+```
+
+Set `include_external_packages = True`. The package's dependencies then need not be installed: import-linter
+still records those imports, and a contract may forbid one. The package itself is found on `PYTHONPATH`
+(`src/` when that directory exists, then the repo root), not by installing it. The import-linter version
+is `IMPORT_LINTER` in `import-contracts/check.py`.
+
+On a pull request, `ignore_imports` may only shrink against the base branch. Removing a line passes, and so
+does rewriting one with different spacing or a trailing comment. Adding a line fails, including a line added
+so a broken contract stays green. No `.importlinter` on the base branch is first adoption: the lines may be
+introduced once, and from then on they only shrink. Deleting the file is opting out.
+
+`import-contracts/fixtures/` holds a contract that is kept, one that is broken, an import of a package that
+is not installed, and ratchet pairs that shrink, grow, stay, and adopt. `import-contracts-self-test.yml`
+runs those and runs this workflow on argus-ci, which has no `.importlinter`.
+
 ## `actions/pages-deploy` (composite action): the demo deploy standard
 
 Every hosted demo (`*.dragonhound.dev`, Cloudflare Pages) deploys through this action, so the rules live in one place:
@@ -447,6 +607,49 @@ It sends every `.html` page in `dir` except 404 pages, `_`/`.` directories, frag
 pages, using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
 most once a day (an actions cache entry), and never fails the job: a refusal is a warning, retried next deploy.
 
+## `branch-rules.yml`
+
+Checks the branch rules in CLAUDE.md's "Branches" section: `dev` is the base of every PR, `main` is never
+ahead of `dev`, and a branch does not carry a commit that exists only on `main`. The same idea is what
+ai-code-auditor enforces for itself (its `branch-rules.yml`, from ai-code-auditor#123). This is the shared
+workflow. It takes no inputs.
+
+```yaml
+name: Branch rules
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited] # edited: a PR retargeted to main is checked again
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+jobs:
+  branch-rules:
+    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@v1
+```
+
+Three jobs, from `branch-rules/check.py`:
+
+- **`pr-base`** runs on a pull request. The only PR that may target `main` is the release PR from this
+  repo's `dev`. A fork's branch named `dev` does not count.
+- **`main-tree`** requires `main`'s tree to match `dev` at their merge base. A fast-forward release passes,
+  and so does a release merge (one commit on `main`, the same tree). A hotfix pushed to `main`, or a release
+  merge that carried a change made only on `main`, fails. Comparing the two tips would fail whenever `dev`
+  has unreleased work.
+- **`no-main-ancestry`** requires that the branch carry no commit reachable from `main` and not from `dev`.
+  Cutting it from `main`, or merging `main` into it, after a release merge fails. A push to `main` is not
+  checked here: that commit is the release merge, and `main-tree` covers the tree. A cherry-pick of a
+  main-only change is a new commit, so this job stays quiet; `main-tree` fails if the change is still only
+  on `main`.
+
+The history jobs fetch `dev` and `main` with `fetch-depth: 0`. A shallow clone grafts missing parents, and
+`git rev-list main ^dev` then lists commits the full history does not have. The script unshallows from
+`origin` before it judges, and exits with an error rather than a failure when it cannot.
+`branch-rules-self-test.yml` runs the tests, including that shallow case and this repo's own `dev` and
+`main`, and runs the workflow here.
+
 ## Why release/publish is **not** here
 
 PyPI [trusted publishing cannot run inside a reusable workflow](https://docs.pypi.org/trusted-publishers/troubleshooting/#reusable-workflows-on-github)
@@ -457,5 +660,14 @@ PyPI [trusted publishing cannot run inside a reusable workflow](https://docs.pyp
 
 ## Versioning
 
-Callers pin a major tag (`@v1`). Breaking changes to inputs get a new major tag;
-`v1` is kept moving to the latest backward-compatible commit.
+Each release gets an immutable `v1.MINOR.PATCH` tag, and `v1` moves to the latest backward-compatible one.
+Callers pin a release by commit SHA, with the tag as a comment, and let Dependabot bump it:
+
+```yaml
+uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.0.0
+```
+
+`@v1` still works and follows every release. Either way, a reusable workflow reads its scripts
+(`branch-rules/`, `adr/`, `import-contracts/`, the suite-rules catalogue) from the commit it was called at
+(`job.workflow_sha`), so a pinned caller never runs newer checks than its pin. Breaking changes to inputs get a new
+major (`v2.0.0`, then `v2`).

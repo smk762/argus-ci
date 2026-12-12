@@ -138,6 +138,20 @@ class Baseline(unittest.TestCase):
             self.assertEqual(json.loads(p.read_text())["tools"], {"ruff": "1"})
         self.assertEqual(check.read_baseline(Path("/nonexistent")), Counter())
 
+    def test_a_count_below_one_is_refused(self):
+        # Totals are compared per rule: a -3 entry would make room for 3 new hits under another key.
+        entry = {"rule": "r", "path": "a.py", "text": "x"}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "b.json"
+            for bad in ([{**entry, "count": 5}, {**entry, "text": "dummy", "count": -3}],
+                        [{**entry, "count": 0}], [{**entry, "count": 1.5}], [{**entry, "count": "2"}],
+                        [{**entry, "count": True}]):
+                p.write_text(json.dumps({"entries": bad}), encoding="utf-8")
+                with self.subTest(bad), self.assertRaises(ValueError):
+                    check.read_baseline(p)
+            p.write_text(json.dumps({"entries": [entry, {**entry, "text": "y", "count": 2}]}), encoding="utf-8")
+            self.assertEqual(sum(check.read_baseline(p).values()), 3)
+
 
 class SemgrepRun(unittest.TestCase):
     """A semgrep that crashed must fail the check, never read as a clean run."""
@@ -171,6 +185,16 @@ class SemgrepRun(unittest.TestCase):
                             for ln in lines), lines)
         self.assertIn("1 PartialParsing", out.getvalue())
         self.assertNotIn("b.py", out.getvalue())
+
+    def test_a_file_name_cannot_break_out_of_the_warning(self):
+        # the path is the scanned repo's file name, contributor-controlled on a PR
+        err = {"level": "warn", "type": "Timeout", "rule_id": "semgrep.x", "path": "a,b:c\n::stop-commands::t 100%.py"}
+        out = io.StringIO()
+        with redirect_stderr(out):
+            check._report_semgrep_errors([err], Path("/repo"))
+        self.assertEqual(out.getvalue().splitlines(), [
+            "::warning file=a%2Cb%3Ac%0A%3A%3Astop-commands%3A%3At 100%25.py::semgrep Timeout running x on "
+            "a,b:c%0A::stop-commands::t 100%25.py: that rule did not check this file, so it may hide a violation."])
 
 
 class Prompts(unittest.TestCase):
@@ -234,10 +258,11 @@ class Catalogue(unittest.TestCase):
         rules, tools = check.load_rules()
         self.assertIn("ruff", tools)
         self.assertIn("semgrep", tools)
+        self.assertIn("pyyaml", tools)
         for r in rules:
             d = check.HERE / "fixtures" / r.id
-            self.assertTrue(check._fixture_files(d, "positive"), r.id)
-            self.assertTrue(check._fixture_files(d, "negative"), r.id)
+            self.assertTrue(check._fixture_cases(d, "positive"), r.id)
+            self.assertTrue(check._fixture_cases(d, "negative"), r.id)
 
     def test_bad_catalogue_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -277,6 +302,28 @@ class Fixtures(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertIn("positive_2.py", res["note"])
         self.assertTrue(self.run_fixtures(files, {"positive.py", "positive_2.py"})["ok"])
+
+    def test_a_positive_directory_is_its_own_repo(self):
+        rule = check.Rule("r", "c", "codeowners", "LOW", "m")
+        with tempfile.TemporaryDirectory() as d:
+            fx = Path(d) / "fixtures" / "r"
+            good = fx / "negative_clean"
+            bad = fx / "positive_bare"
+            good.mkdir(parents=True)
+            bad.mkdir()
+            (good / "README").write_text("no stubs")
+            (bad / "AGENTS.md").write_text("redirect\n")
+
+            def fake_scan(root, paths, **kw):
+                if (Path(root) / "AGENTS.md").is_file():
+                    return [check.Hit("r", "AGENTS.md", 1, "redirect")]
+                return []
+
+            with mock.patch.object(check, "HERE", Path(d)), mock.patch.object(check, "scan", fake_scan):
+                res = check.fixtures([rule])[0]
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["positive_hits"], 1)
+        self.assertEqual(res["negative_hits"], 0)
 
 
 sys.path.insert(0, str(check.HERE / "semgrep"))
@@ -361,10 +408,16 @@ class Generate(unittest.TestCase):
         guard = _generate._guard(["$X not in $C"], "c")
         # Not its own body, where the check failed, and not once $X is assigned again.
         self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n", guard)
-        self.assertIn("- pattern-not-inside: |\n              if $X not in $C:\n                  ...\n"
-                      "              ...\n              $X = $V\n              ...\n", guard)
         for form in _generate._GUARD_FORMS:
-            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 2)
+            self.assertEqual(guard.count("- pattern-not-inside: |\n              " + form.format(c="$X not in $C") + "\n"), 1)
+            # The assignment is anchored after the guard ...
+            self.assertIn("- pattern-inside: |\n                        " + form.format(c="$X not in $C")
+                          + "\n                            ...\n                        ...\n                        $X = $V\n", guard)
+        # ... but the region it clears starts at the assignment (or the statement holding it), not at the guard, so
+        # the reads between the guard and the assignment stay checked.
+        self.assertIn("- pattern-not-inside:\n              patterns:\n                - pattern-either:\n"
+                      "                    - pattern-inside: |\n                        $X = $V\n                        ...\n", guard)
+        self.assertIn("                    - pattern-inside: |\n                        for $I in $S:\n", guard)
 
     def test_a_keyword_host_is_its_whole_value(self):
         import re
@@ -587,14 +640,15 @@ class TokenCompare(unittest.TestCase):
     def test_an_exclusion_word_inside_another_word_does_not_hide_a_secret(self):
         rx = self.regexes()
         for name in ("admin_token", "ADMIN_API_KEY", "shared_secret", "SHARED_SECRET", "settings.admin_token",
-                     "account_token", "id_token", "x_api_token"):
+                     "account_token", "id_token", "x_api_token", "tokenizer_api_token"):
             self.assertTrue(rx.match(name), name)
 
     def test_counts_limits_hashes_and_names_are_not_secrets(self):
         rx = self.regexes()
         for name in ("max_tokens", "MAX_TOKENS", "maxTokens", "total_tokens", "token_counter", "tokenLength",
                      "token_type", "token_hashes", "password_hash", "hashed_key", "expected_sha256", "token_id",
-                     "token.id", "token_expires_at", "TOKEN_TTL", "secret_name", "api_key_prefix"):
+                     "token.id", "token_expires_at", "TOKEN_TTL", "secret_name", "api_key_prefix",
+                     "tokenize.COMMENT", "self.tokenizer", "Tokenizer", "tokenised"):
             self.assertFalse(rx.match(name), name)
 
 
@@ -613,11 +667,30 @@ class TaintFixtures(unittest.TestCase):
         for res in check.fixtures(rules):
             self.assertTrue(res["ok"], f"{res['rule']}: {res['note']}")
 
+    def test_a_move_or_link_destination_is_a_sink(self):
+        # `src.rename(root / dest)` writes wherever dest points; a string's two-argument replace() is no file call.
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "import os\nfrom pathlib import Path\nfrom fastapi import FastAPI\n\napp = FastAPI()\nROOT = Path('/srv')\n\n\n"
+            "@app.post('/m/{dest}')\ndef move(dest: str):\n"
+            "    (ROOT / 'in').rename(ROOT / dest)\n"  # line 11
+            "    (ROOT / 'in').replace(ROOT / dest)\n"
+            "    (ROOT / 'in').symlink_to(ROOT / dest)\n"
+            "    (ROOT / 'in').hardlink_to(ROOT / dest)\n"
+            "    os.rename(ROOT / 'in', ROOT / dest)\n"
+            "    os.replace(ROOT / dest, ROOT / 'out')\n"  # line 16
+            "    return 'x'.replace(dest, '')\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [11, 12, 13, 14, 15, 16])
+
 
 LABELLED = """services:
   argus-widget:
     build: .
-    ports: ["8199:8199"]
+    ports: ["127.0.0.1:8199:8199"]  # loopback, so compose-loopback stays silent here
     labels:
       argus.peer: widget
       argus.service: argus-widget

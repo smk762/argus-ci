@@ -17,8 +17,8 @@ jobs:
   self-test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Tool pins from the catalogue
         run: |
           python3 - <<'PY' >> "$GITHUB_ENV"
@@ -26,8 +26,16 @@ jobs:
           t = tomllib.load(open("suite-rules/catalogue.toml", "rb"))["tools"]
           print(f"RUFF=uvx ruff@{t['ruff']}")
           print(f"SEMGREP=uvx --from semgrep=={t['semgrep']} semgrep")
+          print(f"PYYAML={t['pyyaml']}")
           PY
-      - run: python3 -m unittest suite-rules/test_check.py
+      - name: PyYAML for compose-loopback
+        # The runner cannot write /usr/local, so `uv pip install --system` is permission denied.
+        # A venv under RUNNER_TEMP is writable; later steps find that python first.
+        run: |
+          uv venv "$RUNNER_TEMP/pyyaml"
+          uv pip install --python "$RUNNER_TEMP/pyyaml/bin/python" "pyyaml==$PYYAML"
+          echo "$RUNNER_TEMP/pyyaml/bin" >> "$GITHUB_PATH"
+      - run: python3 -m unittest suite-rules/test_check.py suite-rules/test_compose_ports.py suite-rules/test_dockerfile_user_copy.py suite-rules/test_codeowners_stubs.py suite-rules/test_entrypoints.py
       - run: python3 -m unittest suite-rules/test_generator_oracle.py  # needs $SEMGREP from the step above
       - run: python3 suite-rules/check.py fixtures
       - name: Generated rules are up to date

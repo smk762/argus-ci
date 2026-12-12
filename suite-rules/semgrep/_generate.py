@@ -76,6 +76,37 @@ _GUARD_FORMS = (
 )
 
 
+# A statement in the guard's block that assigns $X, at any depth, and the code after it. A compound statement counts
+# from its top: a loop runs again with the new value, and the code after an `if` or a `with` sees it.
+_BODY = "    ...\n    $X = $V\n    ..."
+_ASSIGNED = (
+    "$X = $V\n...",
+    *(f"{head}\n{_BODY}\n..." for head in ("if $COND:", "for $I in $S:", "async for $I in $S:", "while $W:",
+                                           "with $W:", "with $W as $A:", "async with $W:", "async with $W as $A:")),
+    f"if $COND:\n    ...\nelse:\n{_BODY}\n...",
+    *(f"try:\n{_BODY}\n{h}\n    ...\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
+    *(f"try:\n    ...\n{h}\n{_BODY}\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
+)
+
+
+def _indent(text: str, n: int) -> str:
+    return "\n".join(" " * n + line for line in text.splitlines())
+
+
+def _not_after_assignment(anchors: list[str]) -> str:
+    """A `pattern-not-inside` for the code from an assignment to $X on, where one of `anchors` puts that assignment
+    after the check.
+
+    Only from the assignment, not from the check: the reads between keep it. The region starts at the statement in the
+    check's block that holds the assignment (an `if`, a loop, ...), so a loop that assigns is cleared from its top: it
+    runs again with the new value.
+    """
+    return ("          - pattern-not-inside:\n              patterns:\n                - pattern-either:\n"
+            + "\n".join(f"                    - pattern-inside: |\n{_indent(r, 24)}" for r in _ASSIGNED)
+            + "\n                - pattern-either:\n"
+            + "\n".join(f"                    - pattern-inside: |\n{_indent(a, 24)}" for a in anchors))
+
+
 def _guard(conds: list[str], comment: str, where: str = "") -> str:
     """A sanitizer for $X after a rejecting guard that one of `conds` dominates.
 
@@ -86,6 +117,7 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
     """
     out = [f"      # {comment}", "      - patterns:", "          - pattern-either:"]
     after = []
+    anchors = []
     for c in conds:
         for form in _GUARD_FORMS:
             test = form.format(c=c)
@@ -93,9 +125,8 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
                 out.append(f"              - pattern-inside: |\n                  {test}\n"
                            f"                      ...\n                      {rej}\n                  ...")
             after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...")
-            after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...\n"
-                         "              ...\n              $X = $V\n              ...")
-    return "\n".join(out + after) + where + "\n          - pattern: $X"
+            anchors.append(f"{test}\n    ...\n...\n$X = $V\n...")
+    return "\n".join(out + after + [_not_after_assignment(anchors)]) + where + "\n          - pattern: $X"
 
 
 def _commonpath(x: str) -> list[str]:
@@ -110,11 +141,24 @@ _RESOLVED = "\n          - pattern-inside: |\n              $X = $R.resolve(...)
 _NORMALISED = "\n          - metavariable-regex:\n              metavariable: $NORM\n              regex: ^(realpath|abspath|normpath)$"
 
 
+# What `C` in `if X in C:` must look like for its body to count as checked: an UPPER_CASE constant
+# (`ALLOWED`, `settings.ALLOWED_HOSTS`), a name that says it is an allow-list (`allowed_hosts`, `permitted`), or a
+# literal container. A cache, a `seen` set or a list loaded at runtime holds whatever was put in it.
+ALLOWLIST_NAME = r"^(?:(?:.*\.)?[A-Z][A-Z0-9_]*|(?:.*\.)?\w*(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$"
+
+# A local assigned a non-empty literal container (`models = {"a.glb": 1}`) in the same function, not reassigned
+# before the check. An empty or module-level container (`cache = {}`) is filled at runtime, so it is no allow-list.
+# `(...)` would be any parenthesised expression, so a tuple is `($E, ...)`.
+_LITERALS = ("{$K: $V, ...}", "{$E, ...}", "[$E, ...]", "($E, ...)")
+
+
 def _in_allowlist_body() -> str:
-    """The body of `if X in ALLOWED` when that check dominates and the if has no else.
+    """The body of `if X in ALLOWED` when that check dominates and the if has no else, and the container is an
+    allow-list (ALLOWLIST_NAME, or a local literal): one block for each kind.
 
     Inside the body an `and` operand is true; an `or` operand is not (`if X in ALLOWED or flag`),
-    and a negated test is the complement. The else branch is the complement too.
+    and a negated test is the complement. The else branch is the complement too. Only until X is assigned again in
+    the body, as after a guard.
     """
     forms = (
         "if $X in $C:",
@@ -122,18 +166,33 @@ def _in_allowlist_body() -> str:
         "if ... and $X in $C:",
         "if ... and $X in $C and ...:",
     )
-    lines = [
-        "      # The body of `if X in ALLOWED`, when that check dominates and the if has no else.",
-        "      - patterns:",
-        "          - pattern-either:",
-    ]
-    for form in forms:
-        lines.append(f"              - pattern-inside: |\n                  {form}\n                      ...")
-    for form in forms:
-        lines.append("          - pattern-not-inside: |\n"
-                     f"              {form}\n                  ...\n              else:\n                  ...")
-    lines.append("          - pattern: $X")
-    return "\n".join(lines)
+
+    def block(comment: str, container: str) -> list[str]:
+        lines = [f"      # {comment}", "      - patterns:", "          - pattern-either:"]
+        for form in forms:
+            lines.append(f"              - pattern-inside: |\n                  {form}\n                      ...")
+        for form in forms:
+            lines.append("          - pattern-not-inside: |\n"
+                         f"              {form}\n                  ...\n              else:\n                  ...")
+        # `X = other` in the body is a value the check never saw.
+        lines.append(_not_after_assignment([f"{form}\n    ...\n    $X = $V\n    ..." for form in forms]))
+        return [*lines, container, "          - pattern: $X"]
+
+    named = ("          - metavariable-regex:\n              metavariable: $C\n"
+             f"              regex: '{ALLOWLIST_NAME}'")
+    local = ["          - pattern-either:"]
+    local += [f"              - pattern-inside: |\n                  {d} $FN(...):\n                      ...\n"
+              f"                      $C = {lit}\n                      ..."
+              for lit in _LITERALS for d in ("def", "async def")]
+    local += [f"          - pattern-not-inside: |\n              $C = {lit}\n              ...\n              $C = $NEW\n"
+              "              ..." for lit in _LITERALS]
+    return "\n".join([
+        *block("The body of `if X in ALLOWED`, when that check dominates and the if has no else, and the container\n"
+               "      # is an allow-list: a constant, an allow-named name or a literal. `if url in cache:` is not one.",
+               named),
+        *block("The same, when the container is a function's own non-empty literal, not reassigned since.",
+               "\n".join(local)),
+    ])
 
 
 # Callee names, anchored on the function's own name (the last dotted part).
@@ -287,6 +346,10 @@ PATH_SINKS = """    pattern-sinks:
               - pattern: os.open($P, ...)
               - pattern: os.remove($P)
               - pattern: os.unlink($P)
+              - pattern: os.rename($P, ...)
+              - pattern: os.rename($A, $P, ...)
+              - pattern: os.replace($P, ...)
+              - pattern: os.replace($A, $P, ...)
               - pattern: shutil.$FN($P, ...)
               - pattern: shutil.$FN($A, $P, ...)
               - pattern: FileResponse($P, ...)
@@ -298,6 +361,14 @@ PATH_SINKS = """    pattern-sinks:
                   - metavariable-regex:
                       metavariable: $M
                       regex: ^(open|read_text|read_bytes|write_text|write_bytes|unlink|rmdir|mkdir|rename|replace|touch|symlink_to|iterdir|glob|rglob)$
+              # The destination of a move or a link: `src.rename(root / X)` writes wherever X points. One argument, as
+              # Path.rename / replace / hardlink_to take, so `s.replace(old, new)` on a string is not one.
+              - patterns:
+                  - pattern: $R.$M($P)
+                  - metavariable-regex:
+                      metavariable: $M
+                      regex: ^(rename|replace|hardlink_to)$
+              - pattern: $R.symlink_to($P, ...)
           - focus-metavariable: $P"""
 
 
@@ -425,8 +496,9 @@ def _unpinned_keyword(k: int) -> str:
     `"https://{host}/x/{id}".format(host=h, id=i)` binds `h`, not `i`, and so does `.format(**{"host": h, "id": i})`.
     Semgrep can't compare a keyword's name with text, so the regex reads the call's top-level arguments and finds the
     keyword (`=` not followed by `=`), or the key of a `**{...}` literal, by a backreference to the field's name.
+    `(?!\\w)` keeps the whole name: `{host_url}` never backtracks to `host` and binds `host=`.
     """
-    return (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{k}}}\{{([A-Za-z_]\w*)[^{{}}]*\}}"""
+    return (rf"""^[rRbBuU]*["']{_LIT}*(?:\{{[^{{}}]*\}}{_LIT}*){{{k}}}\{{([A-Za-z_]\w*)(?!\w)[^{{}}]*\}}"""
             rf"""[\s\S]*?{_FORMAT_ARGS}(?:\1\s*=(?!=)|\*\*\{{\s*(?:{_ATOM}+,\s*)*?["']\1["']\s*:)\s*(?P<U>{_VALUE})""")
 
 

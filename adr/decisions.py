@@ -13,8 +13,8 @@ The triggers, read from the diff between REF and HEAD (this list is their only s
     number goes up. Within a list (`oneOf` branches) a major counts as bumped when it goes away and a higher one is
     there; a branch added beside the old ones, or the branches reordered, is not a bump;
   * a public module removed under `src/` (no path part starting with `_`), or a name removed from a module's
-    `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports) adding a public
-    module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
+    `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
+    which argus-realms imports) adding a public module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
     ADR-0002), so adding one is a refactor, not a decision;
   * a "Must never happen" statement removed or reworded: a row of the root CLAUDE.md's "Must never happen" table, or
     of INVARIANTS.md's table, where a repo keeps the rows a check enforces. A new row, a new "Enforced by", or a row
@@ -44,7 +44,7 @@ from pathlib import Path, PurePosixPath
 
 ADR_FILE = re.compile(r"^docs/adr/\d{4}-[a-z0-9-]+\.md$")
 CITES = re.compile(r"\bADR-\d{4}\b")
-NO_ADR = re.compile(r"^\s*no-adr:\s*(\S.*)$", re.MULTILINE)
+NO_ADR = re.compile(r"^[ \t]*no-adr:[ \t]*(\S.*)$", re.MULTILINE)  # [ \t]: an empty reason never borrows the next line
 
 # path, text at base (None: added), text at head (None: deleted). Beside a changed CLAUDE.md or INVARIANTS.md, the
 # other one, unchanged, comes with the same text on both sides (_with_rule_docs).
@@ -53,18 +53,26 @@ Change = tuple[str, str | None, str | None]
 
 # ── a little block-style YAML: enough for compose services, ports and workflow inputs ────────────────────────────
 
-_KEY = re.compile(r"""^(?:"([^"]+)"|'([^']+)'|([^\s"'#:][^:#]*?))\s*:(?:\s+(.*))?$""")
+# A key: quoted (`"a \" b"`, `'it''s'`), or plain. A plain key holds `#` and `:` when no space comes before or after
+# them (`a#b`, `:0`, `a:b`): a comment and the key's own `: ` both need one.
+_KEY = re.compile(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s"'#:]|:(?=\S))(?:[^:]|:(?=\S))*?)\s*:(?:\s+(.*))?$""")
 
 
-def _opens_scalar(s: str, i: int) -> bool:
-    """Whether a quote at s[i] starts a quoted scalar: at the start of a value (after `key: `, `- `, `[`, `{` or
-    `,`), not mid-word as the apostrophe in `Don't`."""
-    before = s[:i].rstrip()
-    return (not before or before[-1] in "[{," or (before[-1] in ":-" and i > len(before))) if i else True
+def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
+    """Whether a quote (or a flow collection's bracket) at s[i] starts a value: after `key: `, `- `, `[`, `{`, or a
+    `,` inside a flow collection (*in_flow*); not mid-word as the apostrophe in `Don't`. A `[` or `{` opens a flow
+    collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing."""
+    while True:
+        before = s[:i].rstrip()
+        if not before:
+            return True
+        if before[-1] not in "[{":
+            return (before[-1] == "," and in_flow) or (before[-1] in ":-" and i > len(before))
+        i = len(before) - 1  # the bracket: is it where a value starts?
 
 
 def _strip_comment(s: str) -> str:
-    out, quote, escaped = [], None, False
+    out, quote, escaped, depth = [], None, False, 0  # depth: the flow collections open at this point
     for i, ch in enumerate(s):
         if quote:
             if escaped:
@@ -75,8 +83,12 @@ def _strip_comment(s: str) -> str:
                 escaped = True  # `''` inside a single-quoted scalar is a quote, not its end
             elif ch == quote:
                 quote = None
-        elif ch in "\"'" and _opens_scalar(s, i):
+        elif ch in "\"'" and _opens_scalar(s, i, depth > 0):
             quote = ch
+        elif ch in "[{" and _opens_scalar(s, i, depth > 0):
+            depth += 1
+        elif ch in "]}" and depth:
+            depth -= 1
         elif ch == "#" and (i == 0 or s[i - 1].isspace()):
             break
         out.append(ch)
@@ -103,18 +115,44 @@ def _flow_items(rest: str) -> list[str]:
             continue
         cur.append(ch)
     items.append("".join(cur))
-    return [x.strip().strip("\"'") for x in items if x.strip()]
+    return [_unquote(x) for x in items if x.strip()]
+
+
+_ESCAPES = {'"': '"', "\\": "\\", "/": "/", "n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+
+
+def _unquote(value: str) -> str:
+    """A scalar's value: one pair of outer quotes removed and its escapes decoded. Unquoted text is only stripped."""
+    value = value.strip()
+    if len(value) > 1 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if len(value) > 1 and value[0] == value[-1] == '"':
+        return re.sub(r'\\(.)', lambda m: _ESCAPES.get(m.group(1), m.group(0)), value[1:-1])
+    return value
 
 
 _PROPS = re.compile(r"^(?:[&!]\S*\s*)+")  # a node's anchor (`&defaults`) and tag (`!!map`), before its value
 
 
 def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, ...], str]]]:
-    """The mapping keys (each as its full path) and the list items (parent path, item) in block-style YAML."""
+    """The mapping keys (each as its full path) and the list items (parent path, item) in block-style YAML.
+
+    An item that is a mapping (`- target: 80` / `published: 8080`, a long-syntax port) is recorded as its own keys
+    and values, sorted and joined (`published: 8080, target: 80`), so a change to any of them is a different item.
+    """
     keys: set[tuple[str, ...]] = set()
     items: set[tuple[tuple[str, ...], str]] = set()
     stack: list[tuple[int, str]] = []
     block_indent: int | None = None  # inside a `|` / `>` scalar: skip lines indented past this
+    # The mapping items still open, outermost first: (parent path, content column, key: value). An item can hold a
+    # list of mapping items of its own (a container's `ports:` with `- containerPort: 80`), so they nest.
+    open_items: list[tuple[tuple[str, ...], int, list[str]]] = []
+
+    def close_items(indent: int) -> None:
+        """Record each open item that a line at `indent` has backed out of (all of them for -1)."""
+        while open_items and indent < open_items[-1][1]:
+            parent, _, pairs = open_items.pop()
+            items.add((parent, ", ".join(sorted(pairs))))
     for raw in text.split("\n"):
         line = _strip_comment(raw)
         if not line.strip():
@@ -127,32 +165,39 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
         s = line.strip()
         if s in ("---", "...") or s.startswith("%"):
             continue
+        close_items(indent)  # back out of an item: to the next one, or to its parent
         if s.startswith("- ") or s == "-":
             while stack and stack[-1][0] > indent:
                 stack.pop()
             value = s[1:].strip()
-            items.add((tuple(k for _, k in stack), value.strip("\"'")))
+            cleaned = _PROPS.sub("", value).strip()
             if not _KEY.match(value):
-                if _PROPS.sub("", value)[:1] in ("|", ">"):
+                if cleaned[:1] in ("|", ">"):  # a block scalar's indicator is not its value
                     block_indent = indent
+                else:
+                    items.add((tuple(k for _, k in stack), _unquote(cleaned)))
                 continue
             # `- name: x` starts a mapping: `name` is a key at the item's content column, as its siblings are.
             indent, s = indent + len(s) - len(value), value
+            open_items.append((tuple(k for _, k in stack), indent, []))
         m = _KEY.match(s)
         if not m:
             continue
-        key = next(g for g in m.groups()[:3] if g is not None).strip()
-        rest = _PROPS.sub("", (m.group(4) or "").strip())
+        key = _unquote(m.group(1))
+        rest = _PROPS.sub("", (m.group(2) or "").strip())
         while stack and stack[-1][0] >= indent:
             stack.pop()
         path = (*(k for _, k in stack), key)
         keys.add(path)
+        if open_items and indent == open_items[-1][1]:
+            open_items[-1][2].append(f"{key}: {_unquote(rest)}".rstrip())
         if rest.startswith("[") and rest.endswith("]"):
             items.update((path, item) for item in _flow_items(rest))
         elif rest[:1] in ("|", ">"):
             block_indent = indent
         if not rest or rest[:1] in ("|", ">"):
             stack.append((indent, key))
+    close_items(-1)
     return keys, items
 
 
@@ -342,8 +387,10 @@ def _all(text: str | None) -> set[str] | None:
     return exports
 
 
-LIBRARIES = frozenset({"argus-cortex"})
-"""Repos whose modules other repos import: adding a public module there is a decision."""
+LIBRARIES = frozenset({"argus-cortex", "argus-atlas"})
+"""Repos whose modules other repos import: adding a public module there is a decision. argus-cortex is imported
+by every stage; argus-atlas by argus-realms (`argus-atlas>=0.4.1,<0.5`, its chunk addressing). A repo joins when
+another repo's pyproject depends on it."""
 
 
 def public_api(path: str, old: str | None, new: str | None, *, library: bool = False) -> list[str]:
@@ -378,7 +425,9 @@ def _nevers(text: str | None, *, any_heading: bool = False) -> list[str]:
                 rows.pop()  # the row before each table's `|---|` is its header
             after_row = False
         else:
-            rows.append(" ".join(line.strip().strip("|").split("|")[0].split()))
+            # A cell ends at an unescaped pipe; `\|` is a pipe in the cell's text.
+            first = re.split(r"(?<!\\)\|", line.strip().strip("|"))[0].replace("\\|", "|")
+            rows.append(" ".join(first.split()))
             after_row = True
     return rows
 

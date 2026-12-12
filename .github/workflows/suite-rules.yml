@@ -14,9 +14,9 @@ on:
   workflow_call:
     inputs:
       rules-ref:
-        description: "argus-ci ref the catalogue is read from (keep it in step with the @ref you call)."
+        description: "argus-ci ref the catalogue is read from (default: the commit this workflow was called at)."
         type: string
-        default: "v1"
+        default: ""
       paths:
         description: "Space-separated paths to scan (default: the whole repo)."
         type: string
@@ -29,15 +29,15 @@ jobs:
   suite-rules:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the base branch's baseline, for the ratchet
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: ${{ inputs.rules-ref }}
+          ref: ${{ inputs.rules-ref || job.workflow_sha || 'v1' }}
           path: .argus-ci
-      - uses: astral-sh/setup-uv@v7
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - name: Tool pins from the catalogue
         run: |
           python3 - <<'PY' >> "$GITHUB_ENV"
@@ -45,13 +45,31 @@ jobs:
           t = tomllib.load(open(".argus-ci/suite-rules/catalogue.toml", "rb"))["tools"]
           print(f"RUFF=uvx ruff@{t['ruff']}")
           print(f"SEMGREP=uvx --from semgrep=={t['semgrep']} semgrep")
+          print(f"PYYAML={t['pyyaml']}")
           PY
+      - name: PyYAML for compose-loopback
+        # The runner cannot write /usr/local, so `uv pip install --system` is permission denied.
+        # A venv under RUNNER_TEMP is writable; later steps find that python first. Callers of this
+        # workflow get the same install.
+        run: |
+          uv venv "$RUNNER_TEMP/pyyaml"
+          uv pip install --python "$RUNNER_TEMP/pyyaml/bin/python" "pyyaml==$PYYAML"
+          echo "$RUNNER_TEMP/pyyaml/bin" >> "$GITHUB_PATH"
       - name: The base branch's baseline
         if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
+        # Only a baseline absent from a base that resolves is first adoption. Any other git error fails the step:
+        # skipping the ratchet would let the baseline grow whenever the lookup broke.
         run: |
-          if git show "origin/$BASE_REF:.suite-rules-baseline.json" > "$RUNNER_TEMP/base-baseline.json" 2>/dev/null; then
+          set -eu
+          base="origin/$BASE_REF"
+          if ! git rev-parse --verify --quiet "$base^{commit}" > /dev/null; then
+            echo "::error::$base does not resolve; the baseline ratchet needs the base branch"
+            exit 1
+          fi
+          if git cat-file -e "$base:.suite-rules-baseline.json" 2> /dev/null; then
+            git show "$base:.suite-rules-baseline.json" > "$RUNNER_TEMP/base-baseline.json"
             echo "BASE_BASELINE=$RUNNER_TEMP/base-baseline.json" >> "$GITHUB_ENV"
           else
             echo "No baseline on $BASE_REF yet: first adoption, no ratchet check."

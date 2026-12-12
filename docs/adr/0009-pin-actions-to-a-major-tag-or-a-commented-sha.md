@@ -1,9 +1,9 @@
 ---
-status: proposed
+status: superseded
 date: 2026-11-15
 deciders: [smk762]
 supersedes: []
-superseded-by: []
+superseded-by: [10]
 tags: [workflows, actions, pinning]
 ---
 

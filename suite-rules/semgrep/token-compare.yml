@@ -22,21 +22,22 @@ rules:
           - pattern: hmac.new(...).$D() != $A
           # A secret-named value. The words that mark a count, a limit, a hash or a name only count as a whole
           # part of the identifier (split at `_`, `.` or a camelCase hump): `min` in `admin_token` and `sha` in
-          # `shared_secret` are not words of their own. Keep this regex the same as $B's below.
+          # `shared_secret` are not words of their own. `token` at the start of `tokenize` / `tokenizer` is the
+          # lexer, not a credential (#114). Keep this regex the same as $B's below.
           - patterns:
               - pattern-either:
                   - pattern: $A == $B
                   - pattern: $A != $B
               - metavariable-regex:
                   metavariable: $A
-                  regex: '^(?!.*(?:(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?i:count|len|length|limit|budget|usage|total|type|kind|name|max|maximum|min|minimum|num|number|expir[a-z]*|ttl|scope|format|prefix|path|url|sha\d*|digest|hash|checksum|etag)(?i:s|es|er|ers|ed|ing)?(?:(?![A-Za-z])|(?<=[a-z])(?=[A-Z]))|(?i:_id\b|\.id\b|_at\b))).*(?i:token|secret|api_?key|password|passwd|authorization|bearer|credential)'
+                  regex: '^(?!.*(?:(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?i:count|len|length|limit|budget|usage|total|type|kind|name|max|maximum|min|minimum|num|number|expir[a-z]*|ttl|scope|format|prefix|path|url|sha\d*|digest|hash|checksum|etag)(?i:s|es|er|ers|ed|ing)?(?:(?![A-Za-z])|(?<=[a-z])(?=[A-Z]))|(?i:_id\b|\.id\b|_at\b))).*(?i:token(?!i[sz])|secret|api_?key|password|passwd|authorization|bearer|credential)'
           - patterns:
               - pattern-either:
                   - pattern: $A == $B
                   - pattern: $A != $B
               - metavariable-regex:
                   metavariable: $B
-                  regex: '^(?!.*(?:(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?i:count|len|length|limit|budget|usage|total|type|kind|name|max|maximum|min|minimum|num|number|expir[a-z]*|ttl|scope|format|prefix|path|url|sha\d*|digest|hash|checksum|etag)(?i:s|es|er|ers|ed|ing)?(?:(?![A-Za-z])|(?<=[a-z])(?=[A-Z]))|(?i:_id\b|\.id\b|_at\b))).*(?i:token|secret|api_?key|password|passwd|authorization|bearer|credential)'
+                  regex: '^(?!.*(?:(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))(?i:count|len|length|limit|budget|usage|total|type|kind|name|max|maximum|min|minimum|num|number|expir[a-z]*|ttl|scope|format|prefix|path|url|sha\d*|digest|hash|checksum|etag)(?i:s|es|er|ers|ed|ing)?(?:(?![A-Za-z])|(?<=[a-z])(?=[A-Z]))|(?i:_id\b|\.id\b|_at\b))).*(?i:token(?!i[sz])|secret|api_?key|password|passwd|authorization|bearer|credential)'
       # Both sides must be values: comparing with a literal or None isn't checking a secret.
       - pattern-not: $A == "..."
       - pattern-not: $A != "..."
@@ -44,6 +45,24 @@ rules:
       - pattern-not: '"..." != $B'
       - pattern-not: $A == None
       - pattern-not: $A != None
+      # A token's type or kind compared with a constant is lexing, not a secret check (#114):
+      # `tok.type == tokenize.COMMENT`, `tok.kind == TokenKind.NAME`.
+      - pattern-not: $X.type == $Y
+      - pattern-not: $Y == $X.type
+      - pattern-not: $X.type != $Y
+      - pattern-not: $Y != $X.type
+      - pattern-not: $X.kind == $Y
+      - pattern-not: $Y == $X.kind
+      - pattern-not: $X.kind != $Y
+      - pattern-not: $Y != $X.kind
+      - pattern-not: $X == token.$C
+      - pattern-not: token.$C == $X
+      - pattern-not: $X != token.$C
+      - pattern-not: token.$C != $X
+      - pattern-not: $X == tokenize.$C
+      - pattern-not: tokenize.$C == $X
+      - pattern-not: $X != tokenize.$C
+      - pattern-not: tokenize.$C != $X
       # SQL filters compare in the database, not in Python.
       - pattern-not-inside: $Q.where(...)
       - pattern-not-inside: $Q.filter(...)

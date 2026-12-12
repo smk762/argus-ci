@@ -640,14 +640,15 @@ class TokenCompare(unittest.TestCase):
     def test_an_exclusion_word_inside_another_word_does_not_hide_a_secret(self):
         rx = self.regexes()
         for name in ("admin_token", "ADMIN_API_KEY", "shared_secret", "SHARED_SECRET", "settings.admin_token",
-                     "account_token", "id_token", "x_api_token"):
+                     "account_token", "id_token", "x_api_token", "tokenizer_api_token"):
             self.assertTrue(rx.match(name), name)
 
     def test_counts_limits_hashes_and_names_are_not_secrets(self):
         rx = self.regexes()
         for name in ("max_tokens", "MAX_TOKENS", "maxTokens", "total_tokens", "token_counter", "tokenLength",
                      "token_type", "token_hashes", "password_hash", "hashed_key", "expected_sha256", "token_id",
-                     "token.id", "token_expires_at", "TOKEN_TTL", "secret_name", "api_key_prefix"):
+                     "token.id", "token_expires_at", "TOKEN_TTL", "secret_name", "api_key_prefix",
+                     "tokenize.COMMENT", "self.tokenizer", "Tokenizer", "tokenised"):
             self.assertFalse(rx.match(name), name)
 
 

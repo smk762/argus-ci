@@ -202,9 +202,9 @@ message = "A compose service publishes a port off loopback, uses network_mode: h
 id = "agent-instruction-owners"
 class = "fail_open"
 # AGENTS.md and the Cursor pack rule can redirect an agent (argus-cortex#333). When either file is
-# at the repo root, .github/CODEOWNERS must give it an owner. A convention until the auditor has a
-# class for it: CI still fails the hit, and the auditor does not count it. A repo with neither file
-# is skipped.
+# at the repo root, .github/CODEOWNERS must give it an owner. Owning a file is not a fail-open.
+# class is fail_open because that is the placeholder for a convention the auditor has no class for
+# yet: CI still fails the hit, and the auditor does not count it. A repo with neither file is skipped.
 kind = "convention"
 tool = "codeowners"
 severity = "MEDIUM"
@@ -213,9 +213,10 @@ message = "AGENTS.md or .cursor/rules/agent-coding-packs.mdc is at the repo root
 [[rules]]
 id = "entrypoints-on-top"
 class = "fail_open"
-# cli, server and __main__ stay above the library (argus-cortex#332). A convention until the
-# auditor has a class for it: CI still fails the hit, and the auditor does not count it. A repo
-# with no src package (or import-linter root package) that contains one of those modules is skipped.
+# cli, server and __main__ stay above the library (argus-cortex#332). A layering breach is not a
+# fail-open. class is fail_open because that is the placeholder for a convention the auditor has no
+# class for yet: CI still fails the hit, and the auditor does not count it. A repo with no src
+# package (or import-linter root package) that contains one of those modules is skipped.
 kind = "convention"
 tool = "entrypoints"
 severity = "MEDIUM"

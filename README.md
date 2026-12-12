@@ -382,6 +382,27 @@ doesn't see a check through a repo's own compare helper, or a multi-token check 
 cortex has no helper for yet: those stay in the baseline. The rest of `fail_open` (bind and CORS exposure, a missing
 verdict counted as a pass, empty allow-lists, a dependency error read as a pass) is per-instance logic, not this rule.
 
+### Paths joined from data
+
+**`data-path-join`** (ai-code-auditor#771, class `path_traversal`, a guard) covers what `request-path-to-fs` can't
+see: a path built from a value that came from data rather than from a request. It reports a value read in the same
+function from parsed JSON, YAML or TOML, a CSV row, a database row (`fetchone` / `fetchall`), an HTTP response body
+(`.json()`), a process's output (`check_output`, `run(...).stdout`, `communicate()`) or a file's text (`read_text`,
+`readlines`), when it is joined under a root (`root / x`, `os.path.join(root, x)`, `Path(root, x)`, `joinpath`,
+`with_name`, a string with text ahead of it) and the path reaches the filesystem (`open`, a read or a write, `unlink`,
+a move or a copy, `mkdir`, `exists`, `is_file`, `stat`). A root read from data and joined with a literal is not a
+join of data, and neither is a data path used whole (a configured model path).
+
+Only `argus_cortex.fs` clears a value, resolved through the imports (`from argus_cortex.fs import safe_join`,
+`from argus_cortex import fs`, an alias): `safe_join`, `safe_name` or `safe_basename` called on it, `is_within` as a
+guard that raises, returns or continues, or around the use. A function of the same name from anywhere else clears
+nothing. A containment check written on the resolved path (`p.resolve().is_relative_to(root)`, `relative_to`,
+`commonpath`) and an allow-list guard still count. `request-path-to-fs` takes the same validators: neither rule
+trusts a function by its name.
+
+Semgrep's taint runs within one function here, so a value that reaches the join as a parameter of another function
+(a finding's path handed to a reader, a patch's file list) is not seen; nor is a slice of the value (`line[3:]`).
+
 ### Published ports
 
 **`compose-loopback`** reads every `*compose*.yml` / `*compose*.yaml` (not under `.github/`) as YAML and
@@ -417,7 +438,13 @@ auditor doesn't count their hits as findings:
 - `sibling-checkout-read`: no path into a sibling repo's checkout (`../argus-x`, `/home/<user>/argus-x`,
   `.parent / "argus-x"`). Repos talk over HTTP or a versioned schema (SUITE.md's shared rules).
 - `cortex-copy`: no local copy of a helper cortex ships (`safe_join`, `safe_name`, `env_flag`,
-  `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`.
+  `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`. A copy of `safe_join` under another name
+  counts too: a function named like a path helper (`_inside`, `_within`, `_resolve_within`, `resolve_under_root`,
+  `contained`, `_confined`, `_confine_folder`, ...) that resolves a path, checks it is under a root, and hands it
+  back or raises. A predicate (`-> bool`) is left alone, because whether it means "must be inside" or "must be
+  outside" depends on its caller, and `is_within` answers False for a path it can't resolve. So are a lexical helper
+  that never resolves (a git-tree path, a storage key), a wrapper that calls `argus_cortex.fs`, and archive
+  extraction (ai-code-auditor#780's oracle).
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
   `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,

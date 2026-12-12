@@ -107,7 +107,7 @@ def _not_after_assignment(anchors: list[str]) -> str:
             + "\n".join(f"                    - pattern-inside: |\n{_indent(a, 24)}" for a in anchors))
 
 
-def _guard(conds: list[str], comment: str, where: str = "") -> str:
+def _guard(conds: list[str], comment: str, where: str = "", rejects: tuple[str, ...] = REJECTS) -> str:
     """A sanitizer for $X after a rejecting guard that one of `conds` dominates.
 
     Only the code after the `if` is cleared. Its body runs when the check failed
@@ -121,7 +121,7 @@ def _guard(conds: list[str], comment: str, where: str = "") -> str:
     for c in conds:
         for form in _GUARD_FORMS:
             test = form.format(c=c)
-            for rej in REJECTS:
+            for rej in rejects:
                 out.append(f"              - pattern-inside: |\n                  {test}\n"
                            f"                      ...\n                      {rej}\n                  ...")
             after.append(f"          - pattern-not-inside: |\n              {test}\n                  ...")
@@ -195,9 +195,9 @@ def _in_allowlist_body() -> str:
     ])
 
 
-# Callee names, anchored on the function's own name (the last dotted part).
+# request-url-outbound's validators: callee names, anchored on the function's own name (the last dotted part).
 # Validators that raise on a bad value clear it by side effect; predicates only count inside a rejecting guard.
-# `safe_join` is argus_cortex.fs's, which raises; Werkzeug's and Flask's return None instead (WERKZEUG_SAFE_JOIN).
+# The path rules don't trust names: they take argus_cortex.fs's functions only (_CORTEX_VALIDATORS).
 RAISING_VALIDATOR = r"^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|safe_join|safe_name|safe_path|resolve_under\w*|\w+_or_404)$"
 PREDICATE = r"^(.*\.)?(is_\w*(safe|valid|allowed|permitted|within|under_root)\w*|\w+_is_(safe|valid|allowed)|allowed_\w+|\w+_(allowed|permitted))$"
 
@@ -205,12 +205,10 @@ PREDICATE = r"^(.*\.)?(is_\w*(safe|valid|allowed|permitted|within|under_root)\w*
 WERKZEUG_SAFE_JOIN = ("werkzeug.utils.safe_join", "werkzeug.security.safe_join", "flask.safe_join",
                       "flask.helpers.safe_join")
 
-SANITIZERS = "\n".join([
-    """    pattern-sanitizers:
-      - pattern: int(...)
-      - pattern: float(...)
-      # basename('..') and Path('..').name are '..', so neither confines a path.
-      # A validator that raises on a bad value clears it from then on.
+_FS = "argus_cortex.fs"
+
+# The URL rule's validators, by name: a validator that raises on a bad value clears it from then on.
+_NAMED_VALIDATORS = """      # A validator that raises on a bad value clears it from then on.
       - by-side-effect: true
         patterns:
           - pattern: $F(..., $X, ...)
@@ -218,7 +216,30 @@ SANITIZERS = "\n".join([
               metavariable: $F
               regex: """ + RAISING_VALIDATOR + "\n" + "\n".join(
     f"          - pattern-not: {c}(...)" for c in WERKZEUG_SAFE_JOIN) + """
-          - focus-metavariable: $X
+          - focus-metavariable: $X"""
+
+# The path rules' validators: argus_cortex.fs's own functions, resolved through the imports (`from argus_cortex.fs
+# import safe_join`, `from argus_cortex import fs`, an alias). They raise PathRefused on a value outside the root, so it
+# is clean from then on. A local function named safe_join, or another package's, is not one of them (ai-code-auditor
+# #771): a name says nothing about what the function checks.
+_CORTEX_VALIDATORS = f"""      # argus_cortex.fs's own functions, import-aware; a function of the same name from anywhere else clears nothing.
+      - by-side-effect: true
+        patterns:
+          - pattern-either:
+              - pattern: {_FS}.safe_join(..., $X, ...)
+              - pattern: {_FS}.safe_name($X, ...)
+              - pattern: {_FS}.safe_basename($X, ...)
+          - focus-metavariable: $X"""
+
+
+def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] = REJECTS,
+                extra: tuple[str, ...] = ()) -> str:
+    return "\n".join([
+    """    pattern-sanitizers:
+      - pattern: int(...)
+      - pattern: float(...)
+      # basename('..') and Path('..').name are '..', so neither confines a path.
+""" + validators + """
       # relative_to raises ValueError when the resolved path is outside the root.
       - by-side-effect: true
         patterns:
@@ -232,26 +253,74 @@ SANITIZERS = "\n".join([
               ...
           - pattern: $X.relative_to(...)
           - focus-metavariable: $X""",
+    *extra,
     _guard(["not $X.resolve(...).is_relative_to(...)", "$X.resolve(...).parent != $B", "$B != $X.resolve(...).parent",
             *_commonpath("$X.resolve(...)"), *_commonpath("str($X.resolve(...))")],
            "A containment guard: `if not X.resolve().is_relative_to(root): raise`, or the parent / commonpath form.\n"
            "      # Neither is_relative_to() nor commonpath() collapses `..`, so the path they see must be resolved:\n"
-           "      # `if not X.is_relative_to(root)` on an unresolved X passes root / '../../etc/passwd'."),
+           "      # `if not X.is_relative_to(root)` on an unresolved X passes root / '../../etc/passwd'.", rejects=rejects),
     _guard(["not $X.is_relative_to(...)", "$X.parent != $B", "$B != $X.parent", *_commonpath("$X"), *_commonpath("str($X)")],
            "The same guard on a path resolved when it was assigned: `p = (root / X).resolve()`, then\n"
            "      # `if not p.is_relative_to(root): raise`. resolve() alone confines nothing, so p stays tainted until here.",
-           _RESOLVED),
+           _RESOLVED, rejects=rejects),
     _guard(_commonpath("os.path.$NORM($X)"),
            "commonpath() over the normalised path: `if os.path.commonpath([root, os.path.realpath(X)]) != root`.",
-           _NORMALISED),
+           _NORMALISED, rejects=rejects),
     _guard([f"{c}(..., $X, ...) is None" for c in WERKZEUG_SAFE_JOIN],
-           "Werkzeug's safe_join returns None for a path outside the root: `if safe_join(root, X) is None: abort(404)`."),
-    _guard(["not $F(..., $X, ...)"], "A predicate validator as a rejecting guard: `if not is_safe(X): abort(400)`.",
-           "\n          - metavariable-regex:\n              metavariable: $F\n              regex: " + PREDICATE),
+           "Werkzeug's safe_join returns None for a path outside the root: `if safe_join(root, X) is None: abort(404)`.",
+           rejects=rejects),
+    predicate_guard,
     _guard(["$X not in $C"], "An allow-list guard: `if X not in ALLOWED: raise`. A membership test that rejects nothing\n"
-           "      # (`if url in cache: ...`, `if name not in seen: seen.add(name)`) is not one."),
+           "      # (`if url in cache: ...`, `if name not in seen: seen.add(name)`) is not one.", rejects=rejects),
     _in_allowlist_body(),
-])
+    ])
+
+
+# The URL rule keeps its validators by name (they check URLs, not paths).
+SANITIZERS = _sanitizers(
+    _NAMED_VALIDATORS,
+    _guard(["not $F(..., $X, ...)"], "A predicate validator as a rejecting guard: `if not is_safe(X): abort(400)`.",
+           "\n          - metavariable-regex:\n              metavariable: $F\n              regex: " + PREDICATE))
+
+# Reading a value back from a containment check: the body of `if is_within(root, p):` with no else, and the rest of a
+# condition the check short-circuits (`if not p.resolve().is_relative_to(root) or not p.is_dir(): return`).
+_WITHIN_BODY = f"""      # The body of `if is_within(root, p):`, when the if has no else.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  if {_FS}.is_within(..., $X):
+                      ...
+              - pattern-inside: |
+                  if {_FS}.is_within(..., $X) and ...:
+                      ...
+          - pattern-not-inside: |
+              if {_FS}.is_within(..., $X):
+                  ...
+              else:
+                  ...
+          - pattern: $X
+      # The rest of a condition the containment check short-circuits:
+      # `if not p.resolve().is_relative_to(root) or not p.is_dir(): return`.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: not $X.resolve(...).is_relative_to(...) or ...
+              - pattern-inside: $X.resolve(...).is_relative_to(...) and ...
+              - pattern-inside: not {_FS}.is_within(..., $X) or ...
+              - pattern-inside: {_FS}.is_within(..., $X) and ...
+          - pattern: $X"""
+
+
+def _path_sanitizers(rejects: tuple[str, ...]) -> str:
+    """The path rules' sanitizers: cortex's fs functions (import-aware), its is_within as a guard, and the hand-written
+    containment checks on the resolved path."""
+    return _sanitizers(
+        _CORTEX_VALIDATORS,
+        _guard([f"not {_FS}.is_within(..., $X)"],
+               "cortex's is_within as a rejecting guard: `if not is_within(root, p): raise`.", rejects=rejects),
+        rejects, (_WITHIN_BODY,))
+
+
+PATH_SANITIZERS = _path_sanitizers(REJECTS)
 
 # Calls taint_assume_safe_functions would otherwise clear although their result is the value they were given.
 # The method names are listed, not a regex: semgrep 1.180 fails the whole file (String.sub) on a
@@ -335,11 +404,20 @@ PROPAGATORS = r"""    pattern-propagators:
 """
 
 
-PATH_SINKS = """    pattern-sinks:
+# Path methods that touch the filesystem.
+_PATH_METHODS = ("open", "read_text", "read_bytes", "write_text", "write_bytes", "unlink", "rmdir", "mkdir", "rename",
+                 "replace", "touch", "symlink_to", "iterdir", "glob", "rglob")
+
+
+def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, extra: tuple[str, ...] = (),
+                any_path_method: bool = True) -> str:
+    """The filesystem sinks. *requires* puts a taint label on them; *extra* adds call patterns. *any_path_method*
+    counts every method of `Path(P)`, `resolve()` included; without it only *methods* do."""
+    head = f"      - requires: {requires}\n        patterns:\n" if requires else "      - patterns:\n"
+    return ("""    pattern-sinks:
       # Where the path is used, not where it is built: code often builds a path and checks it
       # before touching the filesystem.
-      - patterns:
-          - pattern-either:
+""" + head + """          - pattern-either:
               - pattern: open($P, ...)
               - pattern: io.open($P, ...)
               - pattern: open(Path($P), ...)
@@ -355,12 +433,11 @@ PATH_SINKS = """    pattern-sinks:
               - pattern: FileResponse($P, ...)
               - pattern: send_file($P, ...)
               - pattern: send_from_directory($D, $P, ...)
-              - pattern: Path($P).$M(...)
-              - patterns:
+""" + ("              - pattern: Path($P).$M(...)\n" if any_path_method else "") + "".join(f"              - pattern: {e}\n" for e in extra) + """              - patterns:
                   - pattern: $P.$M(...)
                   - metavariable-regex:
                       metavariable: $M
-                      regex: ^(open|read_text|read_bytes|write_text|write_bytes|unlink|rmdir|mkdir|rename|replace|touch|symlink_to|iterdir|glob|rglob)$
+                      regex: ^(""" + "|".join(methods) + """)$
               # The destination of a move or a link: `src.rename(root / X)` writes wherever X points. One argument, as
               # Path.rename / replace / hardlink_to take, so `s.replace(old, new)` on a string is not one.
               - patterns:
@@ -369,7 +446,10 @@ PATH_SINKS = """    pattern-sinks:
                       metavariable: $M
                       regex: ^(rename|replace|hardlink_to)$
               - pattern: $R.symlink_to($P, ...)
-          - focus-metavariable: $P"""
+          - focus-metavariable: $P""")
+
+
+PATH_SINKS = _path_sinks()
 
 
 _CLIENT = "(?i).*(client|session|http).*"
@@ -602,6 +682,122 @@ URL_SINKS = "\n".join([
           - focus-metavariable: $ARG""",
 ])
 
+# data-path-join: a path joined from a value that came from data, not from a request.
+#
+# The taint has two labels. DATA is a value read from data in the same function: parsed JSON, YAML or TOML, a CSV
+# row, a database row, an HTTP response body, a subprocess's output, or the text of a file. JOINED is a DATA value
+# joined under a root (`root / x`, `os.path.join(root, x)`, `Path(root, x)`, `root.joinpath(x)`, `p.with_name(x)`, a
+# string with text ahead of it): only the part after the root counts, so a root read from config joined with a
+# literal is not one, and neither is a data value used as a whole path. A path is reported when a JOINED value
+# reaches a filesystem call.
+#
+# Only argus_cortex.fs clears it, import-aware: `safe_join` / `safe_name` / `safe_basename` called on the value
+# (they raise), `if not is_within(root, p): raise / return / continue`, and the body of `if is_within(root, p):`.
+# A local function of the same name does not count. A hand-written containment check on the resolved path
+# (`p.resolve().is_relative_to(root)`, `relative_to`, `commonpath`) and an allow-list membership guard still clear
+# it, as in request-path-to-fs: they confine the path, and cortex-copy is where local helpers are flagged.
+
+# A reject inside a loop: `continue` skips the value.
+DATA_REJECTS = (*REJECTS, "continue")
+
+_DATA_CALLS = (
+    "json.load(...)", "json.loads(...)",
+    "yaml.safe_load(...)", "yaml.load(...)", "yaml.full_load(...)", "yaml.unsafe_load(...)",
+    "yaml.safe_load_all(...)", "yaml.load_all(...)",
+    "tomllib.load(...)", "tomllib.loads(...)", "tomli.load(...)", "tomli.loads(...)",
+    "toml.load(...)", "toml.loads(...)",
+    "csv.reader(...)", "csv.DictReader(...)",
+    "subprocess.check_output(...)", "subprocess.getoutput(...)",
+    "subprocess.run(...).stdout", "subprocess.run(...).stdout.splitlines()",
+    "$C.fetchone()", "$C.fetchall()", "$C.fetchmany(...)",
+    "$R.json()", "await $R.json()",
+    "$P.read_text(...)", "$F.readlines()",
+)
+
+DATA_SOURCES = "\n".join([
+    "    pattern-sources:",
+    "      # A value read from data in this function.",
+    "      - label: DATA",
+    "        # exact: the value itself, not its parts (`(root / x).read_text()` labels the text, not `x`).",
+    "        exact: true",
+    "        pattern-either:",
+    *(f"          - pattern: {c}" for c in _DATA_CALLS),
+    "          # The output of a process run earlier in the function: `r = subprocess.run(...)`, `r.stdout`.",
+    "          - patterns:",
+    "              - pattern-either:",
+    "                  - pattern-inside: |",
+    "                      $PROC = subprocess.run(...)",
+    "                      ...",
+    "                  - pattern-inside: |",
+    "                      $PROC = await asyncio.create_subprocess_exec(...)",
+    "                      ...",
+    "              - pattern-either:",
+    "                  - pattern: $PROC.stdout",
+    "                  - pattern: $PROC.communicate(...)",
+    "                  - pattern: await $PROC.communicate(...)",
+    "      # That value joined under a root, the root being anything ahead of it. Only the joined part is labelled,",
+    "      # so a data root with a literal name (`Path(cfg[\"dir\"]) / \"x.json\"`) is not a join of data.",
+    "      - label: JOINED",
+    "        requires: DATA",
+    "        exact: true",
+    "        patterns:",
+    "          - pattern-either:",
+    "              - pattern: $R / $X",
+    "              - pattern: os.path.join($R, ..., $X, ...)",
+    "              - pattern: posixpath.join($R, ..., $X, ...)",
+    "              - patterns:",
+    "                  - pattern: $PATH($R, ..., $X, ...)",
+    "                  - metavariable-regex:",
+    "                      metavariable: $PATH",
+    "                      regex: ^(.*\\.)?(Pure)?(Posix|Windows)?Path$",
+    "              - pattern: $R.joinpath(..., $X, ...)",
+    "              - pattern: $R.with_name($X)",
+    "              - pattern: $R.with_stem($X)",
+    "              - pattern: $R + $X",
+    "              - pattern: f\"...{$X}...\"",
+    "          - focus-metavariable: $X",
+])
+
+DATA_SANITIZERS = _path_sanitizers(DATA_REJECTS)
+
+# What a value read from data passes through before it is joined: a record's fields, a line of text, a regex match.
+# Under taint_assume_safe_functions a call's result carries no taint unless it is listed here.
+_DATA_RECEIVER_KEEPS = ("get", "items", "values", "keys", "pop", "setdefault", "split", "rsplit", "splitlines",
+                        "partition", "rpartition", "group", "groups", "groupdict", "findall", "finditer", "search",
+                        "match")
+_DATA_ARGUMENT_KEEPS = (r"^(list|sorted|set|frozenset|tuple|reversed|enumerate|zip|iter|next|dict|filter|"
+                        r"re\.(findall|finditer|search|match|split|sub)|shlex\.split|(.*\.)?(findall|finditer|search|match))$")
+
+DATA_PROPAGATORS = PROPAGATORS + """      # A record's field, a line, a regex match of a value from data: d.get("path"), text.splitlines(), m.group(1).
+      - by-side-effect: false
+        patterns:
+          - pattern: $F(...)
+          - metavariable-pattern:
+              metavariable: $F
+              pattern-either:
+""" + "".join(f"                - pattern: $X.{m}\n" for m in _DATA_RECEIVER_KEEPS) + """          - focus-metavariable: $F
+        from: $X
+        to: $F
+      # Collecting or matching it keeps it: sorted(names), re.findall(pattern, text), PATTERN.search(text).
+      - by-side-effect: false
+        patterns:
+          - pattern: $F(..., $X, ...)
+          - focus-metavariable: $F
+          - metavariable-regex:
+              metavariable: $F
+              regex: """ + _DATA_ARGUMENT_KEEPS + """
+        from: $X
+        to: $F
+"""
+
+_DATA_SINK_EXTRA = ("os.path.exists($P)", "os.path.isfile($P)", "os.path.isdir($P)", "os.path.getsize($P)",
+                    "os.stat($P, ...)", "os.listdir($P)", "os.makedirs($P, ...)", "os.rmdir($P)")
+# Path(P).resolve() is not a use of P: `blocked.add(Path(p).resolve())` only names it. A probe (exists, is_file, stat)
+# is: it tells the caller whether a file outside the root exists.
+DATA_SINKS = _path_sinks("JOINED", (*_PATH_METHODS, "exists", "is_file", "is_dir", "stat", "lstat"), _DATA_SINK_EXTRA,
+                         any_path_method=False)
+
+
 EXCLUDE = """    paths:
       exclude:
         - "tests/"
@@ -612,26 +808,42 @@ EXCLUDE = """    paths:
 HEADER = "# Generated by _generate.py from one shared source definition; edit that file, not this one.\n"
 
 
-def rule(rid: str, cls: str, message: str, sinks: str) -> str:
+def rule(rid: str, cls: str, message: str, sinks: str, sanitizers: str = SANITIZERS) -> str:
     # message and class go in as JSON strings, which are valid YAML double-quoted scalars: a newline,
     # `: `, `#` or a leading `[`/`&` in them can't break the document or add keys.
     return (f"{HEADER}rules:\n  - id: {rid}\n    mode: taint\n"
             "    options:\n      taint_assume_safe_functions: true\n      taint_assume_safe_indexes: true\n"
             f"    languages: [python]\n    severity: ERROR\n"
             f"    message: {json.dumps(message)}\n    metadata:\n      class: {json.dumps(cls)}\n      catalogue: argus-ci/suite-rules\n"
-            f"{EXCLUDE}\n{sources()}\n{SANITIZERS}\n{PROPAGATORS}\n{sinks}\n")
+            f"{EXCLUDE}\n{sources()}\n{sanitizers}\n{PROPAGATORS}\n{sinks}\n")
+
+
+def data_rule(rid: str, cls: str, message: str) -> str:
+    return (f"{HEADER}rules:\n  - id: {rid}\n    mode: taint\n"
+            "    options:\n      taint_assume_safe_functions: true\n      taint_assume_safe_indexes: true\n"
+            f"    languages: [python]\n    severity: ERROR\n"
+            f"    message: {json.dumps(message)}\n    metadata:\n      class: {json.dumps(cls)}\n"
+            f"      catalogue: argus-ci/suite-rules\n"
+            f"{EXCLUDE}\n{DATA_SOURCES}\n{DATA_SANITIZERS}\n{DATA_PROPAGATORS}{DATA_SINKS}\n")
+
+
+DATA_PATH_JOIN_MESSAGE = ("A value read from data (JSON, YAML, a database row, a response body, a process's output, a "
+                          "file's text) is joined under a root and the path reaches the filesystem unchecked. Join it "
+                          "with argus_cortex.fs.safe_join(root, value), or check a single id with safe_name: both "
+                          "raise PathRefused for a value that leaves the root.")
 
 
 def main() -> None:
     (HERE / "request-path-to-fs.yml").write_text(rule(
         "request-path-to-fs", "path_traversal",
         "Request input reaches a filesystem path. Use argus_cortex.fs.safe_join(root, value), or safe_name for a single id, which returns the resolved path under root or raises PathRefused.",
-        PATH_SINKS))
+        PATH_SINKS, PATH_SANITIZERS))
     (HERE / "request-url-outbound.yml").write_text(rule(
         "request-url-outbound", "ssrf",
         "Request input becomes the URL of an outbound call (SSRF). Fetch it with argus_cortex.net.fetch / afetch, which checks every resolved address, pins the connection and re-checks redirects; pass allow_hosts for internal services.",
         URL_SINKS))
-    print("wrote request-path-to-fs.yml, request-url-outbound.yml")
+    (HERE / "data-path-join.yml").write_text(data_rule("data-path-join", "path_traversal", DATA_PATH_JOIN_MESSAGE))
+    print("wrote request-path-to-fs.yml, request-url-outbound.yml, data-path-join.yml")
 
 
 if __name__ == "__main__":

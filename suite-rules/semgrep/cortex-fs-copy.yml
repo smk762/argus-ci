@@ -1,0 +1,135 @@
+rules:
+  - id: cortex-fs-copy
+    languages: [python]
+    severity: WARNING
+    message: >-
+      This is a local copy of argus_cortex.fs.safe_join under another name: it resolves a path, checks it is under a
+      root, and hands the path back or raises. Import argus_cortex.fs.safe_join (or safe_name for a single id) instead,
+      so one implementation gets every fix.
+    metadata:
+      class: fail_open
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude:
+        - "argus_cortex/"
+        - "tests/"
+        - "test_*.py"
+        - "*_test.py"
+        - "conftest.py"
+    pattern-either:
+      # A local copy of argus_cortex.fs.safe_join under another name (ai-code-auditor#771): a path helper that resolves
+      # a path and checks it is under a root, and hands the path back or raises. Not flagged, because cortex can't
+      # stand in for them (ai-code-auditor#780's oracle):
+      # - a predicate that answers a bool (`-> bool`): whether it means "must be inside" or "must be outside" depends
+      #   on its caller, and is_within answers False for a path it can't resolve, which allows a "must be outside" check;
+      # - a lexical helper that never resolves (a git-tree path, a storage key, a path with no disk root);
+      # - a wrapper that calls argus_cortex.fs itself, and archive extraction.
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $F(...):
+                    ...
+              - pattern: |
+                  async def $F(...):
+                    ...
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^_?(inside|within|is_within|resolve_within|resolve_under\w*|contained|confined|confine_\w+|safe_path|safe_basename)$
+          - pattern-either:
+                  - pattern: |
+                      def $F(...):
+                        ...
+                        <... $P.resolve(...) ...>
+                        ...
+                  - pattern: |
+                      async def $F(...):
+                        ...
+                        <... $P.resolve(...) ...>
+                        ...
+                  - pattern: |
+                      def $F(...):
+                        ...
+                        <... os.path.realpath(...) ...>
+                        ...
+                  - pattern: |
+                      async def $F(...):
+                        ...
+                        <... os.path.realpath(...) ...>
+                        ...
+          - pattern-either:
+                  - pattern: |
+                      def $F(...):
+                        ...
+                        <... $A.is_relative_to(...) ...>
+                        ...
+                  - pattern: |
+                      async def $F(...):
+                        ...
+                        <... $A.is_relative_to(...) ...>
+                        ...
+                  - pattern: |
+                      def $F(...):
+                        ...
+                        <... $A.relative_to(...) ...>
+                        ...
+                  - pattern: |
+                      async def $F(...):
+                        ...
+                        <... $A.relative_to(...) ...>
+                        ...
+                  - pattern: |
+                      def $F(...):
+                        ...
+                        <... $A in $B.parents ...>
+                        ...
+                  - pattern: |
+                      async def $F(...):
+                        ...
+                        <... $A in $B.parents ...>
+                        ...
+                  - pattern: |
+                      def $F(...):
+                        ...
+                        <... $A not in $B.parents ...>
+                        ...
+                  - pattern: |
+                      async def $F(...):
+                        ...
+                        <... $A not in $B.parents ...>
+                        ...
+                  - pattern: |
+                      def $F(...):
+                        ...
+                        <... os.path.commonpath(...) ...>
+                        ...
+                  - pattern: |
+                      async def $F(...):
+                        ...
+                        <... os.path.commonpath(...) ...>
+                        ...
+          - pattern-not: |
+              def $F(...) -> bool:
+                ...
+          - pattern-not: |
+              async def $F(...) -> bool:
+                ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... argus_cortex.fs.$G(...) ...>
+                ...
+          - pattern-not: |
+              async def $F(...):
+                ...
+                <... argus_cortex.fs.$G(...) ...>
+                ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... $T.extractall(...) ...>
+                ...
+          - pattern-not: |
+              async def $F(...):
+                ...
+                <... $T.extractall(...) ...>
+                ...

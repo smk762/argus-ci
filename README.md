@@ -438,13 +438,14 @@ auditor doesn't count their hits as findings:
 - `sibling-checkout-read`: no path into a sibling repo's checkout (`../argus-x`, `/home/<user>/argus-x`,
   `.parent / "argus-x"`). Repos talk over HTTP or a versioned schema (SUITE.md's shared rules).
 - `cortex-copy`: no local copy of a helper cortex ships (`safe_join`, `safe_name`, `env_flag`,
-  `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`. A copy of `safe_join` under another name
-  counts too: a function named like a path helper (`_inside`, `_within`, `_resolve_within`, `resolve_under_root`,
-  `contained`, `_confined`, `_confine_folder`, ...) that resolves a path, checks it is under a root, and hands it
-  back or raises. A predicate (`-> bool`) is left alone, because whether it means "must be inside" or "must be
-  outside" depends on its caller, and `is_within` answers False for a path it can't resolve. So are a lexical helper
-  that never resolves (a git-tree path, a storage key), a wrapper that calls `argus_cortex.fs`, and archive
-  extraction (ai-code-auditor#780's oracle).
+  `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`.
+- `cortex-fs-copy`: no copy of `argus_cortex.fs.safe_join` under another name: a function named like a path helper
+  (`_inside`, `_within`, `_resolve_within`, `resolve_under_root`, `contained`, `_confined`, `_confine_folder`, ...)
+  that resolves a path, checks it is under a root, and hands it back or raises. A predicate (`-> bool`) is left
+  alone, because whether it means "must be inside" or "must be outside" depends on its caller, and `is_within`
+  answers False for a path it can't resolve. So are a lexical helper that never resolves (a git-tree path, a storage
+  key), a wrapper that calls `argus_cortex.fs`, and archive extraction (ai-code-auditor#780's oracle). It is a rule of
+  its own, not part of `cortex-copy`, so its hits may enter a baseline once.
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
   `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,

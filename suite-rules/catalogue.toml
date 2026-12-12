@@ -133,13 +133,24 @@ id = "cortex-copy"
 class = "fail_open"
 # SUITE.md shared rule: shared code lives in cortex, import it, don't copy it. A local copy of a
 # guard (safe_join, WriteGuard, the moderation labels) misses cortex's fixes and fails open.
-# ai-code-auditor#771 widened it to safe_join copies under other names (_inside, _resolve_within,
-# resolve_under_root, contained, _confined...) that resolve, check containment and return the path or raise.
-# A bool predicate, a lexical helper, a cortex wrapper and archive extraction are left alone (#780's oracle).
 kind = "convention"
 tool = "semgrep"
 severity = "LOW"
-message = "This redefines a helper argus-cortex ships (safe_join, safe_name, env_flag, WriteGuard, DEFAULT_EXPOSED_LABELS), or is a local copy of safe_join under another name: a path helper that resolves a path, checks it is under a root and hands it back. Import it from argus_cortex instead."
+message = "This redefines a helper argus-cortex ships (safe_join, safe_name, env_flag, WriteGuard, DEFAULT_EXPOSED_LABELS). Import it from argus_cortex instead."
+
+[[rules]]
+id = "cortex-fs-copy"
+class = "fail_open"
+# ai-code-auditor#771: a copy of argus_cortex.fs.safe_join under another name (_inside, _resolve_within,
+# resolve_under_root, contained, _confined...): a def named like a path helper that resolves a path, checks it is
+# under a root, and returns it or raises. A bool predicate (its caller decides whether inside is allowed or refused,
+# and is_within answers False for a path it can't resolve), a lexical helper that never resolves, a wrapper that
+# calls argus_cortex.fs and archive extraction are left alone (ai-code-auditor#780's oracle). Its own rule, not part
+# of cortex-copy, so its hits may enter a baseline once. A convention: its hits are not findings.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "This is a local copy of argus_cortex.fs.safe_join under another name: it resolves a path, checks it is under a root and hands it back. Import argus_cortex.fs.safe_join (or safe_name for a single id) instead."
 
 [[rules]]
 id = "service-peer-label"

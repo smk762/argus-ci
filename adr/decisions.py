@@ -283,7 +283,13 @@ def _versions(text: str | None) -> dict[str, list[str]]:
 
 def _major(version: str) -> int | None:
     m = re.match(r"\s*v?(\d+)", version)
-    return int(m.group(1)) if m else None
+    if not m:
+        return None
+    digits, major = m.group(1), 0
+    for i in range(0, len(digits), 4000):  # in pieces: int() refuses a string of more than 4300 digits
+        piece = digits[i:i + 4000]
+        major = major * 10 ** len(piece) + int(piece)
+    return major
 
 
 def _without(items: list[int], others: list[int]) -> list[int]:

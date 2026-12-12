@@ -118,8 +118,8 @@ class PastMistakes(unittest.TestCase):
     def test_every_fail_fixture_fails_and_every_pass_fixture_passes(self):
         fails = sorted(FIXTURES.glob("fail-*.Dockerfile"))
         passes = sorted(FIXTURES.glob("pass-*.Dockerfile"))
-        self.assertEqual(len(fails), 7, [p.name for p in fails])
-        self.assertEqual(len(passes), 11, [p.name for p in passes])
+        self.assertEqual(len(fails), 10, [p.name for p in fails])
+        self.assertEqual(len(passes), 12, [p.name for p in passes])
         for path in fails:
             found = problems_text(path.read_text(encoding="utf-8"), path.name)
             self.assertEqual(len(found), 1, (path.name, found))
@@ -203,6 +203,31 @@ class PastMistakes(unittest.TestCase):
         mounted = ("FROM python:3.11-slim\n"
                    "RUN --mount=type=cache,target=/root/.cache useradd -u 1000 proof\nUSER proof\n")
         self.assertEqual(problems_text(mounted, "D"), [])
+
+    def test_a_quoted_user_and_a_user_from_a_variable_are_read_as_docker_reads_them(self):
+        # #108: quotes are removed and $VAR / ${VAR} expand from ARG and ENV defaults.
+        for text in ('FROM debian\nUSER "0"\n', "FROM debian\nUSER 'root'\n", "FROM debian\nUSER \"0:0\"\n",
+                     "FROM debian\nARG UID=0\nUSER ${UID}\n", "FROM debian\nARG UID=0\nUSER $UID\n",
+                     "FROM debian\nENV UID=0\nUSER $UID\n", "ARG UID=0\nFROM debian\nARG UID\nUSER ${UID}\n",
+                     "FROM debian\nARG UID=0\nUSER ${UID:-1000}\n"):
+            with self.subTest(text=text):
+                self.assertIn("runs as root", " ".join(problems_text(text, "D")))
+        for text in ('FROM debian\nUSER "1000"\n', "FROM debian\nARG UID=1000\nUSER ${UID}\n",
+                     'FROM debian\nRUN useradd --uid 1000 app\nUSER "app"\n',
+                     "ARG UID=1000\nFROM debian\nARG UID\nUSER ${UID}:${UID}\n",
+                     "FROM debian AS base\nENV APP_UID=1000\nFROM base\nUSER ${APP_UID}\n",
+                     "FROM debian\nENV APP_UID 1000\nUSER $APP_UID\n", "FROM debian\nUSER ${UID:-1000}\n"):
+            with self.subTest(text=text):
+                self.assertEqual(problems_text(text, "D"), [])
+
+    def test_a_user_variable_with_no_default_fails(self):
+        # A build arg can be anything; an ARG with no default, or a global ARG the stage does not declare again.
+        for text in ("FROM debian\nARG UID\nUSER ${UID}\n", "ARG UID=1000\nFROM debian\nUSER ${UID}\n",
+                     "FROM debian\nUSER $NOWHERE\n"):
+            with self.subTest(text=text):
+                found = problems_text(text, "D")
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("has no default", found[0])
 
     def test_an_echo_after_a_crlf_run_is_still_the_user(self):
         # The continuation is joined, so `USER echo` is not swallowed into the RUN.

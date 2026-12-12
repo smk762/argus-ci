@@ -25,6 +25,12 @@ library users that already exist in the base image (``node`` on ``node``, ``post
 Instructions are joined across ``\\`` continuations on both LF and CRLF (argus-echo#157). Comment
 and blank lines are dropped before the instruction is matched, including inside a continuation.
 
+``USER``'s value is read as Docker reads it (#108): quotes are removed (``USER "0"`` is uid 0), and
+``$VAR`` / ``${VAR}`` (also ``${VAR:-word}`` and ``${VAR:+word}``) are expanded from the ``ARG`` and
+``ENV`` defaults set before it in that stage, an ``ENV`` of a stage it ``FROM``s, and a global
+``ARG`` (before the first ``FROM``) that the stage declares again. A variable with no default fails:
+a build arg can be anything, so the check cannot say the user is not root.
+
 A shell ``from`` inside a continued ``RUN`` is not a stage. ``*.jinja`` is a template, not an
 image (argus-pkg-template). Files under tests/, fixtures/ and other vendored trees are skipped
 on a tree walk; a path given on the command line is always checked.
@@ -80,6 +86,74 @@ class _Stage:
         self.line = line
         self.parent = parent
         self.runs: list[tuple[int, str]] = []
+        self.env: dict[str, str | None] = {}  # ENV: inherited by a stage that FROMs this one
+        self.vars: dict[str, str | None] = {}  # ARG and ENV in scope; None is a variable with no value
+        self.unresolved: str | None = None  # the USER variable that has no value (#108)
+
+
+_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:[-+])([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
+
+
+def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
+    """*word* as Docker reads it: quotes removed, ``$VAR`` / ``${VAR}`` expanded outside single quotes.
+
+    Returns ``(value, unresolved)``, where *unresolved* names a variable that is unset or has no
+    value. ``${VAR:-word}`` uses *word* then, and ``${VAR:+word}`` is empty, as in Docker.
+    """
+    out: list[str] = []
+    unresolved: str | None = None
+    quote: str | None = None
+    i = 0
+    while i < len(word):
+        ch = word[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            else:
+                out.append(ch)
+            i += 1
+            continue
+        if ch in "\"'" and (quote is None or quote == ch):
+            quote = None if quote else ch
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(word):
+            out.append(word[i + 1])
+            i += 2
+            continue
+        m = _VAR.match(word, i) if ch == "$" else None
+        if m is None:
+            out.append(ch)
+            i += 1
+            continue
+        name = m.group(1) or m.group(4)
+        value = scope.get(name)
+        modifier, alt = m.group(2), m.group(3) or ""
+        if modifier == ":-":
+            out.append(value if value else alt)
+        elif modifier == ":+":
+            out.append(alt if value else "")
+        elif value is None:
+            unresolved = unresolved or name
+        else:
+            out.append(value)
+        i = m.end()
+    return "".join(out), unresolved
+
+
+def _assignments(rest: str) -> list[tuple[str, str | None]]:
+    """``ARG``/``ENV`` operands as ``(name, raw value or None)``: ``A=1 B="x y"``, ``A``, or ``ENV A 1``."""
+    try:
+        words = shlex.split(rest, posix=False)
+    except ValueError:
+        words = rest.split()
+    if words and "=" not in words[0] and len(words) > 1:
+        return [(words[0], " ".join(words[1:]))]  # the legacy `ENV NAME value` form
+    out: list[tuple[str, str | None]] = []
+    for w in words:
+        name, eq, value = w.partition("=")
+        out.append((name, value if eq else None))
+    return out
 
 
 def _library_name(image: str) -> str | None:
@@ -149,11 +223,30 @@ def _stages(text: str) -> tuple[list[_Stage], tuple[str, int] | None]:
     named: dict[str, int] = {}
     current: _Stage | None = None
     loose: tuple[str, int] | None = None
+    global_args: dict[str, str | None] = {}
     for n, line in _logical(text):
         parts = line.split()
         if not parts:
             continue
         op = parts[0].upper()
+        if op in ("ARG", "ENV") and len(parts) >= 2:
+            rest = line.split(None, 1)[1]
+            for name, raw in _assignments(rest):
+                if current is None:
+                    if op == "ARG":
+                        global_args[name] = None if raw is None else _expand(raw, global_args)[0]
+                    continue
+                if raw is None:
+                    # A bare ARG in a stage takes the global ARG's default, if there is one.
+                    value = global_args.get(name) if op == "ARG" else None
+                else:
+                    value, missing = _expand(raw, current.vars)
+                    if missing:
+                        value = None
+                current.vars[name] = value
+                if op == "ENV":
+                    current.env[name] = value
+            continue
         if op == "FROM":
             if current is not None:
                 if current.name:
@@ -172,11 +265,18 @@ def _stages(text: str) -> tuple[list[_Stage], tuple[str, int] | None]:
             else:
                 user = _official_user(image)
             current = _Stage(name, image, user, n, parent)
+            if parent is not None:
+                current.unresolved = stages[parent].unresolved
+                current.env = dict(stages[parent].env)
+                current.vars = dict(stages[parent].env)
         elif op == "USER" and len(parts) >= 2:
             if current is None:
-                loose = (parts[1], n)
+                loose = (_expand(parts[1], global_args)[0], n)
                 continue
-            current.user, current.line = parts[1], n
+            value, missing = _expand(parts[1], current.vars)
+            current.user, current.line, current.unresolved = value, n, missing
+            if missing:
+                current.user = parts[1]
         elif op == "RUN" and current is not None:
             current.runs.append((n, line))
     if current is not None:
@@ -419,6 +519,9 @@ def problems_text(text: str, path: str) -> list[str]:
     stages, loose = _stages(text)
     if stages:
         user, line = stages[-1].user, stages[-1].line
+        if stages[-1].unresolved:
+            return [f"{path}:{line}: final stage USER {user} uses ${stages[-1].unresolved}, which has no default "
+                    f"in this file (a build arg can be anything, including root)"]
     elif loose:
         user, line = loose
     else:

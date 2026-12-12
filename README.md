@@ -88,7 +88,10 @@ final stage or a stage it `FROM`s, with the username as that command's only oper
 all set the uid; any uid other than 0 counts, including `--system` with no uid. `USER node` on the
 official `node` image and `postgres` on the official `postgres` image need no `useradd`. A numeric
 `USER` needs none. `FROM postgres` with no `USER` is credited, because that library image already
-runs as `postgres`; `FROM node` with no `USER` is not.
+runs as `postgres`; `FROM node` with no `USER` is not. `USER`'s value is read as Docker reads it:
+quotes are removed (`USER "0"` is root), and `$VAR` / `${VAR}` expand from the `ARG` and `ENV`
+defaults in scope (a global `ARG` counts once the stage declares it again). A variable with no
+default fails, since a build arg can be anything.
 
 ### Architecture decision records
 

@@ -9,7 +9,8 @@
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
 # To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
-# and compose-loopback) on that line, with the reason in the comment.
+# compose-loopback, agent-instruction-owners and entrypoints-on-top) on that line, with the reason
+# in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.
@@ -196,3 +197,26 @@ kind = "convention"
 tool = "compose"
 severity = "MEDIUM"
 message = "A compose service publishes a port off loopback, uses network_mode: host, or has a ports value this check cannot read. Bind the port to 127.0.0.1, another 127.0.0.0/8 address, ::1 or localhost, or to a compose default that is one of those (\"${BIND:-127.0.0.1}:8080:80\"). An empty ports list publishes nothing. To allow one service, put `# nosemgrep: compose-loopback <reason>` on its line or on the port's line."
+
+[[rules]]
+id = "agent-instruction-owners"
+class = "fail_open"
+# AGENTS.md and the Cursor pack rule can redirect an agent (argus-cortex#333). When either file is
+# at the repo root, .github/CODEOWNERS must give it an owner. A convention until the auditor has a
+# class for it: CI still fails the hit, and the auditor does not count it. A repo with neither file
+# is skipped.
+kind = "convention"
+tool = "codeowners"
+severity = "MEDIUM"
+message = "AGENTS.md or .cursor/rules/agent-coding-packs.mdc is at the repo root and .github/CODEOWNERS does not give that file an owner. Add a pattern that matches it (/AGENTS.md, AGENTS.md, *, a directory pattern) with at least one owner (@user, @org/team, or an email). The last matching pattern wins; a comment or a pattern with no owner does not count. To allow one file, put `# nosemgrep: agent-instruction-owners <reason>` on the reported line."
+
+[[rules]]
+id = "entrypoints-on-top"
+class = "fail_open"
+# cli, server and __main__ stay above the library (argus-cortex#332). A convention until the
+# auditor has a class for it: CI still fails the hit, and the auditor does not count it. A repo
+# with no src package (or import-linter root package) that contains one of those modules is skipped.
+kind = "convention"
+tool = "entrypoints"
+severity = "MEDIUM"
+message = "Library code imports cli, server or __main__, or .importlinter's entrypoints-on-top contract does not match the package. forbidden_modules must list only the entry points that exist as <pkg>/<stem>.py or <pkg>/<stem>/__init__.py (import-linter errors with \"Module does not exist\" otherwise), and source_modules must list every other public top-level module. A layers contract with those entry points alone on the top layer, and a missing name only as (name), is the same rule. A private top-level module (name starting with _) is not part of the list. To allow one import, put `# nosemgrep: entrypoints-on-top <reason>` on its line."

@@ -1,0 +1,149 @@
+"""Properties of adr/decisions.py: its block-YAML reader agrees with PyYAML, a new compose service or port always
+triggers, and the verdict passes exactly when the PR records its decision."""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+
+import yaml
+from hypothesis import assume, example, given
+from hypothesis import strategies as st
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from support import load  # noqa: E402
+
+dec = load("adr/decisions.py", "adr_decisions")
+
+# Strings PyYAML writes on one line, plain or quoted: quotes, `#`, `:`, `-`, brackets and spaces included. Only the
+# ASCII space: YAML's whitespace is space and tab, and the reader's str.strip() would also take a no-break space.
+scalar = st.text(st.characters(codec="utf-8", categories=["L", "N", "P", "S"], include_characters=" "), max_size=12)
+key = scalar.filter(lambda s: s.strip() == s and s)
+
+
+def _mapping(children):
+    return st.dictionaries(key, children, min_size=1, max_size=4)
+
+
+item_mapping = st.dictionaries(key, scalar, min_size=1, max_size=3)  # a list item that is a mapping: `- a: 1`
+lists = st.lists(st.one_of(scalar, item_mapping), max_size=4)
+documents = _mapping(st.recursive(st.one_of(scalar, lists), lambda inner: _mapping(st.one_of(inner, lists)),
+                                  max_leaves=12))
+
+
+def entries(node, path=()) -> tuple[set, set]:
+    """yaml_entries's answer, read off the loaded document."""
+    keys, items = set(), set()
+    if isinstance(node, dict):
+        for k, v in node.items():
+            keys.add((*path, k))
+            sub_keys, sub_items = entries(v, (*path, k))
+            keys |= sub_keys
+            items |= sub_items
+    elif isinstance(node, list):
+        for item in node:
+            if isinstance(item, dict):
+                keys |= {(*path, k) for k in item}
+                items.add((path, ", ".join(sorted(f"{k}: {v}".rstrip() for k, v in item.items()))))
+            else:
+                items.add((path, item))
+    return keys, items
+
+
+def commented(text: str, marks: list[int]) -> str:
+    """*text* with `# ...` comments: after a line (mark 1), or on a line of their own before it (mark 2)."""
+    out = []
+    for i, line in enumerate(text.split("\n")):
+        mark = marks[i % len(marks)] if marks else 0
+        if mark == 2 and line.strip():
+            out.append(" " * (len(line) - len(line.lstrip())) + "# a comment: with 'quotes' and - dashes")
+        out.append(line + ("  # it's: a comment" if mark == 1 and line.strip() else ""))
+    return "\n".join(out)
+
+
+class YamlEntries(unittest.TestCase):
+    @given(documents, st.lists(st.integers(0, 2), max_size=8))
+    @example({":0": ""}, [])  # plain keys with `:` or `#` in them, and a quoted key's `''`, were not read as keys
+    @example({"a#b": {"c:d": ["x"]}}, [1])
+    @example({"'a": "x"}, [2])
+    @example({"0": [{'0{"': ""}]}, [1])  # the `"` in a plain `0{"` or `0,"` opened a quote, so the comment stayed
+    @example({"0": ['0,"']}, [1])
+    def test_key_paths_and_items_agree_with_pyyaml(self, doc: dict, marks: list[int]) -> None:
+        text = yaml.safe_dump(doc, default_flow_style=False, allow_unicode=True, width=10_000, sort_keys=False)
+        loaded = yaml.safe_load(text)
+        assume(loaded == doc)  # PyYAML reads back what it wrote
+        self.assertEqual(dec.yaml_entries(commented(text, marks)), entries(loaded), text)
+
+    @given(st.text())
+    def test_never_raises(self, text: str) -> None:
+        dec.yaml_entries(text)
+        dec._strip_comment(text)
+        dec._flow_items(text)
+        dec._unquote(text)
+        dec.compose("docker-compose.yml", text, text + "\n")
+        dec.compose("docker-compose.yml", None, text)
+
+
+services = st.dictionaries(
+    st.from_regex(r"[a-z][a-z0-9_-]{0,8}", fullmatch=True),
+    st.lists(st.from_regex(r"(127\.0\.0\.1:)?[0-9]{1,5}:[0-9]{1,5}(/udp)?", fullmatch=True), max_size=3, unique=True),
+    max_size=3)
+
+
+def compose_text(svcs: dict[str, list[str]]) -> str:
+    return yaml.safe_dump({"services": {name: ({"image": "x", "ports": ports} if ports else {"image": "x"})
+                                        for name, ports in svcs.items()}}, default_flow_style=False)
+
+
+class Compose(unittest.TestCase):
+    @given(services, st.data())
+    def test_a_new_service_or_port_triggers(self, svcs: dict[str, list[str]], data) -> None:
+        new = {name: list(ports) for name, ports in svcs.items()}
+        if not svcs or data.draw(st.booleans()):
+            name = data.draw(st.from_regex(r"[a-z][a-z0-9_-]{0,8}", fullmatch=True).filter(lambda n: n not in svcs))
+            new[name] = data.draw(st.lists(st.from_regex(r"[0-9]{1,5}:[0-9]{1,5}", fullmatch=True), max_size=2))
+            want = f"adds compose service `{name}`"
+        else:
+            name = data.draw(st.sampled_from(sorted(svcs)))
+            port = data.draw(st.from_regex(r"[0-9]{1,5}:[0-9]{1,5}", fullmatch=True).filter(
+                lambda p: p not in svcs[name]))
+            new[name].insert(data.draw(st.integers(0, len(new[name]))), port)
+            want = f"adds port `{port}` to service `{name}`"
+        got = dec.compose("docker-compose.yml", compose_text(svcs), compose_text(new))
+        self.assertIn(f"docker-compose.yml: {want}", got)
+
+    @given(services)
+    def test_an_unchanged_file_never_triggers(self, svcs: dict[str, list[str]]) -> None:
+        self.assertEqual(dec.compose("compose.yaml", compose_text(svcs), compose_text(svcs)), [])
+
+
+TRIGGER = ("compose.yaml", "services:\n  a:\n    image: x\n", "services:\n  a:\n    image: x\n  b:\n    image: y\n")
+QUIET = ("README.md", "a\n", "b\n")
+filler = st.text("xyz .,:\n", max_size=30)  # can't spell `ADR-NNNN` or `no-adr:`
+
+
+class Verdict(unittest.TestCase):
+    @given(hit=st.booleans(), adr=st.sampled_from(["none", "added", "edited"]), cites=st.booleans(),
+           no_adr=st.sampled_from(["", "no-adr: a refactor", "  no-adr:   tests only", "no-adr:", "no-adr:   "]),
+           parts=st.lists(filler, min_size=3, max_size=3))
+    @example(hit=True, adr="none", cites=False, no_adr="no-adr:", parts=["", "", ":"])  # took the next line as reason
+    def test_passes_exactly_when_the_decision_is_recorded(self, hit, adr, cites, no_adr, parts) -> None:
+        changes = [TRIGGER if hit else QUIET]
+        adr_path = "docs/adr/0004-a-decision.md"
+        if adr == "added":
+            changes.append((adr_path, None, "# 0004. A decision\n"))
+        elif adr == "edited":
+            changes.append((adr_path, "# 0004. Old\n", "# 0004. A decision\n"))
+        body = parts[0] + (" ADR-0012 " if cites else "") + parts[1] + (f"\n{no_adr}\n" if no_adr else "") + parts[2]
+        has_reason = no_adr.partition(":")[2].strip() != ""
+        ok, triggers, _ = dec.verdict(changes, body)
+        self.assertEqual(bool(triggers), hit)
+        self.assertEqual(ok, not hit or adr == "added" or cites or has_reason, body)
+
+    @given(st.text(), st.text())
+    def test_never_raises(self, body: str, compose: str) -> None:
+        dec.verdict([("docker-compose.yml", None, compose), ("SUITE.md", compose, body)], body)
+
+
+if __name__ == "__main__":
+    unittest.main()

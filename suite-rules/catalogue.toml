@@ -9,7 +9,8 @@
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
 # To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
-# compose-loopback and dockerfile-user-copy) on that line, with the reason in the comment.
+# compose-loopback, dockerfile-user-copy, agent-instruction-owners and entrypoints-on-top) on that
+# line, with the reason in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.
@@ -207,3 +208,27 @@ kind = "convention"
 tool = "dockerfile-copy"
 severity = "LOW"
 message = "This test reimplements the Dockerfile USER / useradd parser, or asserts a useradd/adduser shape (a uid, a gid, a home) the shared check does not cover. Use argus-ci scripts/check_dockerfile_user.py (the suite-check dockerfile-user job) for the parser: it reads only the final stage, joins CRLF continuations, drops comments, and accepts useradd/adduser with the username as the last operand. Delete that parser. A uid, gid or home check that stays local takes `# nosemgrep: dockerfile-user-copy <reason>` on its def line."
+
+[[rules]]
+id = "agent-instruction-owners"
+class = "fail_open"
+# AGENTS.md and the Cursor pack rule can redirect an agent (argus-cortex#333). When either file is
+# at the repo root, .github/CODEOWNERS must give it an owner. Owning a file is not a fail-open.
+# class is fail_open because that is the placeholder for a convention the auditor has no class for
+# yet: CI still fails the hit, and the auditor does not count it. A repo with neither file is skipped.
+kind = "convention"
+tool = "codeowners"
+severity = "MEDIUM"
+message = "AGENTS.md or .cursor/rules/agent-coding-packs.mdc is at the repo root and .github/CODEOWNERS does not give that file an owner. Add a pattern that matches it (/AGENTS.md, AGENTS.md, *, a directory pattern) with at least one owner (@user, @org/team, or an email). The last matching pattern wins; a comment or a pattern with no owner does not count. To allow one file, put `# nosemgrep: agent-instruction-owners <reason>` on the reported line."
+
+[[rules]]
+id = "entrypoints-on-top"
+class = "fail_open"
+# cli, server and __main__ stay above the library (argus-cortex#332). A layering breach is not a
+# fail-open. class is fail_open because that is the placeholder for a convention the auditor has no
+# class for yet: CI still fails the hit, and the auditor does not count it. A repo with no src
+# package (or import-linter root package) that contains one of those modules is skipped.
+kind = "convention"
+tool = "entrypoints"
+severity = "MEDIUM"
+message = "Library code imports cli, server or __main__, or .importlinter's entrypoints-on-top contract does not match the package. forbidden_modules must list only the entry points that exist as <pkg>/<stem>.py or <pkg>/<stem>/__init__.py (import-linter errors with \"Module does not exist\" otherwise), and source_modules must list every other public top-level module. A layers contract with those entry points alone on the top layer, and a missing name only as (name), is the same rule. A private top-level module (name starting with _) is not part of the list. To allow one import, put `# nosemgrep: entrypoints-on-top <reason>` on its line."

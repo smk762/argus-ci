@@ -261,8 +261,8 @@ class Catalogue(unittest.TestCase):
         self.assertIn("pyyaml", tools)
         for r in rules:
             d = check.HERE / "fixtures" / r.id
-            self.assertTrue(check._fixture_files(d, "positive"), r.id)
-            self.assertTrue(check._fixture_files(d, "negative"), r.id)
+            self.assertTrue(check._fixture_cases(d, "positive"), r.id)
+            self.assertTrue(check._fixture_cases(d, "negative"), r.id)
 
     def test_bad_catalogue_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
@@ -302,6 +302,28 @@ class Fixtures(unittest.TestCase):
         self.assertFalse(res["ok"])
         self.assertIn("positive_2.py", res["note"])
         self.assertTrue(self.run_fixtures(files, {"positive.py", "positive_2.py"})["ok"])
+
+    def test_a_positive_directory_is_its_own_repo(self):
+        rule = check.Rule("r", "c", "codeowners", "LOW", "m")
+        with tempfile.TemporaryDirectory() as d:
+            fx = Path(d) / "fixtures" / "r"
+            good = fx / "negative_clean"
+            bad = fx / "positive_bare"
+            good.mkdir(parents=True)
+            bad.mkdir()
+            (good / "README").write_text("no stubs")
+            (bad / "AGENTS.md").write_text("redirect\n")
+
+            def fake_scan(root, paths, **kw):
+                if (Path(root) / "AGENTS.md").is_file():
+                    return [check.Hit("r", "AGENTS.md", 1, "redirect")]
+                return []
+
+            with mock.patch.object(check, "HERE", Path(d)), mock.patch.object(check, "scan", fake_scan):
+                res = check.fixtures([rule])[0]
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["positive_hits"], 1)
+        self.assertEqual(res["negative_hits"], 0)
 
 
 sys.path.insert(0, str(check.HERE / "semgrep"))
@@ -618,14 +640,15 @@ class TokenCompare(unittest.TestCase):
     def test_an_exclusion_word_inside_another_word_does_not_hide_a_secret(self):
         rx = self.regexes()
         for name in ("admin_token", "ADMIN_API_KEY", "shared_secret", "SHARED_SECRET", "settings.admin_token",
-                     "account_token", "id_token", "x_api_token"):
+                     "account_token", "id_token", "x_api_token", "tokenizer_api_token"):
             self.assertTrue(rx.match(name), name)
 
     def test_counts_limits_hashes_and_names_are_not_secrets(self):
         rx = self.regexes()
         for name in ("max_tokens", "MAX_TOKENS", "maxTokens", "total_tokens", "token_counter", "tokenLength",
                      "token_type", "token_hashes", "password_hash", "hashed_key", "expected_sha256", "token_id",
-                     "token.id", "token_expires_at", "TOKEN_TTL", "secret_name", "api_key_prefix"):
+                     "token.id", "token_expires_at", "TOKEN_TTL", "secret_name", "api_key_prefix",
+                     "tokenize.COMMENT", "self.tokenizer", "Tokenizer", "tokenised"):
             self.assertFalse(rx.match(name), name)
 
 

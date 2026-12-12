@@ -9,8 +9,8 @@
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
 # To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
-# compose-loopback, agent-instruction-owners and entrypoints-on-top) on that line, with the reason
-# in the comment.
+# compose-loopback, dockerfile-user-copy, agent-instruction-owners and entrypoints-on-top) on that
+# line, with the reason in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.
@@ -215,6 +215,17 @@ class = "fail_open"
 tool = "semgrep"
 severity = "HIGH"
 message = "An admin or access check lets a request through when its token is unset, or a dev opt-out is written by hand. Use argus_cortex.auth.bearer(...), closed when the token is unset, or admin_bearer(listen_host=...) for the suite's one dev opt-out (ARGUS_ADMIN_INSECURE=1, loopback only; ARGUS_ADMIN_OPEN is its deprecated name)."
+
+[[rules]]
+id = "dockerfile-user-copy"
+class = "fail_open"
+# A test that re-parses Dockerfile USER / useradd misses the next fix to the shared check and
+# fails open on the case that fix covered. Convention: CI fails the hit, the auditor does not
+# count it. The shared check is scripts/check_dockerfile_user.py (suite-check, warn-first).
+kind = "convention"
+tool = "dockerfile-copy"
+severity = "LOW"
+message = "This test reimplements the Dockerfile USER / useradd parser, or asserts a useradd/adduser shape (a uid, a gid, a home) the shared check does not cover. Use argus-ci scripts/check_dockerfile_user.py (the suite-check dockerfile-user job) for the parser: it reads only the final stage, joins CRLF continuations, drops comments, and accepts useradd/adduser with the username as the last operand. Delete that parser. A uid, gid or home check that stays local takes `# nosemgrep: dockerfile-user-copy <reason>` on its def line."
 
 [[rules]]
 id = "agent-instruction-owners"

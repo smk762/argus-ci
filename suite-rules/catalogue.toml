@@ -9,7 +9,7 @@
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
 # To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
-# and compose-loopback) on that line, with the reason in the comment.
+# compose-loopback and dockerfile-user-copy) on that line, with the reason in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.
@@ -196,3 +196,14 @@ kind = "convention"
 tool = "compose"
 severity = "MEDIUM"
 message = "A compose service publishes a port off loopback, uses network_mode: host, or has a ports value this check cannot read. Bind the port to 127.0.0.1, another 127.0.0.0/8 address, ::1 or localhost, or to a compose default that is one of those (\"${BIND:-127.0.0.1}:8080:80\"). An empty ports list publishes nothing. To allow one service, put `# nosemgrep: compose-loopback <reason>` on its line or on the port's line."
+
+[[rules]]
+id = "dockerfile-user-copy"
+class = "fail_open"
+# A test that re-parses Dockerfile USER / useradd misses the next fix to the shared check and
+# fails open on the case that fix covered. Convention: CI fails the hit, the auditor does not
+# count it. The shared check is scripts/check_dockerfile_user.py (suite-check, warn-first).
+kind = "convention"
+tool = "dockerfile-copy"
+severity = "LOW"
+message = "This test reimplements the Dockerfile USER / useradd parser. Use argus-ci scripts/check_dockerfile_user.py (the suite-check dockerfile-user job): it reads only the final stage, joins CRLF continuations, drops comments, and accepts useradd/adduser with the username as the last operand. Delete the local parser. To keep one function for a reason, put `# nosemgrep: dockerfile-user-copy <reason>` on its def line."

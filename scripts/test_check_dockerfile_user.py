@@ -5,7 +5,9 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_dockerfile_user import _logical, final_user, main, problems_text, problems_tree, runs_as_root  # noqa: E402
+from check_dockerfile_user import (  # noqa: E402
+    _logical, created_users, final_user, main, problems_text, problems_tree, runs_as_root,
+)
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "dockerfile-user"
 
@@ -48,8 +50,10 @@ class FinalStage(unittest.TestCase):
 
     def test_a_later_stage_keeps_the_user_of_the_stage_it_froms(self):
         # argus-forge's final stage is `FROM runtime-base` after runtime-base's `USER forge`.
+        # The useradd is in runtime-base, which the final stage FROMs, so the account is in the image.
         text = (
-            "FROM python:3.11-slim AS runtime-base\nUSER forge\n"
+            "FROM python:3.11-slim AS runtime-base\n"
+            "RUN useradd --uid 1000 --shell /usr/sbin/nologin forge\nUSER forge\n"
             "FROM runtime-base AS train\nUSER root\nUSER forge\n"
             "FROM runtime-base AS runtime\nCMD [\"forge\"]\n"
         )
@@ -86,9 +90,11 @@ class FinalStage(unittest.TestCase):
         self.assertEqual(final_user("FROM postgres:16@sha256:abc\n")[0], "postgres")
 
     def test_stage_names_are_case_insensitive(self):
-        text = "FROM golang:1.23 AS Builder\nUSER app\nFROM builder\nCMD [\"x\"]\n"
+        text = "FROM golang:1.23 AS Builder\nRUN useradd -u 1000 app\nUSER app\nFROM builder\nCMD [\"x\"]\n"
         self.assertEqual(final_user(text)[0], "app")
-        self.assertEqual(final_user("FROM python:3.12 AS base\nUSER app\nFROM BASE\n")[0], "app")
+        self.assertEqual(problems_text(text, "D"), [])
+        self.assertEqual(
+            final_user("FROM python:3.12 AS base\nRUN useradd -u 1000 app\nUSER app\nFROM BASE\n")[0], "app")
 
     def test_cli_on_the_fixtures_and_a_tree_skips_jinja_and_fixtures(self):
         before = FIXTURES / "argus-assay-87-before.Dockerfile"
@@ -97,13 +103,114 @@ class FinalStage(unittest.TestCase):
         self.assertEqual(main(["check", str(after)]), 0)
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            (root / "Dockerfile").write_text("FROM python:3.12-slim\nUSER app\n")
+            (root / "Dockerfile").write_text("FROM python:3.12-slim\nUSER 1000\n")
             (root / "template").mkdir()
             (root / "template" / "Dockerfile.jinja").write_text("FROM python:[[ python_min ]]-slim\n")
             nested = root / "fixtures"
             nested.mkdir()
             (nested / "Dockerfile").write_text("FROM scratch\n")
             self.assertEqual(problems_tree(root), [])
+
+
+class PastMistakes(unittest.TestCase):
+    """The parser gaps suite repos kept patching locally, as fixtures."""
+
+    def test_every_fail_fixture_fails_and_every_pass_fixture_passes(self):
+        fails = sorted(FIXTURES.glob("fail-*.Dockerfile"))
+        passes = sorted(FIXTURES.glob("pass-*.Dockerfile"))
+        self.assertEqual(len(fails), 7, [p.name for p in fails])
+        self.assertEqual(len(passes), 11, [p.name for p in passes])
+        for path in fails:
+            found = problems_text(path.read_text(encoding="utf-8"), path.name)
+            self.assertEqual(len(found), 1, (path.name, found))
+        for path in passes:
+            text = path.read_text(encoding="utf-8")
+            self.assertEqual(problems_text(text, path.name), [], path.name)
+
+    def test_crlf_fixture_is_actually_crlf_and_joins_useradd(self):
+        path = FIXTURES / "pass-crlf.Dockerfile"
+        raw = path.read_bytes()
+        self.assertIn(b"\r\n", raw)
+        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))
+        text = path.read_text(encoding="utf-8")
+        runs = [line for _, line in _logical(text) if line.upper().startswith("RUN")]
+        self.assertEqual(runs[0], "RUN useradd    --uid 1000 echo")
+        self.assertEqual(runs[1], "RUN a    && b")
+        self.assertEqual(final_user(text)[0], "echo")
+
+    def test_atlas_builder_user_and_a_return_to_root(self):
+        builder = (FIXTURES / "fail-atlas-builder-user.Dockerfile").read_text(encoding="utf-8")
+        self.assertIsNone(final_user(builder)[0])
+        self.assertIn("no USER", problems_text(builder, "D")[0])
+        back = (FIXTURES / "fail-atlas-back-to-root.Dockerfile").read_text(encoding="utf-8")
+        self.assertEqual(final_user(back)[0], "root")
+        self.assertIn("USER root", problems_text(back, "D")[0])
+
+    def test_a_comment_or_label_does_not_create_the_user(self):
+        for name in ("fail-comment-useradd.Dockerfile", "fail-label-useradd.Dockerfile"):
+            text = (FIXTURES / name).read_text(encoding="utf-8")
+            self.assertEqual(final_user(text)[0], "proof")
+            self.assertIn("not created", problems_text(text, name)[0])
+
+    def test_the_username_has_to_be_useradds_last_operand(self):
+        text = (FIXTURES / "fail-name-not-last.Dockerfile").read_text(encoding="utf-8")
+        self.assertEqual(created_users("RUN useradd --uid 1000 proof --shell /bin/sh"), [])
+        self.assertIn("not created", problems_text(text, "D")[0])
+        self.assertEqual(created_users("RUN useradd -u 1000 proof"), [("proof", "1000")])
+        self.assertEqual(created_users("RUN useradd --uid=1000 proof"), [("proof", "1000")])
+        self.assertEqual(created_users("RUN useradd --uid 1000 proof"), [("proof", "1000")])
+        self.assertEqual(created_users("RUN useradd -u1000 proof"), [("proof", "1000")])
+
+    def test_a_builder_stage_useradd_does_not_create_the_final_user(self):
+        text = (FIXTURES / "fail-builder-useradd.Dockerfile").read_text(encoding="utf-8")
+        self.assertEqual(final_user(text)[0], "proof")
+        self.assertIn("not created", problems_text(text, "D")[0])
+
+    def test_uid_zero_under_another_name_is_root(self):
+        text = (FIXTURES / "fail-uid-zero.Dockerfile").read_text(encoding="utf-8")
+        self.assertIn("uid 0", problems_text(text, "D")[0])
+        for instruction in ("RUN useradd --uid=0 proof", "RUN useradd -u 0 proof", "RUN useradd --uid 00 proof"):
+            self.assertIn("uid 0", problems_text(
+                "FROM python:3.11-slim\n" + instruction + "\nUSER proof\n", instruction)[0])
+
+    def test_a_chained_run_and_a_quoted_and_still_create_the_user(self):
+        chained = (FIXTURES / "pass-chained.Dockerfile").read_text(encoding="utf-8")
+        self.assertEqual(problems_text(chained, "D"), [])
+        quoted = "FROM python:3.11-slim\nRUN python -c 'print(\"&&\")' && useradd -u 1000 proof\nUSER proof\n"
+        self.assertEqual(created_users(quoted.splitlines()[1]), [("proof", "1000")])
+        self.assertEqual(problems_text(quoted, "D"), [])
+
+    def test_official_node_needs_no_useradd_and_another_registry_does_not_count(self):
+        text = (FIXTURES / "pass-official-node.Dockerfile").read_text(encoding="utf-8")
+        self.assertEqual(problems_text(text, "D"), [])
+        self.assertEqual(problems_text("FROM docker.io/library/node:22-alpine\nUSER node\n", "D"), [])
+        mirror = problems_text("FROM ghcr.io/example/node:22\nUSER node\n", "D")
+        self.assertEqual(len(mirror), 1)
+        self.assertIn("not created", mirror[0])
+
+    def test_other_uids_system_users_and_adduser_pass(self):
+        for name in ("pass-uid-8120.Dockerfile", "pass-uid-10001.Dockerfile",
+                     "pass-system-no-uid.Dockerfile", "pass-adduser.Dockerfile"):
+            text = (FIXTURES / name).read_text(encoding="utf-8")
+            self.assertEqual(problems_text(text, name), [], name)
+
+    def test_a_hash_inside_quotes_and_a_json_run_and_a_mount_flag(self):
+        quoted = 'FROM python:3.11-slim\nRUN useradd --comment "# not a comment" -u 1000 proof\nUSER proof\n'
+        self.assertEqual(problems_text(quoted, "D"), [])
+        json_run = 'FROM python:3.11-slim\nRUN ["useradd", "--uid", "1000", "proof"]\nUSER proof\n'
+        self.assertEqual(created_users(json_run.splitlines()[1]), [("proof", "1000")])
+        self.assertEqual(problems_text(json_run, "D"), [])
+        mounted = ("FROM python:3.11-slim\n"
+                   "RUN --mount=type=cache,target=/root/.cache useradd -u 1000 proof\nUSER proof\n")
+        self.assertEqual(problems_text(mounted, "D"), [])
+
+    def test_an_echo_after_a_crlf_run_is_still_the_user(self):
+        # The continuation is joined, so `USER echo` is not swallowed into the RUN.
+        text = "FROM python:3.12-slim\r\nRUN useradd -u 1000 echo\r\nRUN a \\\r\n  && b\r\nUSER echo\r\n"
+        self.assertEqual(final_user(text)[0], "echo")
+        self.assertEqual(problems_text(text, "D"), [])
+        joined = [line for _, line in _logical(text) if line.upper().startswith("RUN")]
+        self.assertEqual(joined[1], "RUN a    && b")
 
 
 if __name__ == "__main__":

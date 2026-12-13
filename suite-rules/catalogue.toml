@@ -71,7 +71,8 @@ tool = "semgrep"
 # data path used whole, is not reported. Only argus_cortex.fs clears it (safe_join / safe_name / safe_basename on the
 # value, is_within as a guard or around the use), resolved through the imports, plus a hand-written containment check
 # on the resolved path and an allow-list guard. A value that reaches the join through another function's parameter is
-# not seen: semgrep's taint here is per function.
+# not seen: semgrep's taint here is per function. Test files and scripts/ (at any depth) are skipped by path
+# (ai-code-auditor#791), decided after a run over every repo's dev, where scripts/ held half its hits.
 severity = "MEDIUM"
 message = "A value read from data (JSON, YAML, a database row, a response body, a process's output, a file's text) is joined under a root and reaches the filesystem unchecked. Join it with argus_cortex.fs.safe_join(root, value), or check a single id with safe_name: both raise PathRefused for a value that leaves the root."
 

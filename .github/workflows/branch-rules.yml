@@ -1,0 +1,132 @@
+name: Branch rules (reusable)
+
+# CLAUDE.md "Branches". Opt in from a repo's ci.yml:
+#
+#   branch-rules:
+#     uses: smk762/argus-ci/.github/workflows/branch-rules.yml@v1
+#
+# pr-base: a pull request into main must come from this repo's dev (the release PR).
+# main-tree: main's tree matches dev at their merge base. A release merge commit passes;
+#   a hotfix on main does not.
+# no-main-ancestry: the branch carries no commit that is on main and not on dev.
+#   Cutting from main, or merging main in, after a release merge fails. Push to main
+#   itself is not checked here: that commit is the release merge, and main-tree covers it.
+#
+# A shallow checkout grafts missing parents, and rev-list then lists commits the full
+# history does not have (phantom commits). These jobs fetch the whole history, and
+# branch-rules/check.py unshallows if a clone is still shallow.
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  pr-base:
+    name: PR into main only from dev
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: branch-rules/check.py
+          sparse-checkout-cone-mode: false
+      - name: Check the PR's base and head
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/branch-rules/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=branch-rules/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
+          fi
+          head="$HEAD_REF"
+          # A fork's branch named dev is not this repo's dev.
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            head="${HEAD_REPO}:${HEAD_REF}"
+          fi
+          python3 "$check" pr-base --base "$BASE_REF" --head "$head"
+
+  main-tree:
+    name: main not ahead of dev
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: branch-rules/check.py
+          sparse-checkout-cone-mode: false
+      - name: Fetch dev and main
+        run: |
+          set -eu
+          git fetch --no-tags origin \
+            +refs/heads/dev:refs/remotes/origin/dev \
+            +refs/heads/main:refs/remotes/origin/main
+      - name: Diff main against its merge base with dev
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/branch-rules/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=branch-rules/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
+          fi
+          python3 "$check" main-tree --dev origin/dev --main origin/main
+
+  no-main-ancestry:
+    name: branch has no main-only commits
+    # main itself holds the release merge, which dev does not. main-tree checks that push.
+    if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: branch-rules/check.py
+          sparse-checkout-cone-mode: false
+      - name: Fetch dev and main
+        run: |
+          set -eu
+          git fetch --no-tags origin \
+            +refs/heads/dev:refs/remotes/origin/dev \
+            +refs/heads/main:refs/remotes/origin/main
+      - name: No main-only commit is an ancestor of this branch
+        env:
+          # On a pull request, github.sha is the merge commit, whose parents include the base.
+          # Check the head branch. On a push, github.sha is that branch.
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/branch-rules/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=branch-rules/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
+          fi
+          python3 "$check" no-main-ancestry --head "$HEAD_SHA" --dev origin/dev --main origin/main

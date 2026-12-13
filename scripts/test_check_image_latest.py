@@ -1,0 +1,144 @@
+"""check_image_latest.py: latest moves only for a final vX.Y.Z (argus-pkg-template#38)."""
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from check_image_latest import main, problems, tag_triggered  # noqa: E402
+
+FIXTURES = Path(__file__).resolve().parent / "fixtures" / "image-latest"
+ROOT = Path(__file__).resolve().parent.parent
+FIX = "needs.release-tag.outputs.final == 'true'"
+
+
+def _tags(body: str, on: str = 'on:\n  push:\n    tags: ["v*"]\n') -> str:
+    return on + "jobs:\n  image:\n    steps:\n      - with:\n          tags: |\n" + body
+
+
+class ImageLatest(unittest.TestCase):
+    def test_retina_and_puppet_dash_guards_fail(self):
+        # argus-retina and argus-puppet .github/workflows/release.yml on dev.
+        # retina gates on github.ref_name; puppet gates on needs.release-tag.outputs.tag.
+        for name, subject in (
+            ("argus-retina-release.yml", "github.ref_name"),
+            ("argus-puppet-release.yml", "needs.release-tag.outputs.tag"),
+        ):
+            path = FIXTURES / name
+            found = problems(path.read_text(encoding="utf-8"), path.name)
+            self.assertEqual(len(found), 1, found)
+            self.assertIn(subject, path.read_text(encoding="utf-8"))
+            self.assertIn("dash check", found[0])
+            self.assertIn("v0.2.0rc1", found[0])
+            self.assertIn(FIX, found[0])
+            self.assertNotIn("not sure", found[0])
+            self.assertEqual(main(["check", str(path)]), 1)
+
+    def test_darkroom_has_no_enable(self):
+        # argus-darkroom .github/workflows/release.yml on dev: type=raw,value=latest, no enable.
+        path = FIXTURES / "argus-darkroom-release.yml"
+        found = problems(path.read_text(encoding="utf-8"), path.name)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("no enable", found[0])
+        self.assertIn("argus-pkg-template#38", found[0])
+        self.assertIn(FIX, found[0])
+        self.assertNotIn("not sure", found[0])
+
+    def test_the_template_echo_and_herald_pass(self):
+        # The accepted line, copied from current dev: the copier template, plus the two
+        # workflows the template's PR names (argus-echo#114, argus-herald#83).
+        for name in (
+            "argus-pkg-template-release.yml.jinja",
+            "argus-echo-release.yml",
+            "argus-herald-release.yml",
+        ):
+            path = FIXTURES / name
+            text = path.read_text(encoding="utf-8")
+            self.assertIn(
+                "type=raw,value=latest,enable=${{ needs.release-tag.outputs.final == 'true' }}",
+                text,
+            )
+            self.assertTrue(tag_triggered(text), name)
+            self.assertEqual(problems(text, path.name), [], name)
+            self.assertEqual(main(["check", str(path)]), 0, name)
+
+    def test_an_unrecognised_enable_says_it_is_not_sure(self):
+        # argus-lens compares prerelease != 'true'; argus-mask uses a different output name.
+        # Neither is the template expression, so the message says so and names the fix.
+        for enable in (
+            "${{ needs.release-tag.outputs.prerelease != 'true' }}",
+            "${{ needs.release-tag.outputs.latest == 'true' }}",
+            "${{ steps.kind.outputs.final }}",
+            '${{ needs.release-tag.outputs.final == "true" }}',
+        ):
+            text = _tags(f"            type=raw,value=latest,enable={enable}\n")
+            found = problems(text, "w.yml")
+            self.assertEqual(len(found), 1, enable)
+            self.assertIn("not sure", found[0])
+            self.assertIn(FIX, found[0])
+            self.assertIn("argus-pkg-template#38", found[0])
+
+    def test_a_constantly_true_enable_is_the_same_as_none(self):
+        open_tag = _tags("            type=raw,value=latest,enable=${{ true }}\n")
+        found = problems(open_tag, "w.yml")
+        self.assertEqual(len(found), 1)
+        self.assertIn("unconditionally", found[0])
+        self.assertNotIn("not sure", found[0])
+        closed = _tags("            type=raw,value=latest,enable=${{ false }}\n")
+        self.assertEqual(problems(closed, "w.yml"), [])
+
+    def test_a_suffixed_latest_is_still_judged(self):
+        # argus-proof publishes latest-score with no enable; argus-forge gates latest-train
+        # on the dash check. Both would move on v0.2.0rc1.
+        bare = _tags("            type=raw,value=latest,suffix=-score\n")
+        self.assertIn("latest-score", problems(bare, "w.yml")[0])
+        self.assertIn("no enable", problems(bare, "w.yml")[0])
+        dashed = _tags(
+            "            type=raw,value=latest,suffix=-train,"
+            "enable=${{ !contains(needs.release-tag.outputs.tag, '-') }}\n"
+        )
+        found = problems(dashed, "w.yml")
+        self.assertIn("latest-train", found[0])
+        self.assertIn("dash check", found[0])
+
+    def test_other_dash_spellings_fail_and_a_comment_does_not(self):
+        for enable in (
+            "${{ contains(github.ref_name, '-') == false }}",
+            '${{ !contains(github.ref_name, "-") }}',
+        ):
+            text = _tags(f"            type=raw,value=latest,enable={enable}\n")
+            found = problems(text, "w.yml")
+            self.assertIn("dash check", found[0], enable)
+            self.assertNotIn("not sure", found[0])
+        commented = _tags(
+            "            # type=raw,value=latest\n"
+            "            type=semver,pattern={{version}}\n"
+        )
+        self.assertEqual(problems(commented, "w.yml"), [])
+
+    def test_latest_off_a_tag_trigger_is_not_flagged(self):
+        on_branch = 'on:\n  push:\n    branches: [dev]\n'
+        text = _tags("            type=raw,value=latest\n", on=on_branch)
+        self.assertFalse(tag_triggered(text))
+        self.assertEqual(problems(text, "w.yml"), [])
+        # The dash guard is the known hole wherever it is written.
+        dashed = _tags(
+            "            type=raw,value=latest,enable=${{ !contains(github.ref_name, '-') }}\n",
+            on=on_branch,
+        )
+        self.assertIn("dash check", problems(dashed, "w.yml")[0])
+
+    def test_whitespace_around_the_accepted_expression_passes(self):
+        text = _tags(
+            "            type=raw,value=latest,enable=${{  needs.release-tag.outputs.final  ==  'true'  }}\n"
+        )
+        self.assertEqual(problems(text, "w.yml"), [])
+
+    def test_this_repo_has_nothing_to_flag(self):
+        self.assertEqual(main(["check", str(ROOT)]), 0)
+
+    def test_a_missing_path_fails(self):
+        self.assertEqual(main(["check", str(FIXTURES / "no-such.yml")]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,7 @@
+# Host networking ignores ports, including a loopback mapping.
+services:
+  api:
+    image: api
+    network_mode: host
+    ports:
+      - "127.0.0.1:1:1"

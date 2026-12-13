@@ -66,14 +66,45 @@ def _strip_comment(raw: str) -> str:
     return raw
 
 
+def _flow_split(inner: str) -> list[str]:
+    """A flow sequence's items: a comma in quotes doesn't split one, and an empty one (`[a, b,]`) is dropped."""
+    items, cur, quote, escaped = [], [], "", False
+    for i, ch in enumerate(inner):
+        if quote:
+            if escaped:
+                escaped = False
+            elif (quote == '"' and ch == "\\") or (quote == "'" and inner[i:i + 2] == "''"):
+                escaped = True  # `\"` or `''`: an escaped quote, not the item's end
+            elif ch == quote:
+                quote = ""
+        elif ch in "'\"" and not "".join(cur).strip():
+            quote = ch
+        elif ch == ",":
+            items.append("".join(cur))
+            cur = []
+            continue
+        cur.append(ch)
+    items.append("".join(cur))
+    return [x.strip() for x in items if x.strip()]
+
+
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "0": "\0"}
+
+
+def _scalar(raw: str) -> str:
+    """The value of one scalar: one pair of matching quotes removed and decoded; a plain scalar as written."""
+    if len(raw) > 1 and raw[0] == raw[-1] == "'":
+        return raw[1:-1].replace("''", "'")  # a single-quoted scalar's `''` is one quote
+    if len(raw) > 1 and raw[0] == raw[-1] == '"':
+        return re.sub(r"\\(.)", lambda m: _ESCAPES.get(m.group(1), m.group(1)), raw[1:-1])  # `\"` and `\\`
+    return raw  # a plain scalar's quotes (`owners'`) are part of it
+
+
 def _value(raw: str) -> object:
     raw = _strip_comment(raw).strip()
     if raw.startswith("[") and raw.endswith("]"):
-        inner = raw[1:-1].strip()
-        return [x.strip().strip("'\"") for x in inner.split(",")] if inner else []
-    if len(raw) > 1 and raw[0] == raw[-1] == "'":
-        return raw[1:-1].replace("''", "'")  # a single-quoted scalar's `''` is one quote
-    return raw.strip("'\"")
+        return [_scalar(x) for x in _flow_split(raw[1:-1])]
+    return _scalar(raw)
 
 
 def parse(path: str, text: str) -> tuple[Adr | None, list[str]]:

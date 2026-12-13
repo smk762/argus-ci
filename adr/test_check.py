@@ -74,10 +74,22 @@ class Lint(unittest.TestCase):
         self.assertEqual(adr.meta["title"], "Don't vendor")
         self.assertNotIn("#", adr.meta["note"])
 
+    def test_a_flow_list_splits_only_outside_quotes_and_unquotes_like_a_scalar(self):
+        adr, _ = check.parse("docs/adr/0001-x.md", "---\ntags: [\"a, b\", 'don''t', c,]\n---\n# 0001. X\n")
+        self.assertEqual(adr.meta["tags"], ["a, b", "don't", "c"])
+
     def test_a_doubled_single_quote_does_not_end_the_scalar(self):
         self.assertEqual(check._strip_comment("'Don''t vendor #12'  # why"), "'Don''t vendor #12'  ")
         adr, _ = check.parse("docs/adr/0001-x.md", "---\ntitle: 'Don''t vendor #12'  # why\n---\n# 0001. X\n")
         self.assertEqual(adr.meta["title"], "Don't vendor #12")
+
+    def test_only_one_matching_quote_pair_is_removed(self):
+        self.assertEqual(check._scalar('"Drop \'legacy\'"'), "Drop 'legacy'")
+        self.assertEqual(check._scalar('"say \\"hi\\" in C:\\\\tmp"'), 'say "hi" in C:\\tmp')
+        self.assertEqual(check._scalar("owners'"), "owners'")
+        self.assertEqual(check._scalar("'abc\""), "'abc\"")
+        adr, _ = check.parse("docs/adr/0001-x.md", '---\nnote: "say \\"hi\\""  # c\n---\n# 0001. X\n')
+        self.assertEqual(adr.meta["note"], 'say "hi"')
 
     def test_a_row_citing_a_later_adr_is_not_that_adrs_row(self):
         meta = "---\nstatus: {}\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: [{}]\nsuperseded-by: [{}]\ntags: []\n---\n"

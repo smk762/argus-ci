@@ -1,0 +1,30 @@
+name: branch-rules self-test
+
+# Proves branch-rules/check.py (positive and negative histories, including a shallow clone
+# and this repo's own dev/main) and runs the reusable workflow on this repo.
+
+on:
+  pull_request:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Fetch dev and main
+        run: |
+          set -eu
+          git fetch --no-tags origin \
+            +refs/heads/dev:refs/remotes/origin/dev \
+            +refs/heads/main:refs/remotes/origin/main
+      - run: python3 -m unittest branch-rules/test_check.py
+
+  rules:
+    uses: ./.github/workflows/branch-rules.yml

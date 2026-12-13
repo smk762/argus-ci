@@ -73,9 +73,11 @@ class FixturePrs(unittest.TestCase):
 
 
 class Library(unittest.TestCase):
-    def test_only_cortex_is_a_library(self):
+    def test_cortex_and_atlas_are_libraries(self):
         self.assertTrue(decisions.is_library("smk762/argus-cortex"))
         self.assertTrue(decisions.is_library("argus-cortex"))
+        # argus-realms imports argus-atlas (chunk addressing): a new public module there is a decision too.
+        self.assertTrue(decisions.is_library("smk762/argus-atlas"))
         self.assertFalse(decisions.is_library("smk762/argus-curator"))
         self.assertFalse(decisions.is_library(None))
 
@@ -102,17 +104,50 @@ class Yaml(unittest.TestCase):
                          "    command: 'echo it''s # done'")
         self.assertEqual(decisions._strip_comment("title: 'Don''t vendor #12'"), "title: 'Don''t vendor #12'")
         _, items = decisions.yaml_entries("ports: ['it''s, 1', 2]\n")
-        self.assertEqual({i for p, i in items if p == ("ports",)}, {"it''s, 1", "2"})
+        self.assertEqual({i for p, i in items if p == ("ports",)}, {"it's, 1", "2"})
+
+    def test_a_quoted_item_loses_one_quote_pair_and_its_escapes(self):
+        _, items = decisions.yaml_entries('a: ["say \\"hi\\"", \'don\'\'t\', "\'quoted\'"]\nb:\n  - "x \\"y\\""\n  - \'it\'\'s\'\n')
+        self.assertEqual({i for p, i in items if p == ("a",)}, {'say "hi"', "don't", "'quoted'"})
+        self.assertEqual({i for p, i in items if p == ("b",)}, {'x "y"', "it's"})
 
     def test_a_block_scalar_in_a_list_item_is_skipped(self):
         keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
         self.assertEqual(keys, {("steps",), ("steps", "run")})
-        self.assertEqual({i for _, i in items}, {"run: |", "|"})
+        self.assertEqual({i for _, i in items}, {"run: |"})
+
+    def test_a_list_items_anchor_tag_or_block_indicator_is_not_its_value(self):
+        _, items = decisions.yaml_entries("a:\n  - &first foo\n  - !!str bar\n  - >-\n    folded\n  - baz\n")
+        self.assertEqual({i for _, i in items}, {"foo", "bar", "baz"})
 
     def test_a_mapping_in_a_list_item_keeps_its_keys_together(self):
         keys, _ = decisions.yaml_entries("jobs:\n  - name: foo\n    value: bar\n    with:\n      x: 1\n")
         self.assertEqual(keys, {("jobs",), ("jobs", "name"), ("jobs", "value"), ("jobs", "with"),
                                 ("jobs", "with", "x")})
+
+    def test_a_mapping_item_is_recorded_as_its_own_keys_and_values(self):
+        _, items = decisions.yaml_entries("ports:\n  - target: 80\n    published: '8080'\n    extra:\n      - z\n  - '9000:90'\n")
+        self.assertEqual(items, {(("ports",), "extra:, published: 8080, target: 80"), (("ports",), "9000:90"),
+                                 (("ports", "extra"), "z")})
+
+    def test_a_mapping_item_holding_a_list_of_mapping_items_keeps_both(self):
+        # A k8s container with `ports:` and `- containerPort: 80`: the outer item is recorded, and so is its
+        # `image:` after the nested list, so changing the image is a different item.
+        text = ("containers:\n  - name: c\n    ports:\n      - containerPort: 80\n        protocol: TCP\n"
+                "    image: app:1\n  - name: d\n")
+        _, items = decisions.yaml_entries(text)
+        self.assertEqual(items, {(("containers",), "image: app:1, name: c, ports:"),
+                                 (("containers", "ports"), "containerPort: 80, protocol: TCP"),
+                                 (("containers",), "name: d")})
+        _, changed = decisions.yaml_entries(text.replace("app:1", "app:2"))
+        self.assertIn((("containers",), "image: app:2, name: c, ports:"), changed - items)
+
+    def test_a_long_syntax_port_changed_on_a_later_line_is_a_new_port(self):
+        old = "services:\n  web:\n    ports:\n      - target: 80\n        published: 8080\n"
+        self.assertEqual(decisions.compose("compose.yml", old, old.replace("8080", "9090")),
+                         ["compose.yml: adds port `published: 9090, target: 80` to service `web`"])
+        reordered = "services:\n  web:\n    ports:\n      - published: 8080\n        target: 80\n"
+        self.assertEqual(decisions.compose("compose.yml", old, reordered), [])
 
     def test_an_anchor_or_tag_still_opens_a_mapping(self):
         keys, _ = decisions.yaml_entries("defaults: &defaults\n  a: 1\nbase: !!map\n  b: 2\n")
@@ -187,6 +222,11 @@ class Nevers(unittest.TestCase):
         doc = ("# Invariants\n\n## Runtime\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n\n"
                "## CI\n\n| Never | Enforced by |\n|---|---|\n| A red main | `t2` |\n")
         self.assertEqual(decisions._nevers(doc, any_heading=True), ["A leak", "A red main"])
+
+    def test_an_escaped_pipe_is_part_of_the_cell(self):
+        doc = "## Must never happen\n\n| Never | Enforced by |\n|---|---|\n| `a \\| b` leaks | `t` |\n"
+        self.assertEqual(decisions._nevers(doc), ["`a | b` leaks"])
+        self.assertEqual(len(decisions.must_never([("CLAUDE.md", doc, doc.replace("b`", "c`"))])), 1)
 
     def test_dropping_a_second_table_is_a_trigger_per_row_only(self):
         old = ("# Invariants\n\n| Never | Enforced by |\n|---|---|\n| A leak | `t1` |\n\n"

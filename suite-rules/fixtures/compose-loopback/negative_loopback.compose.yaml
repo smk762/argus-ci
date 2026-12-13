@@ -1,0 +1,93 @@
+# Published ports that stay on this machine. Variables are read as unset, so only the default counts.
+x-base: &base
+  image: api
+
+services:
+  quoted:
+    <<: *base
+    ports:
+      - "127.0.0.1:8080:80"
+      - '127.0.0.1:8081:81'
+      - "127.0.0.1:8082:82/tcp"
+      - "127.0.0.1:8083-8084:83-84"
+  bare:
+    image: api
+    ports:
+      - 127.0.0.1:9:9
+      - 127.0.0.2:10:10
+  v6:
+    image: api
+    ports:
+      - "[::1]:8080:80"
+      - "::1:8081:81"
+  names:
+    image: api
+    ports:
+      - "localhost:8080:80"
+      - "LocalHost:1:1"
+  defaults:
+    image: api
+    ports:
+      - "${BIND:-127.0.0.1}:8080:80"
+      - "${BIND-::1}:8081:81"
+      - "${PUBLISH:-127.0.0.1:8090}:8090"
+      - "${NEST:-${BIND:-localhost}}:3:3"
+  long:
+    image: api
+    ports:
+      - target: 80
+        published: 8080
+        host_ip: 127.0.0.1
+        protocol: tcp
+      - target: 81
+        published: "8081"
+        host_ip: "::1"
+      - target: 82
+        host_ip: localhost
+      - target: 83
+        published: 8083
+        host_ip: "${BIND:-127.0.0.1}"
+        mode: host
+  ephemeral_on_loopback:
+    image: api
+    ports:
+      - "127.0.0.1::80"
+      - "[::1]::81"
+  several:
+    image: api
+    ports:
+      - "127.0.0.1:1:1"
+      - "localhost:2:2"
+      - target: 3
+        published: 3
+        host_ip: "::1"
+  bridge:
+    image: api
+    network_mode: bridge
+  shares:
+    image: api
+    network_mode: "service:quoted"
+  none:
+    image: api
+    network_mode: none
+  empty:
+    image: api
+    ports: []
+  blank:
+    image: api
+    ports:
+  expose_only:
+    image: api
+    expose:
+      - "8080"
+  quiet:
+    image: api
+  # Compose merge tags are not ports. The value under the tag is what is checked.
+  reset:
+    <<: *base
+    deploy: !reset {}
+    ports:
+      - "127.0.0.1:4:4"
+    depends_on: !override
+      quiet:
+        condition: service_started

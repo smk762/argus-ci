@@ -1,0 +1,11 @@
+[importlinter]
+root_package = widget
+
+[importlinter:contract:entrypoints-on-top]
+name = layers
+type = layers
+containers =
+    widget
+layers =
+    cli : __main__
+    lib

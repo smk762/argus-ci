@@ -1,0 +1,7 @@
+# Not a compose file: the name has to contain "compose".
+services:
+  api:
+    image: api
+    ports:
+      - "0.0.0.0:8080:80"
+    network_mode: host

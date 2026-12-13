@@ -1,0 +1,97 @@
+"""compose-loopback: the spellings a line reader skips, and the loopback addresses that pass.
+
+The fixtures prove the catalogue rule. These tests cover the loader and the file walk.
+"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import yaml  # noqa: E402
+
+import compose_ports  # noqa: E402
+
+
+class Loader(unittest.TestCase):
+    def test_pyyaml_reads_a_small_unquoted_port_as_a_sexagesimal_int(self):
+        # 3:3 is 3*60+3. 8080:80 is not: a sexagesimal field only goes to 59, so that one stays text.
+        self.assertEqual(yaml.safe_load("3:3"), 3 * 60 + 3)
+        self.assertEqual(yaml.safe_load("8080:80"), "8080:80")
+
+    def test_an_unquoted_host_port_stays_a_mapping(self):
+        loaded = compose_ports.load_compose("ports:\n  - 8080:80\n  - 127.0.0.1:4:4\n  - 3:3\n")
+        self.assertEqual(loaded["ports"], ["8080:80", "127.0.0.1:4:4", "3:3"])
+
+    def test_a_merged_anchor_keeps_the_published_port(self):
+        text = "x: &base\n  ports:\n    - \"0.0.0.0:1:1\"\nservices:\n  api:\n    <<: *base\n    image: api\n"
+        loaded = compose_ports.load_compose(text)
+        self.assertEqual(loaded["services"]["api"]["ports"], ["0.0.0.0:1:1"])
+
+
+class Interpolation(unittest.TestCase):
+    def test_an_unset_variable_uses_its_default(self):
+        self.assertEqual(compose_ports.interpolate("${BIND:-127.0.0.1}"), "127.0.0.1")
+        self.assertEqual(compose_ports.interpolate("${BIND-::1}"), "::1")
+        self.assertEqual(compose_ports.interpolate("${A:-${B:-localhost}}"), "localhost")
+        self.assertEqual(compose_ports.interpolate("$${BIND}"), "${BIND}")
+
+    def test_a_required_variable_is_unreadable(self):
+        self.assertIsNone(compose_ports.interpolate("${BIND:?set it}"))
+        # Unset and without a default, compose substitutes nothing. The port then has no host address.
+        self.assertEqual(compose_ports.interpolate("${BIND}"), "")
+        self.assertEqual(compose_ports.interpolate("${BIND:+0.0.0.0}"), "")
+
+
+class Scan(unittest.TestCase):
+    def hits(self, files: dict[str, str], *, exclude: tuple[str, ...] = ()) -> list[tuple[str, str]]:
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            for name, text in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+            return [(rel, detail) for rel, _line, detail in
+                    compose_ports.scan(root, [], exclude, "compose-loopback")]
+
+    def test_a_merged_wide_bind_is_reported_on_the_service(self):
+        text = (
+            "x: &base\n  image: api\n  ports:\n    - \"0.0.0.0:1:1\"\n"
+            "services:\n  api:\n    <<: *base\n"
+        )
+        hits = self.hits({"compose.yaml": text})
+        self.assertEqual(len(hits), 1)
+        self.assertIn("api:", hits[0][1])
+        self.assertIn("0.0.0.0", hits[0][1])
+
+    def test_a_workflow_and_a_test_fixture_are_not_compose_files_here(self):
+        bad = "services:\n  api:\n    ports:\n      - \"0.0.0.0:1:1\"\n    network_mode: host\n"
+        hits = self.hits({
+            ".github/workflows/compose.yml": bad,
+            "tests/compose.yaml": bad,
+            "notes.yml": bad,
+        }, exclude=("tests",))
+        self.assertEqual(hits, [])
+
+    def test_a_compose_file_that_does_not_parse_fails_closed(self):
+        hits = self.hits({"compose.yaml": "services: [\n"})
+        self.assertEqual(len(hits), 1)
+        self.assertIn("cannot read", hits[0][1])
+
+    def test_compose_merge_tags_are_read_and_other_tags_fail_closed(self):
+        reset = "services:\n  api:\n    deploy: !reset {}\n    ports:\n      - \"127.0.0.1:1:1\"\n"
+        override = "services:\n  api:\n    ports: !override [\"0.0.0.0:1:1\"]\n"
+        other = "services:\n  api:\n    ports: !unknown [\"127.0.0.1:1:1\"]\n"
+        self.assertEqual(self.hits({"compose.yaml": reset}), [])
+        self.assertIn("0.0.0.0", self.hits({"compose.yaml": override})[0][1])
+        self.assertIn("cannot read", self.hits({"compose.yaml": other})[0][1])
+
+    def test_ephemeral_on_loopback_passes_and_a_bare_port_does_not(self):
+        good = "services:\n  api:\n    ports:\n      - \"127.0.0.1::80\"\n"
+        bad = "services:\n  api:\n    ports:\n      - 8107\n"
+        self.assertEqual(self.hits({"compose.yaml": good}), [])
+        self.assertIn("ephemeral", self.hits({"compose.yaml": bad})[0][1])
+
+
+if __name__ == "__main__":
+    unittest.main()

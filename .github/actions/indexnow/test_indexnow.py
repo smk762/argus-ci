@@ -1,4 +1,5 @@
 """python3 .github/actions/indexnow/test_indexnow.py (run by self-check.yml)"""
+import json
 import sys
 import tempfile
 import unittest
@@ -29,9 +30,21 @@ class Urls(unittest.TestCase):
             "_next/x/index.html": PAGE.format(""),
             "strip.html": "<div>fragment</div>",
             "hidden/index.html": PAGE.format('<meta name="robots" content="noindex,follow">'),
+            # Attribute order is free: content before name is the same robots tag.
+            "reversed/index.html": PAGE.format('<meta content="noindex" name="robots">'),
+            "unquoted.html": PAGE.format("<meta content='follow, NOINDEX' name=ROBOTS>"),
+            "none.html": PAGE.format('<meta name="robots" content="none">'),
             "index.html": PAGE.format(""),
         })
         self.assertEqual(got, [f"{SITE}/"])
+
+    def test_a_meta_tag_that_is_not_a_robots_noindex_keeps_the_page(self):
+        got = self.build({
+            "a.html": PAGE.format('<meta name="description" content="noindex">'),
+            "b.html": PAGE.format('<meta content="index,follow" name="robots">'),
+            "c.html": PAGE.format('<meta name="robots" content="noindexing-later">'),
+        })
+        self.assertEqual(got, [f"{SITE}/a", f"{SITE}/b", f"{SITE}/c"])
 
     def test_uses_a_same_host_canonical_and_drops_a_foreign_one(self):
         got = self.build({
@@ -55,6 +68,72 @@ class Urls(unittest.TestCase):
             "b.html": PAGE.format(f'<link rel="canonical" href="{SITE}/a">'),
         })
         self.assertEqual(got, [f"{SITE}/a"])
+
+
+class Submit(unittest.TestCase):
+    """submit() against a stub urlopen: the key check is a GET, each batch a POST."""
+
+    def run_submit(self, n_urls, post):
+        from unittest import mock
+        posts = []
+
+        def urlopen(req, timeout):
+            if req.get_method() == "GET":
+                return _Resp(200, b"k" * 8)
+            batch = json.loads(req.data)["urlList"]
+            posts.append(batch)
+            return post(len(posts), batch)
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "urls.txt"
+            f.write_text("\n".join(f"https://ex.com/p{i}" for i in range(n_urls)) + "\n")
+            with mock.patch.object(indexnow.urllib.request, "urlopen", urlopen), \
+                 mock.patch.object(indexnow.time, "sleep", lambda s: None):
+                return indexnow.submit("https://ex.com", "k" * 8, f), posts
+
+    def test_more_than_the_limit_goes_in_batches(self):
+        ok, posts = self.run_submit(indexnow.MAX_URLS * 2 + 5, lambda i, b: _Resp(200))
+        self.assertTrue(ok)
+        self.assertEqual([len(b) for b in posts], [indexnow.MAX_URLS, indexnow.MAX_URLS, 5])
+        self.assertEqual(len({u for b in posts for u in b}), indexnow.MAX_URLS * 2 + 5)
+
+    def test_a_failed_batch_is_not_sent(self):
+        ok, posts = self.run_submit(indexnow.MAX_URLS + 1, lambda i, b: _Resp(200 if i == 2 else 422))
+        self.assertFalse(ok)
+        self.assertEqual(len(posts), 1)
+
+    def test_a_dropped_connection_is_a_warning_not_a_crash(self):
+        import http.client
+
+        def drop(i, b):
+            raise http.client.RemoteDisconnected("Remote end closed connection without response")
+        for exc in (drop, lambda i, b: (_ for _ in ()).throw(ConnectionResetError(104, "reset"))):
+            with self.subTest(exc):
+                ok, posts = self.run_submit(3, exc)
+                self.assertFalse(ok)
+                self.assertEqual(len(posts), 1)
+
+    def test_get_returns_none_on_a_dropped_connection(self):
+        from unittest import mock
+
+        def boom(req, timeout):
+            raise ConnectionResetError(104, "reset")
+        with mock.patch.object(indexnow.urllib.request, "urlopen", boom):
+            self.assertIsNone(indexnow._get("https://ex.com/k.txt"))
+
+
+class _Resp:
+    def __init__(self, status, body=b""):
+        self.status, self.body = status, body
+
+    def read(self):
+        return self.body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
 
 
 class Key(unittest.TestCase):

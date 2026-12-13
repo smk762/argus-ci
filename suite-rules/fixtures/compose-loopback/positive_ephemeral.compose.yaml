@@ -1,0 +1,5 @@
+# No host port: Docker publishes an ephemeral port on every interface.
+services:
+  api:
+    image: api
+    ports: ["8107"]

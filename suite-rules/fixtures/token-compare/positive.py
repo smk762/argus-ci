@@ -28,3 +28,8 @@ def admin_ok_token(admin_token: str, provided: str) -> bool:
 
 def webhook_ok(shared_secret: str, header: str) -> bool:
     return header != shared_secret
+
+
+# A tokenize-sounding neighbour does not hide a real secret: the API token is still compared with ==.
+def lexed_then_checked(tokenizer_name: str, api_token: str, provided: str) -> bool:
+    return tokenizer_name != "" and provided == api_token

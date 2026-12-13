@@ -1,0 +1,7 @@
+# The first entry is loopback. A reader that stops there misses the second.
+services:
+  api:
+    image: api
+    ports:
+      - "127.0.0.1:1:1"
+      - "8080:80"

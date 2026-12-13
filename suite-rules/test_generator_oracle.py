@@ -123,6 +123,60 @@ def suppressed(name):
     return open(name)  # FLOW
 
 
+@app.get("/x/assigned-later")
+def assigned_later(name, other, c, xs):
+    if name not in ALLOWED:
+        raise ValueError()
+    open(name)  # SAFE
+    if c:
+        name = other
+    open(name)  # FLOW
+    for x in xs:
+        open(name)  # FLOW
+
+
+@app.get("/x/assigned-in-loop")
+def assigned_in_loop(name, other, xs):
+    if name not in ALLOWED:
+        raise ValueError()
+    open(name)  # SAFE
+    for x in xs:
+        open(name)  # FLOW
+        name = other
+
+
+@app.get("/x/assigned-in-else")
+def assigned_in_else(name, other, c):
+    if name not in ALLOWED:
+        raise ValueError()
+    open(name)  # SAFE
+    if c:
+        pass
+    else:
+        with c:
+            name = other
+    open(name)  # FLOW
+
+
+@app.get("/x/assigned-in-handler")
+def assigned_in_handler(name, other, c):
+    if name not in ALLOWED:
+        raise ValueError()
+    open(name)  # SAFE
+    try:
+        pass
+    except ValueError as e:
+        name = other
+    open(name)  # FLOW
+
+
+@app.get("/x/allowed-then-assigned")
+def allowed_then_assigned(name, other):
+    if name in ALLOWED:
+        name = other
+        open(name)  # FLOW
+
+
 @app.get("/x/re-read")
 def re_read():
     if request.args.get("name") not in ALLOWED:

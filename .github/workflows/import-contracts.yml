@@ -1,0 +1,62 @@
+name: Import contracts (reusable)
+
+# Runs import-linter (lint-imports) against the caller's .importlinter. Opt in by
+# committing that file; a repo without one is skipped. On a pull request the
+# ignore_imports baseline may only shrink compared with the base branch.
+#
+# Set include_external_packages = True. The package's dependencies then need not
+# be installed: import-linter still sees those imports, and a contract may forbid
+# one. The package itself is imported from src/ (when that directory exists) or
+# the repo root, via PYTHONPATH, not by installing it. The pin lives in
+# import-contracts/check.py (IMPORT_LINTER).
+#
+#   import-contracts:
+#     uses: smk762/argus-ci/.github/workflows/import-contracts.yml@v1
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  import-contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the base branch's .importlinter, for the ratchet
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: import-contracts/check.py
+          sparse-checkout-cone-mode: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Fetch the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          set -eu
+          git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}"
+      - name: lint-imports, and the ignore_imports ratchet
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          check=.argus-ci/import-contracts/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=import-contracts/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
+          fi
+          if [ "$EVENT" = "pull_request" ]; then
+            python3 "$check" check --root . --base "origin/${BASE_REF}"
+          else
+            python3 "$check" check --root .
+          fi

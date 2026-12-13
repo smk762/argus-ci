@@ -1,0 +1,18 @@
+# Keeps the SHA-pinned third-party actions current, in the workflows and the composite actions alike
+# (scripts/check_workflows.py refuses an unpinned one). Every consumer runs what is pinned here, so a bump
+# lands on dev, passes self-check, and reaches the fleet with the next move of v1.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directories:
+      - /
+      - /.github/actions/*
+    schedule:
+      interval: monthly
+    target-branch: dev
+    # A release must be a week old before it is proposed (scripts/check_dependabot.py).
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]

@@ -1,0 +1,5 @@
+# A string is not a ports list. Skipping it would let 0.0.0.0 through.
+services:
+  api:
+    image: api
+    ports: "0.0.0.0:8080:80"

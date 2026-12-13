@@ -3,7 +3,15 @@
 inputs and secrets are a public API.
 
 Hygiene, for every workflow here: a top-level `permissions:` block (least privilege, inherited by
-every caller of a reusable workflow) and no `pull_request_target` trigger.
+every caller of a reusable workflow) and no `pull_request_target` trigger. No `run:` script, in a workflow or
+a composite action, holds a `${{ }}` expression: the value is spliced into the script as code, so an input or
+`github` field reaches it through `env:` and is read as "$VAR". In every workflow and composite action, a third-party `uses:` names a full commit SHA (Dependabot bumps it): a tag can be repointed under every
+consumer at once. A local (`./`) action is exempt. A `docker://` ref is not a git SHA; it has to end in
+`@sha256:<64 hex>` (ai-code-auditor scripts/check_pinned_refs.py). `smk762/argus-ci/` stays on a major tag:
+consumers pin `@v1`.
+
+`--pins [ROOT|FILE]` runs that pin check on a consumer checkout (suite-check does). It does not compare
+workflow inputs with a base tag; that half stays this repo's self-check.
 
 Compatibility: compares each `on: workflow_call` workflow in the working tree with the same file at BASE (default
 `v1`) and fails on a change that breaks a caller:
@@ -18,10 +26,12 @@ A changed default is printed as a warning: callers keep working, but behave diff
 A deliberate break belongs in a new major. Change BASE in self-check.yml to that major's tag in the
 same PR, so the break is visible in review, and never move the old tag over it.
 
-Usage: check_workflows.py [BASE]   (needs PyYAML and the BASE tag fetched)
+Usage: check_workflows.py [BASE] | check_workflows.py --pins [ROOT|FILE]
+       (needs PyYAML; the BASE form also needs that tag fetched)
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -44,8 +54,21 @@ def _call(doc: object) -> dict | None:
 
 
 def _at(base: str, path: Path) -> dict | None:
-    r = subprocess.run(["git", "show", f"{base}:{path.as_posix()}"], capture_output=True, text=True)
-    return _call(yaml.safe_load(r.stdout)) if r.returncode == 0 else None
+    """The `workflow_call` block of *path* at *base*; None when it is not reusable there or not there at all.
+
+    *path* is repo-relative: git reads `<rev>:<path>` from the repository root. Any git failure other than the
+    file being absent at *base* is a RuntimeError, never None: None skips the compatibility check for that file.
+    """
+    if path.is_absolute():
+        raise ValueError(f"{path}: give the path relative to the repository root")
+    spec = f"{base}:{path.as_posix()}"
+    r = subprocess.run(["git", "show", spec], capture_output=True, text=True)
+    if r.returncode == 0:
+        return _call(yaml.safe_load(r.stdout))
+    listed = subprocess.run(["git", "ls-tree", "--name-only", base, "--", path.as_posix()], capture_output=True, text=True)
+    if listed.returncode == 0 and not listed.stdout.strip():
+        return None  # absent at base: a new workflow
+    raise RuntimeError(f"git show {spec} failed: {(r.stderr or listed.stderr).strip()}")
 
 
 def _required(spec: dict) -> bool:
@@ -89,7 +112,97 @@ def hygiene(name: str, doc: object) -> list[str]:
     return out
 
 
-def main(base: str) -> int:
+def _steps(doc: dict) -> list[dict]:
+    steps = []
+    for job in (doc.get("jobs") or {}).values():
+        if isinstance(job, dict):
+            steps += job.get("steps") or []
+    runs = doc.get("runs")
+    if isinstance(runs, dict):
+        steps += runs.get("steps") or []
+    return [s for s in steps if isinstance(s, dict)]
+
+
+def templated_runs(name: str, doc: object) -> list[str]:
+    """Every `run:` script that holds a `${{ }}` expression (script injection); pass it through `env:`."""
+    if not isinstance(doc, dict):
+        return []
+    return [f"{name}: step `{step.get('name') or step['run'].splitlines()[0][:60]}` puts `${{{{ }}}}` in its run "
+            "script; pass the value through `env:` and read it as \"$VAR\""
+            for step in _steps(doc) if isinstance(step.get("run"), str) and "${{" in step["run"]]
+
+
+_SHA = re.compile(r"@[0-9a-f]{40}$")
+_DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+
+
+def _movable(ref: str) -> str | None:
+    """Why *ref* is not an immutable `uses:`, or None when it is pinned (or exempt)."""
+    if ref.startswith("./"):
+        return None
+    if ref.startswith("docker://"):
+        if _DIGEST.search(ref):
+            return None
+        return f"`{ref}` is not pinned to an image digest (`docker://image@sha256:<64 hex>`)"
+    if ref.startswith("smk762/argus-ci/"):
+        return None  # consumers pin @v1; the scripts follow that tag (ADR-0011)
+    if _SHA.search(ref):
+        return None
+    return f"`{ref}` is not pinned to a commit SHA (`owner/repo@<sha> # vX.Y.Z`)"
+
+
+def unpinned(name: str, doc: object) -> list[str]:
+    """Every third-party `uses:` in a workflow or composite action that is not pinned."""
+    if not isinstance(doc, dict):
+        return []
+    refs = []
+    for job in (doc.get("jobs") or {}).values():
+        if isinstance(job, dict):
+            refs.append(job.get("uses"))
+            refs += [step.get("uses") for step in job.get("steps") or [] if isinstance(step, dict)]
+    runs = doc.get("runs")
+    if isinstance(runs, dict):
+        refs += [step.get("uses") for step in runs.get("steps") or [] if isinstance(step, dict)]
+    return [f"{name}: {why}" for ref in refs if isinstance(ref, str) and (why := _movable(ref))]
+
+
+def pin_files(root: Path) -> list[Path]:
+    """Workflows and composite actions under *root*. A file path is just that file."""
+    if root.is_file():
+        return [root]
+    files: list[Path] = []
+    workflows = root / ".github" / "workflows"
+    if workflows.is_dir():
+        files += sorted(workflows.glob("*.y*ml"))
+    actions = root / ".github" / "actions"
+    if actions.is_dir():
+        files += sorted(p for p in actions.glob("**/action.y*ml") if p.is_file())
+    return files
+
+
+def pin_errors(root: Path) -> list[str]:
+    errors = []
+    for path in pin_files(root):
+        name = path.as_posix() if root.is_file() else path.relative_to(root).as_posix()
+        errors += unpinned(name, yaml.safe_load(path.read_text(encoding="utf-8")))
+    return errors
+
+
+def _pins(target: Path) -> int:
+    if not target.exists():
+        print(f"::error::{target} does not exist")
+        return 2
+    errors = pin_errors(target)
+    for error in errors:
+        print(f"::error::{error}")
+    print(f"{len(errors)} unpinned action ref(s)")
+    return 1 if errors else 0
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0] == "--pins":
+        return _pins(Path(argv[1] if len(argv) > 1 else "."))
+    base = argv[0] if argv else "v1"
     if subprocess.run(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True).returncode:
         print(f"::error::{base} is not fetched; check out with fetch-depth: 0 (tags included)")
         return 2
@@ -97,10 +210,18 @@ def main(base: str) -> int:
                             capture_output=True, text=True).stdout.split()
     errors, warnings = [], []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
-        errors += hygiene(path.name, yaml.safe_load(path.read_text(encoding="utf-8")))
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        errors += hygiene(path.name, doc) + unpinned(path.name, doc) + templated_runs(path.name, doc)
+    for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        errors += unpinned(path.as_posix(), doc) + templated_runs(path.as_posix(), doc)
     for fname in sorted(listed):
         path = WORKFLOWS / fname
-        old = _at(base, path)
+        try:
+            old = _at(base, path)
+        except (RuntimeError, ValueError) as exc:
+            print(f"::error::{exc}")
+            return 2
         if old is None:
             continue
         if not path.is_file():
@@ -122,4 +243,4 @@ def main(base: str) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1] if len(sys.argv) > 1 else "v1"))
+    sys.exit(main(sys.argv[1:]))

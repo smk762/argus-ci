@@ -1,0 +1,10 @@
+# No default, and a default that is every interface. Neither is loopback.
+services:
+  open:
+    image: api
+    ports:
+      - "${BIND}:8080:80"
+  wide:
+    image: api
+    ports:
+      - "${BIND:-0.0.0.0}:8080:80"

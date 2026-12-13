@@ -10,6 +10,11 @@
 # Every pull request into a branch other than main also needs a decision record when it hits one
 # of the ADR triggers listed in adr/decisions.py: it adds docs/adr/NNNN-*.md, cites ADR-NNNN in its
 # body, or gives a `no-adr: <reason>` line. Release PRs into main carry changes already checked.
+#
+# Actions: every third-party `uses:` is a full commit SHA (scripts/check_workflows.py --pins).
+# Local `./` actions are exempt, `docker://` needs an image digest, and smk762/argus-ci stays on @v1.
+# Image latest: a tag-triggered `type=raw,value=latest` is enabled only for a final vX.Y.Z
+# (scripts/check_image_latest.py, the argus-pkg-template#38 expression). Warn-first.
 name: suite-check
 
 on:
@@ -31,7 +36,7 @@ jobs:
   suite:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: |
             CLAUDE.md
@@ -55,10 +60,11 @@ jobs:
             echo "::warning file=CLAUDE.md::The \"Not checked out?\" link points at blob/main. The suite map lives on dev: https://github.com/smk762/argus-cortex/blob/dev/SUITE.md"
           fi
           # CLAUDE.md is in every agent session's context: it keeps what no check catches, and rows a check
-          # enforces live in INVARIANTS.md. A warning until the fleet is split, then an error.
+          # enforces live in INVARIANTS.md. Over the budget the job fails.
           size=$(wc -c < CLAUDE.md 2>/dev/null || echo 0)
           if [ "$size" -gt 10000 ]; then
-            echo "::warning file=CLAUDE.md::CLAUDE.md is ${size} bytes (budget 10000). Move rows a check enforces to INVARIANTS.md and what restates code to its module docstring; keep judgment calls and known gaps."
+            echo "::error file=CLAUDE.md::CLAUDE.md is ${size} bytes (budget 10000). Move rows a check enforces to INVARIANTS.md and what restates code to its module docstring; keep judgment calls and known gaps."
+            fail=1
           fi
           # Cortex checks its own working copy, so a PR that edits the map is checked against itself.
           map="$RUNNER_TEMP/SUITE.md"
@@ -80,7 +86,7 @@ jobs:
   adr:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the PR's merge base, for the immutability check
           filter: blob:none
@@ -89,10 +95,10 @@ jobs:
             adr/check.py
           sparse-checkout-cone-mode: false
       - if: github.repository != 'smk762/argus-ci'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: v1
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
           path: .argus-ci
           sparse-checkout: adr/check.py
           sparse-checkout-cone-mode: false
@@ -106,8 +112,13 @@ jobs:
             echo "No docs/adr/: nothing to check."
             exit 0
           fi
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
           check=.argus-ci/adr/check.py
-          [ -f "$check" ] || check=adr/check.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || check=adr/check.py
+          if [ ! -f "$check" ]; then
+            echo "::error::$check is not in the checkout"
+            exit 1
+          fi
           fail=0
           python3 "$check" lint || fail=1
           if [ "$EVENT" = "pull_request" ]; then
@@ -119,17 +130,17 @@ jobs:
     if: github.event_name == 'pull_request' && github.base_ref != 'main'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0 # the merge base; files are read with git show, so nothing else is checked out
           filter: blob:none
           sparse-checkout: adr/decisions.py
           sparse-checkout-cone-mode: false
       - if: github.repository != 'smk762/argus-ci'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: v1
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
           path: .argus-ci
           sparse-checkout: adr/decisions.py
           sparse-checkout-cone-mode: false
@@ -142,10 +153,177 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
           script=.argus-ci/adr/decisions.py
-          [ -f "$script" ] || script=adr/decisions.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=adr/decisions.py
+          if [ ! -f "$script" ]; then
+            echo "::error::$script is not in the checkout"
+            exit 1
+          fi
           # The body as it is now: the event's copy is frozen, so an edited body needs only a re-run.
           body=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.body // ""' 2>/dev/null) || body=$EVENT_BODY
           printf '%s\n' "$body" > "$RUNNER_TEMP/pr-body.md"
           python3 "$script" --base "$(git merge-base "origin/$BASE_REF" HEAD)" --repo "$REPO" \
             --body-file "$RUNNER_TEMP/pr-body.md"
+
+  dockerfile-user:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: scripts/check_dockerfile_user.py
+          sparse-checkout-cone-mode: false
+      - name: Images do not run as root
+        # Warn-first, same as the blob/main suite-link warning. check_dockerfile_user.py stays
+        # strict (exit 1 and ::error::): the final stage must not be root, and a named USER must be
+        # created by useradd/adduser in that stage (or a stage it FROMs). USER node on official node
+        # needs no useradd; FROM postgres with no USER is credited, FROM node with no USER is not.
+        # This step rewrites those annotations to ::warning:: and exits 0.
+        # To enforce: delete this wrapper and let `python3 "$script"` fail the step, once every
+        # consumer Dockerfile passes. A missing script is a wiring bug and still fails.
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          script=.argus-ci/scripts/check_dockerfile_user.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=scripts/check_dockerfile_user.py
+          if [ ! -f "$script" ]; then
+            echo "::error::$script is not in the checkout"
+            exit 1
+          fi
+          set +e
+          output=$(python3 "$script" 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output" | sed -e 's/^::error::/::warning::/' -e 's/^::error /::warning /'
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::Non-root images are warn-first (checker exit ${status}). To enforce, drop this wrapper and let the checker's exit code fail the step."
+          fi
+          exit 0
+
+  actions-pinned:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            scripts/check_workflows.py
+          sparse-checkout-cone-mode: false
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: scripts/check_workflows.py
+          sparse-checkout-cone-mode: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Third-party actions are pinned to a commit SHA
+        # Warn-first, same as the blob/main suite-link warning above. The checker stays strict
+        # (exit 1 and ::error::). This step rewrites those annotations to ::warning:: and exits 0,
+        # so a consumer is not red while the fleet catches up. #91 merged the hard failure; this
+        # follow-up lives here because that PR can no longer take a commit. To enforce: delete this
+        # wrapper and let `uv run ... --pins .` fail the step, once every consumer `uses:` is a
+        # 40-character SHA (or an exempt ./, docker:// digest, or smk762/argus-ci ref).
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          script=.argus-ci/scripts/check_workflows.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=scripts/check_workflows.py
+          if [ ! -f "$script" ]; then
+            echo "::error::$script is not in the checkout"
+            exit 1
+          fi
+          set +e
+          output=$(uv run --no-project --with pyyaml python "$script" --pins . 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output" | sed -e 's/^::error::/::warning::/' -e 's/^::error /::warning /'
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::SHA-pinned actions are warn-first (checker exit ${status}). To enforce, drop this wrapper and let the checker's exit code fail the step."
+          fi
+          exit 0
+
+  dependabot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            .github
+            scripts/check_dependabot.py
+          sparse-checkout-cone-mode: false
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: scripts/check_dependabot.py
+          sparse-checkout-cone-mode: false
+      - name: Dependabot updates set a cooldown
+        # Warn-first, same as the blob/main suite-link warning. check_dependabot.py stays strict
+        # (exit 1 and ::error::). This step rewrites those annotations to ::warning:: and exits 0.
+        # To enforce: delete this wrapper and let `python3 "$script"` fail the step, once every
+        # consumer updates: entry has a cooldown: block. A missing script is a wiring bug and still fails.
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          script=.argus-ci/scripts/check_dependabot.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=scripts/check_dependabot.py
+          if [ ! -f "$script" ]; then
+            echo "::error::$script is not in the checkout"
+            exit 1
+          fi
+          set +e
+          output=$(python3 "$script" 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output" | sed -e 's/^::error::/::warning::/' -e 's/^::error /::warning /'
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::Dependabot cooldown is warn-first (checker exit ${status}). To enforce, drop this wrapper and let the checker's exit code fail the step."
+          fi
+          exit 0
+
+  image-latest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: github.repository != 'smk762/argus-ci'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: smk762/argus-ci
+          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          path: .argus-ci
+          sparse-checkout: scripts/check_image_latest.py
+          sparse-checkout-cone-mode: false
+      - name: A pre-release does not move the image latest tag
+        # Warn-first, same as the blob/main suite-link warning. check_image_latest.py stays
+        # strict (exit 1 and ::error::). This step rewrites those annotations to ::warning:: and
+        # exits 0. To enforce: delete this wrapper and let `python3 "$script"` fail the step, once
+        # every consumer's type=raw,value=latest uses
+        # enable=${{ needs.release-tag.outputs.final == 'true' }} (argus-pkg-template#38).
+        # A missing script is a wiring bug and still fails.
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          script=.argus-ci/scripts/check_image_latest.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=scripts/check_image_latest.py
+          if [ ! -f "$script" ]; then
+            echo "::error::$script is not in the checkout"
+            exit 1
+          fi
+          set +e
+          output=$(python3 "$script" 2>&1)
+          status=$?
+          set -e
+          printf '%s\n' "$output" | sed -e 's/^::error::/::warning::/' -e 's/^::error /::warning /'
+          if [ "$status" -ne 0 ]; then
+            echo "::warning::Image latest is warn-first (checker exit ${status}). To enforce, drop this wrapper and let the checker's exit code fail the step."
+          fi
+          exit 0

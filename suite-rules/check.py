@@ -7,8 +7,11 @@
     python check.py fixtures [--json]
     python check.py prompts  [--root .] [--allowlist .suite-prompts-allowlist.txt] [--write] [paths ...]
 
-Standard library only (Python 3.11+). ruff and semgrep come from $RUFF and $SEMGREP (default:
-``ruff`` / ``semgrep`` on PATH), so CI can pin them: RUFF="uvx ruff@0.15.16".
+Standard library only (Python 3.11+), plus PyYAML for ``compose-loopback`` (the catalogue's
+``[tools].pyyaml`` pin; the workflow installs it). ``dockerfile-user-copy`` is stdlib and reads
+test files, which the other rules skip. ``agent-instruction-owners`` and ``entrypoints-on-top``
+are stdlib. ruff and semgrep come from $RUFF and $SEMGREP
+(default: ``ruff`` / ``semgrep`` on PATH), so CI can pin them: RUFF="uvx ruff@0.15.16".
 
 A hit is keyed by rule, file and the normalised text of its line, not its line number, so code
 moving around doesn't turn old hits into new ones. The baseline counts hits per key.
@@ -87,7 +90,7 @@ def load_rules(path: Path = CATALOGUE) -> tuple[list[Rule], dict[str, str]]:
             raise ValueError(f"{rule.id}: a ruff rule needs codes")
         if rule.tool == "semgrep" and not rule.semgrep_config.is_file():
             raise ValueError(f"{rule.id}: missing {rule.semgrep_config.relative_to(HERE)}")
-        if rule.tool not in ("ruff", "semgrep"):
+        if rule.tool not in ("ruff", "semgrep", "compose", "dockerfile-copy", "codeowners", "entrypoints"):
             raise ValueError(f"{rule.id}: unknown tool {rule.tool}")
         rules.append(rule)
     ids = [r.id for r in rules]
@@ -186,6 +189,16 @@ def run_semgrep(rules: list[Rule], root: Path, paths: list[str], *, exclude: tup
 _SKIPPED_FILE = ("Timeout", "OutOfMemory")
 
 
+def _command_data(s: str) -> str:
+    """Workflow-command message: a newline would end the command and let the rest run as a new one."""
+    return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def _command_property(s: str) -> str:
+    """Workflow-command property value (``file=``): ``,`` and ``:`` would end it too."""
+    return _command_data(s).replace(":", "%3A").replace(",", "%2C")
+
+
 def _report_semgrep_errors(errors: list, root: Path) -> None:
     other: Counter[str] = Counter()
     for e in errors:
@@ -198,9 +211,10 @@ def _report_semgrep_errors(errors: list, root: Path) -> None:
         rel = os.path.relpath(os.path.join(root, path), root) if path else ""
         if kind in _SKIPPED_FILE or e.get("level") == "error":
             rule = str(e.get("rule_id") or "").rsplit(".", 1)[-1] or "every rule"
-            where = f" file={rel}" if rel else ""
-            print(f"::warning{where}::semgrep {kind} running {rule} on {rel or 'the scan'}: that rule did not check "
-                  "this file, so it may hide a violation.", file=sys.stderr)
+            where = f" file={_command_property(rel)}" if rel else ""
+            message = (f"semgrep {kind} running {rule} on {rel or 'the scan'}: that rule did not check this file, "
+                       "so it may hide a violation.")
+            print(f"::warning{where}::{_command_data(message)}", file=sys.stderr)
         else:
             other[kind] += 1
     if other:
@@ -208,10 +222,41 @@ def _report_semgrep_errors(errors: list, root: Path) -> None:
               + "); the parts it read were checked.", file=sys.stderr)
 
 
+def run_compose(rules: list[Rule], root: Path, paths: list[str], *, exclude: tuple[str, ...] = EXCLUDE) -> list[Hit]:
+    wanted = [r for r in rules if r.tool == "compose"]
+    if not wanted:
+        return []
+    import compose_ports
+    hits = []
+    for rule in wanted:
+        for rel, line, detail in compose_ports.scan(root, paths, exclude, rule.id):
+            hits.append(Hit(rule.id, rel, line, _line(root, rel, line), detail))
+    return hits
+
+
+def _run_tool(rules: list[Rule], root: Path, paths: list[str], *, tool: str, module: str,
+              exclude: tuple[str, ...] = EXCLUDE) -> list[Hit]:
+    wanted = [r for r in rules if r.tool == tool]
+    if not wanted:
+        return []
+    scanner = __import__(module)
+    hits = []
+    for rule in wanted:
+        for rel, line, detail in scanner.scan(root, paths, exclude, rule.id):
+            hits.append(Hit(rule.id, rel, line, _line(root, rel, line), detail))
+    return hits
+
+
 def scan(root: Path, paths: list[str] | None = None, *, rules: list[Rule] | None = None,
          exclude: tuple[str, ...] = EXCLUDE) -> list[Hit]:
     rules = rules if rules is not None else load_rules()[0]
-    hits = run_ruff(rules, root, paths or [], exclude=exclude) + run_semgrep(rules, root, paths or [], exclude=exclude)
+    paths = paths or []
+    hits = (run_ruff(rules, root, paths, exclude=exclude) + run_semgrep(rules, root, paths, exclude=exclude)
+            + run_compose(rules, root, paths, exclude=exclude)
+            + _run_tool(rules, root, paths, tool="dockerfile-copy", module="dockerfile_user_copy",
+                        exclude=exclude)
+            + _run_tool(rules, root, paths, tool="codeowners", module="codeowners_stubs", exclude=exclude)
+            + _run_tool(rules, root, paths, tool="entrypoints", module="entrypoints", exclude=exclude))
     return sorted(hits, key=lambda h: (h.path, h.line, h.rule))
 
 
@@ -220,10 +265,19 @@ def counts(hits: list[Hit]) -> Counter[str]:
 
 
 def read_baseline(path: Path) -> Counter[str]:
+    """The baselined hits per key. A count that is not a whole number of at least 1 is a ValueError: the
+    ratchet compares totals per rule, so a zero or negative entry would make room for hits under another key."""
     if not path.is_file():
         return Counter()
     data = json.loads(path.read_text(encoding="utf-8"))
-    return Counter({f"{e['rule']}|{e['path']}|{e['text']}": int(e.get("count", 1)) for e in data.get("entries") or []})
+    out: Counter[str] = Counter()
+    for e in data.get("entries") or []:
+        key = f"{e['rule']}|{e['path']}|{e['text']}"
+        n = e.get("count", 1)
+        if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+            raise ValueError(f"{path}: entry {key!r} has count {n!r}; a count is a whole number of at least 1")
+        out[key] = n
+    return out
 
 
 # The catalogue when baselines did not yet record their rules: what a baseline with no "rules" list knows.
@@ -298,34 +352,64 @@ def _fixture_files(d: Path, prefix: str) -> list[Path]:
     return sorted(p for p in d.glob(f"{prefix}*") if p.is_file())
 
 
+def _fixture_dirs(d: Path, prefix: str) -> list[Path]:
+    """A ``positive_*`` / ``negative_*`` directory is one mini-repo. Repo-level rules need that shape."""
+    if not d.is_dir():
+        return []
+    return sorted(p for p in d.iterdir() if p.is_dir() and p.name.startswith(prefix))
+
+
+def _fixture_cases(d: Path, prefix: str) -> list[Path]:
+    return _fixture_files(d, prefix) + _fixture_dirs(d, prefix)
+
+
 def fixtures(rules: list[Rule] | None = None) -> list[dict]:
-    """Every rule must fire on each fixtures/<id>/positive.* file and stay silent on every negative.*."""
+    """Every rule must fire on each positive fixture and stay silent on every negative one.
+
+    A fixture is a file (``positive.*`` / ``negative.*``) or a directory of the same prefix. Files are
+    scanned together from the rule's fixture directory. Each directory is its own repo root, so a
+    rule that reads a layout (CODEOWNERS, ``.importlinter``, ``src/<pkg>/``) can be proved the way a
+    one-file rule is.
+    """
     rules = rules if rules is not None else load_rules()[0]
     out = []
     for r in rules:
         d = HERE / "fixtures" / r.id
         pos, neg = _fixture_files(d, "positive"), _fixture_files(d, "negative")
+        pos_dirs, neg_dirs = _fixture_dirs(d, "positive"), _fixture_dirs(d, "negative")
         res = {"rule": r.id, "class": r.cls, "kind": r.kind, "tool": r.tool, "ok": False, "positive_hits": 0, "negative_hits": 0,
                "note": ""}
-        if not pos or not neg:
+        if not (pos or pos_dirs) or not (neg or neg_dirs):
             res["note"] = "needs a positive and a negative fixture"
             out.append(res)
             continue
         try:
-            hp = [h for h in scan(d, [p.name for p in pos], rules=[r], exclude=()) if h.rule == r.id]
-            hn = [h for h in scan(d, [p.name for p in neg], rules=[r], exclude=()) if h.rule == r.id]
+            hp = [h for h in scan(d, [p.name for p in pos], rules=[r], exclude=()) if h.rule == r.id] if pos else []
+            hn = [h for h in scan(d, [p.name for p in neg], rules=[r], exclude=()) if h.rule == r.id] if neg else []
+            silent_dirs: list[str] = []
+            dir_hits = 0
+            for directory in pos_dirs:
+                got = [h for h in scan(directory, [], rules=[r], exclude=EXCLUDE) if h.rule == r.id]
+                dir_hits += len(got)
+                if not got:
+                    silent_dirs.append(directory.name)
+            neg_dir_hits: list[Hit] = []
+            for directory in neg_dirs:
+                neg_dir_hits += [h for h in scan(directory, [], rules=[r], exclude=EXCLUDE) if h.rule == r.id]
         except (RuntimeError, OSError, ValueError) as exc:
             res["note"] = str(exc)[:300]
             out.append(res)
             continue
         fired = {Path(h.path).as_posix() for h in hp}
-        silent = [p.name for p in pos if p.name not in fired]
-        res.update(positive_hits=len(hp), negative_hits=len(hn), ok=not silent and not hn,
+        silent = [p.name for p in pos if p.name not in fired] + silent_dirs
+        hn = hn + neg_dir_hits
+        res.update(positive_hits=len(hp) + dir_hits, negative_hits=len(hn), ok=not silent and not hn,
                    negative_lines=[h.line for h in hn], silent_positives=silent)
         if silent:
             res["note"] = f"silent on positive fixture(s): {', '.join(silent)}"
         elif hn:
-            res["note"] = f"fires on its negative fixture (lines {', '.join(str(h.line) for h in hn)})"
+            shown = ", ".join(f"{h.path}:{h.line}" for h in hn[:8])
+            res["note"] = f"fires on its negative fixture ({shown})"
         out.append(res)
     return out
 
@@ -535,17 +619,23 @@ def main(argv: list[str] | None = None) -> int:
         n = write_baseline(root / a.write, hits, tools, [r.id for r in rules])
         print(f"wrote {n} hits to {a.write}")
         return 0
-    base = read_baseline(Path(a.base_baseline)) if a.base_baseline else None
+    try:
+        base = read_baseline(Path(a.base_baseline)) if a.base_baseline else None
+        head = read_baseline(root / a.baseline)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
     base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
     head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
-    rep = compare(hits, read_baseline(root / a.baseline), base, base_rules,
+    rep = compare(hits, head, base, base_rules,
                   head_rules if head_rules is not None else frozenset(), frozenset(r.id for r in rules))
     by_rule = {r.id: r for r in rules}
     if rep["new"]:
         print(f"{len(rep['new'])} new suite-rule violation(s):")
         for h in rep["new"]:
             r = by_rule[h.rule]
-            print(f"  {h.path}:{h.line}: [{h.rule}] {r.message}")
+            detail = f" ({h.detail})" if h.detail else ""
+            print(f"  {h.path}:{h.line}: [{h.rule}] {r.message}{detail}")
         print("Fix them, or mark a line with a reasoned `# noqa: <code>` / `# nosemgrep: <id>`.")
     if rep["grew"]:
         print(f"The baseline grew for {len(rep['grew'])} rule(s) compared with the base branch "

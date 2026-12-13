@@ -1,0 +1,248 @@
+# urllib.request.urlopen / Request on a non-literal URL, unless that URL is allowed only http(s).
+#
+# ruff S310 flags the call even after that allowlist, so the code the suite already fixed would stay red.
+# Silent when:
+#   * the URL is an http:// or https:// literal, or starts with one: an f-string or a concatenation whose first
+#     part is a fixed http(s) prefix (`f"https://api.github.com{path}"`), given inline or assigned to the variable
+#     opened (#98). A conditional expression (`"https://a" if x else url`) is not a fixed prefix;
+#   * the enclosing function checks that same URL: the scheme of $PARSE(url), or of `parsed` after
+#     `parsed = $PARSE(url)`, is `not in` some collection (a tuple, a set or a constant such as SCHEMES) or
+#     `!= "https"` / `!= "http"`, anywhere in an `if` condition (`... or not parsed.hostname`), or the URL fails
+#     `not url.startswith(("http://", "https://"))` (#98; argus-safelight#116 scripts/record_tape.py http);
+#   * the URL is the result of a helper, defined in the same file, that does that check: passed
+#     straight in (`Request(_lens_endpoint(...))`) or through a variable assigned from it (argus-lightbox#71
+#     _lens_endpoint);
+#   * the function first calls a validator, defined above it in the same file, on that URL
+#     (`_require_http(url, ...)`);
+#   * urlopen is given a Request: the Request call is where the URL is checked, and is reported on its own;
+#   * the Request is opened by a known safe opener that refuses any scheme but http(s): `http_open.urlopen`
+#     (ai-code-auditor auditor/http_open.py). That list is by name, so add an opener to it only when the module of
+#     that name checks the scheme of every URL it opens (#98).
+# A check on a different URL, or a call to a checking helper whose result is not the URL opened, does not
+# count (pack-argus-ci-8b549c5435).
+# Not seen: an argparse type= validator in a different function (argus-darkroom#104 demo/smoke.py), a base URL
+# checked in __init__ and joined to a path in a method, and a URL derived from another checked one. The allowlist
+# has to be on the function that builds the Request or calls urlopen, or a reasoned `# nosemgrep` on the line.
+rules:
+  - id: urllib-scheme-allowlist
+    languages: [python]
+    severity: ERROR
+    message: >-
+      urllib.request.urlopen or Request is given a URL that is not an http(s) literal, and nothing here allows
+      only http and https for that URL. urllib's default opener also opens file:, ftp: and data:. Check the
+      scheme of the URL you open (urlsplit(url).scheme not in ("http", "https"): raise ...) before the call, or
+      build it with a helper that does. Prefer an opener with only HTTPHandler and HTTPSHandler, so a redirect
+      cannot switch scheme.
+    metadata:
+      class: ssrf
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude:
+        - "tests/"
+        - "test_*.py"
+        - "*_test.py"
+        - "conftest.py"
+    patterns:
+      - pattern-either:
+          - pattern: urllib.request.urlopen($URL, ...)
+          - pattern: urllib.request.urlopen($URL)
+          - pattern: urllib.request.Request($URL, ...)
+          - pattern: urllib.request.Request($URL)
+      # An http(s) literal, or an f-string or concatenation that starts with one: the scheme is fixed (#98).
+      - metavariable-regex:
+          metavariable: $URL
+          regex: '^(?![rRbBuUfF]{0,2}(?:"""|''''''|"|'')https?://(?![\s\S]*\b(?:if|else|or|and)\b))'
+      # The same, assigned to the variable that is opened.
+      - pattern-not-inside:
+          patterns:
+            - pattern: |
+                $URL = $LITERAL
+                ...
+            - metavariable-regex:
+                metavariable: $LITERAL
+                regex: '^[rRbBuUfF]{0,2}(?:"""|''''''|"|'')https?://(?![\s\S]*\b(?:if|else|or|and)\b)'
+      # urlopen(Request(...)): the Request call is the one checked and reported.
+      - pattern-not: urllib.request.urlopen(urllib.request.Request(...), ...)
+      - pattern-not: urllib.request.urlopen(urllib.request.Request(...))
+      - pattern-not-inside: |
+          $URL = urllib.request.Request(...)
+          ...
+      # A Request opened by a known safe opener, inline or through a variable (#98).
+      - pattern-not-inside: http_open.urlopen(...)
+      - pattern-not-inside:
+          pattern-either:
+            - pattern: |
+                $REQ = urllib.request.Request(...)
+                ...
+                with http_open.urlopen($REQ, ...) as $RESP:
+                  ...
+            - pattern: |
+                $REQ = urllib.request.Request(...)
+                ...
+                return http_open.urlopen($REQ, ...)
+            - pattern: |
+                $REQ = urllib.request.Request(...)
+                ...
+                $RESP = http_open.urlopen($REQ, ...)
+      - pattern-either:
+          # The URL is a call: silent only when that function is a same-file helper that checks a scheme.
+          - patterns:
+              - pattern-either:
+                  - pattern: urllib.request.urlopen($HELPER(...), ...)
+                  - pattern: urllib.request.urlopen($HELPER(...))
+                  - pattern: urllib.request.Request($HELPER(...), ...)
+                  - pattern: urllib.request.Request($HELPER(...))
+              # urlopen(Request(url)): Request is not a helper. Its own URL is checked in the branch below.
+              - pattern-not: urllib.request.urlopen(urllib.request.Request(...), ...)
+              - pattern-not: urllib.request.urlopen(urllib.request.Request(...))
+              # $HELPER is defined before or after the call.
+              - pattern-not-inside:
+                  pattern-either:
+                    - pattern: |
+                        def $HELPER(...):
+                          ...
+                          if <... <... $X.scheme ...> not in $SCHEMES ...>:
+                            ...
+                          ...
+                        ...
+                    - pattern: |
+                        def $HELPER(...):
+                          ...
+                          if <... <... $X.scheme ...> != "=~/^https?$/" ...>:
+                            ...
+                          ...
+                        ...
+                    - pattern: |
+                        def $CALLER(...):
+                          ...
+                        ...
+                        def $HELPER(...):
+                          ...
+                          if <... <... $X.scheme ...> not in $SCHEMES ...>:
+                            ...
+                          ...
+                    - pattern: |
+                        def $CALLER(...):
+                          ...
+                        ...
+                        def $HELPER(...):
+                          ...
+                          if <... <... $X.scheme ...> != "=~/^https?$/" ...>:
+                            ...
+                          ...
+          # Any other URL: silent only when this function checks that URL, it comes from a checking helper, or a
+          # checking validator was called on it.
+          - patterns:
+              - pattern-either:
+                  - pattern: urllib.request.urlopen($URL, ...)
+                  - pattern: urllib.request.urlopen($URL)
+                  - pattern: urllib.request.Request($URL, ...)
+                  - pattern: urllib.request.Request($URL)
+              - pattern-not: urllib.request.urlopen($HELPER(...), ...)
+              - pattern-not: urllib.request.urlopen($HELPER(...))
+              - pattern-not: urllib.request.Request($HELPER(...), ...)
+              - pattern-not: urllib.request.Request($HELPER(...))
+              # This function checks the URL it opens.
+              - pattern-not-inside:
+                  pattern-either:
+                    - pattern: |
+                        def $F(...):
+                          ...
+                          if <... <... $PARSE($URL).scheme ...> not in $SCHEMES ...>:
+                            ...
+                          ...
+                    - pattern: |
+                        def $F(...):
+                          ...
+                          if <... <... $PARSE($URL).scheme ...> != "=~/^https?$/" ...>:
+                            ...
+                          ...
+                    - pattern: |
+                        def $F(...):
+                          ...
+                          $P = $PARSE($URL)
+                          ...
+                          if <... <... $P.scheme ...> not in $SCHEMES ...>:
+                            ...
+                          ...
+                    - pattern: |
+                        def $F(...):
+                          ...
+                          $P = $PARSE($URL)
+                          ...
+                          if <... <... $P.scheme ...> != "=~/^https?$/" ...>:
+                            ...
+                          ...
+                    - pattern: |
+                        def $F(...):
+                          ...
+                          if <... not $URL.startswith(("=~/^https?:\/\/$/", "=~/^https?:\/\/$/")) ...>:
+                            ...
+                          ...
+                    - pattern: |
+                        def $F(...):
+                          ...
+                          if <... not $URL.startswith("=~/^https?:\/\//") ...>:
+                            ...
+                          ...
+              # The URL is the result of a same-file helper that checks a scheme ($URL = $HELPER(...)), or a same-file
+              # validator that checks one was first called on it ($HELPER($URL, ...)). A helper may be defined before
+              # or after the caller, a validator only before it: a validator defined after its caller pairs every call
+              # statement with every later function, which is slow enough to time out on a large file.
+              - pattern-not-inside:
+                  pattern-either:
+                    - pattern: |
+                        def $HELPER(...):
+                          ...
+                          if <... <... $X.scheme ...> not in $SCHEMES ...>:
+                            ...
+                          ...
+                        ...
+                        def $CALLER(...):
+                          ...
+                          $URL = $HELPER(...)
+                          ...
+                    - pattern: |
+                        def $HELPER(...):
+                          ...
+                          if <... <... $X.scheme ...> != "=~/^https?$/" ...>:
+                            ...
+                          ...
+                        ...
+                        def $CALLER(...):
+                          ...
+                          $URL = $HELPER(...)
+                          ...
+                    - pattern: |
+                        def $CALLER(...):
+                          ...
+                          $URL = $HELPER(...)
+                          ...
+                        ...
+                        def $HELPER(...):
+                          ...
+                          if <... <... $X.scheme ...> not in $SCHEMES ...>:
+                            ...
+                          ...
+                    - pattern: |
+                        def $CALLER(...):
+                          ...
+                          $URL = $HELPER(...)
+                          ...
+                        ...
+                        def $HELPER(...):
+                          ...
+                          if <... <... $X.scheme ...> != "=~/^https?$/" ...>:
+                            ...
+                          ...
+                    - pattern: |
+                        def $HELPER($U, ...):
+                          ...
+                          if <... <... $PARSE($U).scheme ...> not in $SCHEMES ...>:
+                            ...
+                          ...
+                        ...
+                        def $CALLER(...):
+                          ...
+                          $HELPER($URL, ...)
+                          ...

@@ -1,0 +1,117 @@
+"""agent-instruction-owners: pattern matching, comments, and which file the hit lands on."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import codeowners_stubs  # noqa: E402
+
+
+MDC = ".cursor/rules/agent-coding-packs.mdc"
+
+
+def _repo(files: dict[str, str]) -> list[tuple[str, int, str]]:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for name, text in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        return codeowners_stubs.scan(root, [], (), "agent-instruction-owners")
+
+
+class Patterns(unittest.TestCase):
+    def test_root_slash_does_not_match_a_nested_file(self):
+        owned = codeowners_stubs.parse_codeowners("/AGENTS.md @smk762\n")
+        self.assertTrue(owned[0].matches("AGENTS.md"))
+        self.assertFalse(owned[0].matches("docs/AGENTS.md"))
+        anywhere = codeowners_stubs.parse_codeowners("AGENTS.md @smk762\n")
+        self.assertTrue(anywhere[0].matches("docs/AGENTS.md"))
+
+    def test_star_and_directory_patterns_cover_the_stubs(self):
+        star = codeowners_stubs.parse_codeowners("* @smk762\n")[0]
+        self.assertTrue(star.matches("AGENTS.md"))
+        self.assertTrue(star.matches(MDC))
+        md = codeowners_stubs.parse_codeowners("*.md @smk762\n")[0]
+        self.assertTrue(md.matches("AGENTS.md"))
+        self.assertFalse(md.matches(MDC))
+        directory = codeowners_stubs.parse_codeowners("/.cursor/rules/ @smk762\n")[0]
+        one_level = codeowners_stubs.parse_codeowners("/.cursor/rules/* @smk762\n")[0]
+        self.assertTrue(directory.matches(MDC))
+        self.assertTrue(one_level.matches(MDC))
+        self.assertFalse(one_level.matches(".cursor/rules/extra/other.mdc"))
+
+    def test_a_comment_and_a_bare_word_are_not_owners(self):
+        self.assertEqual(codeowners_stubs.parse_codeowners("# /AGENTS.md @smk762\n").__len__(), 0)
+        rule = codeowners_stubs.parse_codeowners("/AGENTS.md # @smk762\n")[0]
+        self.assertEqual(rule.owners, ())
+        rule = codeowners_stubs.parse_codeowners("/AGENTS.md somebody\n")[0]
+        self.assertEqual(rule.owners, ())
+        rule = codeowners_stubs.parse_codeowners("/AGENTS.md @smk762 # the stub\n")[0]
+        self.assertEqual(rule.owners, ("@smk762",))
+
+    def test_a_section_default_fills_a_pattern_that_names_nobody(self):
+        rules = codeowners_stubs.parse_codeowners("[Stubs] @smk762\n/AGENTS.md\n*.py @other\n")
+        self.assertEqual(rules[0].owners, ("@smk762",))
+        self.assertEqual(rules[1].owners, ("@other",))
+        empty = codeowners_stubs.parse_codeowners("[Docs]\n/AGENTS.md\n")
+        self.assertEqual(empty[0].owners, ())
+
+    def test_last_pattern_wins(self):
+        hits = _repo({
+            "AGENTS.md": "stub\n",
+            ".github/CODEOWNERS": "* @smk762\n/AGENTS.md\n",
+        })
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][0], ".github/CODEOWNERS")
+        hits = _repo({
+            "AGENTS.md": "stub\n",
+            MDC: "rule\n",
+            ".github/CODEOWNERS": "/AGENTS.md\n* @smk762\n",
+        })
+        self.assertEqual(hits, [])
+
+
+class Scan(unittest.TestCase):
+    def test_a_repo_without_stubs_passes(self):
+        self.assertEqual(_repo({"README.md": "hi\n"}), [])
+
+    def test_the_cortex_lines_cover_both_files(self):
+        hits = _repo({
+            "AGENTS.md": "stub\n",
+            MDC: "rule\n",
+            ".github/CODEOWNERS": "/AGENTS.md @smk762\n/.cursor/rules/agent-coding-packs.mdc @smk762\n",
+        })
+        self.assertEqual(hits, [])
+
+    def test_only_the_file_that_exists_is_required(self):
+        self.assertEqual(_repo({
+            "AGENTS.md": "stub\n",
+            ".github/CODEOWNERS": "/AGENTS.md @smk762\n",
+        }), [])
+        hits = _repo({"AGENTS.md": "stub\n", MDC: "rule\n", ".github/CODEOWNERS": "/AGENTS.md @smk762\n"})
+        self.assertEqual([hit[0] for hit in hits], [MDC])
+
+    def test_a_team_and_an_email_count(self):
+        self.assertEqual(_repo({
+            "AGENTS.md": "stub\n",
+            MDC: "rule\n",
+            ".github/CODEOWNERS": "/AGENTS.md @smk762/maintainers\n/.cursor/rules/agent-coding-packs.mdc dev@example.com\n",
+        }), [])
+
+    def test_silence_on_the_stub_or_on_the_pattern(self):
+        self.assertEqual(_repo({
+            "AGENTS.md": "# nosemgrep: agent-instruction-owners  local checkout\n",
+        }), [])
+        self.assertEqual(_repo({
+            "AGENTS.md": "stub\n",
+            ".github/CODEOWNERS": "/AGENTS.md  # noqa: agent-instruction-owners  generated\n",
+        }), [])
+
+    def test_a_nested_agents_file_is_not_the_stub(self):
+        self.assertEqual(_repo({"docs/AGENTS.md": "not the root stub\n"}), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

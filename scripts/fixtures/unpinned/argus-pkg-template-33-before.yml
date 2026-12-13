@@ -1,0 +1,102 @@
+# Before argus-pkg-template#33, .github/workflows/render.yml at 8ef5d24f2bb8489bafd5bbe23bb425aacb931b66
+name: render
+
+# The template's own CI. A broken Jinja expression only surfaces at scaffold time, so every PR renders
+# the template with has_cli and has_server on and off and python_min 3.11 and 3.12 (plus gpu_variant on,
+# with and without a server), then lints and tests what it produced and runs actionlint on its workflows.
+# scripts/check_template.py also checks that every question has a default or a `when:`, that the
+# README questions table matches copier.yml, and that no stock `{{ }}` / `{% %}` survives a render.
+
+on:
+  pull_request:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - run: uv run --no-project --with pyyaml python -m unittest scripts/test_check_template.py
+      - run: uv run --no-project --with pyyaml python scripts/check_template.py
+
+  render:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        has_cli: [true, false]
+        has_server: [true, false]
+        python_min: ["3.11", "3.12"]
+        gpu_variant: [false]
+        include:
+          - { has_cli: true, has_server: true, python_min: "3.11", gpu_variant: true }
+          - { has_cli: false, has_server: false, python_min: "3.12", gpu_variant: true }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # copier renders from the git HEAD
+      - uses: astral-sh/setup-uv@v7
+      - name: Render
+        run: |
+          uvx copier copy --trust --defaults --vcs-ref HEAD . "$RUNNER_TEMP/out" \
+            --data project_name=argus-render-check --data description="Render check" \
+            --data has_cli=${{ matrix.has_cli }} --data has_server=${{ matrix.has_server }} \
+            --data python_min=${{ matrix.python_min }} --data gpu_variant=${{ matrix.gpu_variant }}
+      - name: No stock Jinja delimiters survived; the ADR template matches argus-cortex's
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/cortex-adr-template.md" \
+            https://raw.githubusercontent.com/smk762/argus-cortex/dev/docs/adr/0000-template.md
+          uv run --no-project --with pyyaml python scripts/check_template.py --rendered "$RUNNER_TEMP/out" \
+            --cortex-adr-template "$RUNNER_TEMP/cortex-adr-template.md"
+      - name: The rendered package installs, lints and passes its tests
+        working-directory: ${{ runner.temp }}/out
+        run: |
+          git init -q && git add -A
+          git -c user.name=ci -c user.email=ci@example.invalid commit -qm render # hatch-vcs needs history
+          make install lint test
+      - name: The rendered workflows pass actionlint
+        working-directory: ${{ runner.temp }}/out
+        run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.7 -color
+
+  update:
+    # `copier update` must keep what a repo wrote in docs/adr/: its ADRs, and its index (`_skip_if_exists`).
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+      - name: Render, write an ADR, change the template, update
+        env:
+          GIT_AUTHOR_NAME: ci
+          GIT_AUTHOR_EMAIL: ci@example.invalid
+          GIT_COMMITTER_NAME: ci
+          GIT_COMMITTER_EMAIL: ci@example.invalid
+        run: |
+          set -euo pipefail
+          tpl="$PWD" out="$RUNNER_TEMP/out"
+          # Copier resolves template versions by tag; these exist only in this runner's clone.
+          git tag v0.0.0-ci-old
+          uvx copier copy --trust --defaults --vcs-ref v0.0.0-ci-old "$tpl" "$out" \
+            --data project_name=argus-render-check --data description="Render check"
+          cd "$out"
+          git init -q && git add -A && git commit -qm render
+          printf -- '---\nstatus: accepted\n---\n\n# 0001. Ours\n' > docs/adr/0001-ours.md
+          row='| [0001](0001-ours.md) | Ours | accepted | 2026-11-30 |'
+          echo "$row" >> docs/adr/README.md
+          git add -A && git commit -qm "Our first ADR"
+          cd "$tpl"
+          echo '<!-- template change -->' >> template/docs/adr/README.md.jinja
+          echo '<!-- template change -->' >> template/docs/adr/0000-template.md.jinja
+          git commit -qam "Change the ADR files" && git tag v0.0.0-ci-new
+          cd "$out"
+          uvx copier update --trust --defaults --vcs-ref v0.0.0-ci-new
+          grep -qxF "$row" docs/adr/README.md || { echo "::error::copier update dropped the repo's index row"; exit 1; }
+          ! grep -q 'template change' docs/adr/README.md || { echo "::error::copier update overwrote the repo's ADR index"; exit 1; }
+          git diff --quiet HEAD -- docs/adr/0001-ours.md || { echo "::error::copier update changed the repo's ADR"; exit 1; }
+          grep -q 'template change' docs/adr/0000-template.md || { echo "::error::copier update didn't refresh 0000-template.md"; exit 1; }

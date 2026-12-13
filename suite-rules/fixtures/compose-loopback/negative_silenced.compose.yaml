@@ -1,0 +1,12 @@
+services:
+  # The comment on the service covers its ports and its host network.
+  allowed:  # nosemgrep: compose-loopback  third-party image, bound on the LAN on purpose
+    image: vendor
+    network_mode: host
+    ports:
+      - "0.0.0.0:8080:80"
+  also:
+    image: api
+    ports:
+      - "0.0.0.0:1:1"  # noqa: compose-loopback  this one port is the documented exception
+      - "127.0.0.1:2:2"

@@ -20,6 +20,9 @@ import sys
 
 def plan(event: str, ref: str, prod_from: str, has_token: bool) -> dict[str, str]:
     skip = lambda reason: {"go": "false", "environment": "", "branch": "", "head": "", "reason": reason}  # noqa: E731
+    if any(ch in arg for arg in (event, ref, prod_from) for ch in "\r\n"):
+        # Each value is one `key=value` line of GITHUB_OUTPUT: a newline would add lines of its own (`go=true`).
+        return skip("event, ref and prod-from must each be one line")
     if prod_from not in ("tag", "dev"):
         return skip(f"prod-from must be `tag` or `dev`, not `{prod_from}`")
     if not has_token:

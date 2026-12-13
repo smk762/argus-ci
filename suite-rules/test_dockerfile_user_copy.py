@@ -1,0 +1,75 @@
+"""dockerfile-user-copy: test files that parse Dockerfile USER / useradd, and the ones that do not.
+
+The signal spellings live in fixtures/dockerfile-user-copy/. This module builds the same shapes
+with the tokens split, so the file itself is not a copy of the parser.
+"""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check  # noqa: E402
+import dockerfile_user_copy  # noqa: E402
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _word() -> str:
+    return "US" + "ER"
+
+
+def _added() -> str:
+    return "user" + "add"
+
+
+def _keyword_source() -> str:
+    word = _word()
+    return f'def parse(lines):\n    return [ln for ln in lines if ln.split()[0].upper() == "{word}"]\n'
+
+
+def _bare_mark_source() -> str:
+    word = _word()
+    mark = "nosemgrep: dockerfile-user-copy"
+    return f'def parse(lines):  # {mark}\n    return lines[0].upper() == "{word}"\n'
+
+
+class Fixtures(unittest.TestCase):
+    def test_the_rule_fires_on_every_positive_and_stays_silent_on_every_negative(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "dockerfile-user-copy")
+        res = check.fixtures([rule])[0]
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["negative_hits"], 0)
+        self.assertGreaterEqual(res["positive_hits"], 9, res)
+
+
+class Walk(unittest.TestCase):
+    def test_only_test_files_are_scanned_and_a_bare_mark_does_not_silence(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tests").mkdir()
+            (root / "scripts").mkdir()
+            (root / "src").mkdir()
+            (root / "tests" / "test_local.py").write_text(_keyword_source())
+            (root / "scripts" / "test_local.py").write_text(_keyword_source())
+            (root / "src" / "app.py").write_text(_keyword_source())
+            (root / "web" / "widget.test.ts").parent.mkdir()
+            (root / "web" / "widget.test.ts").write_text(
+                f'export const kind = (w: string) => w === "{_word()}";\n')
+            (root / "tests" / "test_bare.py").write_text(_bare_mark_source())
+            hits = dockerfile_user_copy.scan(root, [], ("tests", "fixtures"), "dockerfile-user-copy")
+        found = {rel for rel, _line, _sig in hits}
+        self.assertIn("tests/test_local.py", found)
+        self.assertIn("scripts/test_local.py", found)
+        self.assertIn("web/widget.test.ts", found)
+        self.assertIn("tests/test_bare.py", found)
+        self.assertNotIn("src/app.py", found)
+
+    def test_this_repo_has_no_local_parser_copy(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "dockerfile-user-copy")
+        hits = check.scan(REPO, rules=[rule])
+        self.assertEqual([(h.path, h.line, h.detail) for h in hits], [])
+
+
+if __name__ == "__main__":
+    unittest.main()

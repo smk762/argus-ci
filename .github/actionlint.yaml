@@ -1,0 +1,7 @@
+# job.workflow_sha is the commit a reusable workflow was called at (GitHub's contexts reference, `job` context).
+# actionlint up to 1.7.12 does not know the property yet; this ignores exactly that one error, only in the
+# `job` context (its type is the one that starts with check_run_id/container). Drop it once actionlint knows it.
+paths:
+  .github/workflows/**/*.{yml,yaml}:
+    ignore:
+      - 'property "workflow_sha" is not defined in object type \{(check_run_id: number; )?container: '

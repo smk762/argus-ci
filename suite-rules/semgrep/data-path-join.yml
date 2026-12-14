@@ -17,6 +17,7 @@ rules:
         - "test_*.py"
         - "*_test.py"
         - "conftest.py"
+        - "scripts/"
     pattern-sources:
       # A value read from data in this function.
       - label: DATA

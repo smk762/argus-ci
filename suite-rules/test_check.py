@@ -109,6 +109,15 @@ class Baseline(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("grew", out)
 
+    def test_a_stale_entry_passes_check(self):
+        # A rule narrowed in argus-ci (data-path-join skipping scripts/) leaves a consumer's baselined hit unmatched.
+        # That is a hit fixed, reported but not failed, so the bump needs no baseline PR in every repo.
+        entry = {"rule": "data-path-join", "path": "scripts/a.py", "text": "x", "count": 1}
+        rules = sorted(check.RULES_BEFORE_RECORDING | {"data-path-join"})
+        code, out = self._check({"rules": rules, "entries": [entry]}, {"rules": rules, "entries": [entry]})
+        self.assertEqual(code, 0)
+        self.assertIn("1 baselined hit(s) are fixed", out)
+
     def test_check_refuses_a_hand_added_entry_for_a_rule_the_baseline_does_not_record(self):
         # An old baseline with no `rules` list, never regenerated: hand-added entries for a newer rule
         # would pass in every PR, because the base never learns the rule.
@@ -700,6 +709,21 @@ class TaintFixtures(unittest.TestCase):
             Path(d, "local.py").write_text("import json\nfrom pathlib import Path\nfrom mylib import safe_name" + body)
             hits = check.run_semgrep([rule], Path(d), [])
         self.assertEqual([(h.path, h.line) for h in hits], [("local.py", 8)])
+
+    def test_a_data_path_under_scripts_or_in_a_test_is_skipped(self):
+        # ai-code-auditor#791: by path only. The same join fires everywhere else, a module named scripts.py included.
+        # exclude=() so the rule's own paths do the skipping, not check.py's EXCLUDE.
+        rule = next(r for r in check.load_rules()[0] if r.id == "data-path-join")
+        code = ("import json\nfrom pathlib import Path\n\n\ndef read(root: Path, text: str) -> str:\n"
+                "    name = json.loads(text)['file']\n    return (root / name).read_text()\n")
+        skipped = ["scripts/a.py", "tools/scripts/b.py", "tests/c.py", "test_d.py", "src/e_test.py", "conftest.py"]
+        reported = ["src/f.py", "src/scripts.py", "scripts_g.py"]
+        with tempfile.TemporaryDirectory() as d:
+            for rel in skipped + reported:
+                Path(d, rel).parent.mkdir(parents=True, exist_ok=True)
+                Path(d, rel).write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [], exclude=())
+        self.assertEqual(sorted(h.path for h in hits), sorted(reported))
 
 
 LABELLED = """services:

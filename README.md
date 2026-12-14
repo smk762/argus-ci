@@ -403,6 +403,9 @@ trusts a function by its name.
 Semgrep's taint runs within one function here, so a value that reaches the join as a parameter of another function
 (a finding's path handed to a reader, a patch's file list) is not seen; nor is a slice of the value (`line[3:]`).
 
+It skips test files (`tests/`, `test_*.py`, `*_test.py`, `conftest.py`) and anything under a `scripts/` directory at
+any depth (ai-code-auditor#791). A module named `scripts.py` is still checked.
+
 ### Published ports
 
 **`compose-loopback`** reads every `*compose*.yml` / `*compose*.yaml` (not under `.github/`) as YAML and

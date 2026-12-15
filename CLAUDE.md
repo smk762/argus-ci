@@ -89,15 +89,14 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 
 ## Releasing
 
-A backward-compatible release tags `v1.MINOR.PATCH` (immutable, what Dependabot bumps consumers' SHA pins to) and
-fast-forwards `v1` to it ([ADR-0011](docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)). Dry-run
+A backward-compatible release tags `v1.MINOR.PATCH` with `git bolt tag` (signed, [ADR-0013](docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md);
+immutable, what Dependabot bumps consumers' SHA pins to) and fast-forwards `v1` to it ([ADR-0011](docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)). Dry-run
 it from one consumer's branch first. A breaking change cuts `v2.0.0` and leaves `v1` where it is.
 
 ## Gotchas
 
 - `post-test` runs arbitrary caller-supplied shell in the test env. That's by design: keep it opt-in and empty by default.
 - `uv run --no-sync` everywhere: the editable install already happened, and `--no-sync` stops uv re-resolving.
-- `astral-sh/setup-uv` publishes no floating major tags after `v7`, so moving past `@v7` means a full version pin.
 - New secrets must be `required: false` (fork PRs get none) and documented in the README.
 
 ## Branches

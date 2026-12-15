@@ -702,3 +702,53 @@ uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.0.0
 (`branch-rules/`, `adr/`, `import-contracts/`, the suite-rules catalogue) from the commit it was called at
 (`job.workflow_sha`), so a pinned caller never runs newer checks than its pin. Breaking changes to inputs get a new
 major (`v2.0.0`, then `v2`).
+
+### Signed releases and verifying your pin ([ADR-0013](docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md))
+
+From `v1.3.0` on, every release tag is made with [git-bolt](https://github.com/servil-software-factory/git-bolt)
+(`git bolt tag v1.MINOR.PATCH <sha>`): it is SSH-signed by the key in [`.bolt/release-signers`](.bolt/release-signers)
+and carries BLAKE3 digests (`Bolt-Tree:`, `Bolt-Commit:`) of the commit it names. A SHA-1 collision that slips past
+Git's detector cannot match them. `release-tag.yml` fails a release tag that is not made this way.
+
+To check your argus-ci pin (and your third-party pins) in your own CI:
+
+1. Bump to `v1.3.0` or later. Earlier tags are not signed.
+2. Copy [`.bolt/release-signers`](.bolt/release-signers) to `.bolt/argus-ci-release-signers` in your repo. Keep
+   your own copy: a check that reads the key from the argus-ci commit it is checking proves nothing.
+3. Add `.bolt/policy`, with a `pin` line for each third-party action your workflows use, then run `git bolt lock`
+   to write `.bolt/pins.lock`. Commit all three files.
+
+   ```text
+   # git-bolt-policy-v2
+   unlisted = error
+   signed-tag smk762/argus-ci tree
+   pin actions/checkout tree
+   ```
+
+4. Add a job to your own workflows (not a reusable one from here, for the same reason as step 2):
+
+   ```yaml
+   pins:
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+     env:
+       GIT_BOLT_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v2.0.0%2Bblake3-929b0f7553d6b4df867bf0203964b54a742fc7328d7d06317cd391e39277bab0/git-bolt-x86_64-unknown-linux-gnu
+       GIT_BOLT_SHA256: dd435290f1fe18f1a8b9b38f45f39a7d21119703d767df23428c5ff44443f8ac
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+         with:
+           persist-credentials: false
+       - name: Install git-bolt
+         run: |
+           curl -sSfL -o "$RUNNER_TEMP/git-bolt" "$GIT_BOLT_URL"
+           echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
+           chmod +x "$RUNNER_TEMP/git-bolt"
+           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+       - run: git config --global gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers"
+       - run: git bolt verify pins
+   ```
+
+Dependabot bumps of argus-ci then pass with no edits. A third-party bump fails with `MISSING PIN` (exit 1) until you
+check out its branch, read the upstream diff between the two SHAs, and commit the result of `git bolt lock`. Exit 2
+means a SHA you already locked now has different contents: stop and investigate.

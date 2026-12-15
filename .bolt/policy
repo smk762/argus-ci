@@ -1,0 +1,7 @@
+# git-bolt-policy-v2
+unlisted = error
+pin actions/checkout tree
+pin actions/setup-node tree
+pin actions/upload-artifact tree
+pin antithesishq/bombadil-action tree
+pin astral-sh/setup-uv tree

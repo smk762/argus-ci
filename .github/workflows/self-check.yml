@@ -4,6 +4,8 @@ name: self-check
 #   actionlint: syntax, expressions and shellcheck over every workflow;
 #   workflows: every workflow has least-privilege `permissions:` and no `pull_request_target`; no reusable workflow loses an input or secret, changes a type, or adds a required one
 #     compared with BASE. A deliberate break goes to a new major: set BASE to that tag in the same PR.
+#   pins: every third-party action this repo pins matches the BLAKE3 digest in .bolt/pins.lock (git-bolt, ADR-0013).
+#     A Dependabot bump fails here with MISSING PIN until `git bolt lock` records the new SHA on its branch.
 
 on:
   pull_request:
@@ -15,6 +17,9 @@ permissions:
 
 env:
   BASE: v1
+  # git-bolt 2.0.0, the reproducible static Linux build from its GitHub release, checked by SHA-256 (ADR-0013).
+  GIT_BOLT_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v2.0.0%2Bblake3-929b0f7553d6b4df867bf0203964b54a742fc7328d7d06317cd391e39277bab0/git-bolt-x86_64-unknown-linux-gnu
+  GIT_BOLT_SHA256: dd435290f1fe18f1a8b9b38f45f39a7d21119703d767df23428c5ff44443f8ac
 
 jobs:
   actionlint:
@@ -44,3 +49,17 @@ jobs:
       # runs a fixed (derandomized) example set; HYPOTHESIS_PROFILE=deep locally hunts with thousands.
       - run: uv run --no-project --with hypothesis==6.170.33 --with pyyaml==6.0.4 python -m unittest tests/properties/test_*.py
       - run: uv run --no-project --with pyyaml python scripts/check_workflows.py "$BASE"
+
+  pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install git-bolt
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/git-bolt" "$GIT_BOLT_URL"
+          echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/git-bolt"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - run: git bolt verify pins

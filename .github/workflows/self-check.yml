@@ -4,8 +4,10 @@ name: self-check
 #   actionlint: syntax, expressions and shellcheck over every workflow;
 #   workflows: every workflow has least-privilege `permissions:` and no `pull_request_target`; no reusable workflow loses an input or secret, changes a type, or adds a required one
 #     compared with BASE. A deliberate break goes to a new major: set BASE to that tag in the same PR.
-#   pins: every third-party action this repo pins matches the BLAKE3 digest in .bolt/pins.lock (git-bolt, ADR-0013).
-#     A Dependabot bump fails here with MISSING PIN until `git bolt lock` records the new SHA on its branch.
+#   pins: every third-party action this repo pins, in the workflows and the composite actions, matches the BLAKE3
+#     digest in .bolt/pins.lock (git-bolt, ADR-0013). git-bolt finds the composite actions only when named. A Dependabot
+#     bump fails here with MISSING PIN until `git bolt lock .github/workflows .github/actions/*/action.yml` records the
+#     new SHA on its branch.
 
 on:
   pull_request:
@@ -18,6 +20,7 @@ permissions:
 env:
   BASE: v1
   # git-bolt 2.0.0, the reproducible static Linux build from its GitHub release, checked by SHA-256 (ADR-0013).
+  # Keep in step with release-tag.yml and the consumer job in README.md ("Signed releases").
   GIT_BOLT_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v2.0.0%2Bblake3-929b0f7553d6b4df867bf0203964b54a742fc7328d7d06317cd391e39277bab0/git-bolt-x86_64-unknown-linux-gnu
   GIT_BOLT_SHA256: dd435290f1fe18f1a8b9b38f45f39a7d21119703d767df23428c5ff44443f8ac
 
@@ -62,4 +65,4 @@ jobs:
           echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/git-bolt"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - run: git bolt verify pins
+      - run: git bolt verify pins .github/workflows .github/actions/*/action.yml

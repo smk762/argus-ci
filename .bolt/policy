@@ -1,5 +1,6 @@
 # git-bolt-policy-v2
 unlisted = error
+pin actions/cache tree
 pin actions/checkout tree
 pin actions/setup-node tree
 pin actions/upload-artifact tree

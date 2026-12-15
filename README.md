@@ -712,7 +712,8 @@ Git's detector cannot match them. `release-tag.yml` fails a release tag that is 
 
 To check your argus-ci pin (and your third-party pins) in your own CI:
 
-1. Bump to `v1.3.0` or later. Earlier tags are not signed.
+1. Pin argus-ci by commit SHA at `v1.3.0` or later (`@<sha> # v1.3.0`). Earlier tags are not signed, and
+   `git bolt verify pins` fails a `@v1` ref with `UNPINNED REF`.
 2. Copy [`.bolt/release-signers`](.bolt/release-signers) to `.bolt/argus-ci-release-signers` in your repo. Keep
    your own copy: a check that reads the key from the argus-ci commit it is checking proves nothing.
 3. Add `.bolt/policy`, with a `pin` line for each third-party action your workflows use, then run `git bolt lock`

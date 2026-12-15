@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-15
 deciders: [smk762]
 supersedes: []
@@ -44,15 +44,18 @@ its 2.0.0 release covers the workflow we need.
 ## Decision
 
 - **Releases.** Every `v1.MINOR.PATCH` tag is made with `git bolt tag v1.MINOR.PATCH <sha>`: an SSH-signed tag
-  carrying `Bolt-Tree:` and `Bolt-Commit:`. The release key is a dedicated ed25519 key on morpheus
-  (`~/.ssh/argus_release_ed25519`), used for nothing else. Its public half is
+  carrying `Bolt-Tree:` and `Bolt-Commit:`. The release key is a dedicated ed25519 key on the maintainer's release
+  machine, used for nothing else. Its public half is
   [`.bolt/release-signers`](../../.bolt/release-signers). The floating `v1` stays a plain tag. `release-tag.yml`
-  fails a pushed release tag that `git bolt verify tag` rejects.
+  fails a pushed release tag that `git bolt verify tag` rejects, and `v1` moves only after it passes: the check
+  runs after the push, so a bad tag is caught before consumers reach it, not refused.
 - **argus-ci's own pins.** [`.bolt/policy`](../../.bolt/policy) pins every third-party action in
-  `.github/workflows/` to a digest in `.bolt/pins.lock`. `self-check.yml`'s `pins` job runs `git bolt verify pins`
-  with git-bolt 2.0.0, downloaded from its release and checked by SHA-256. A Dependabot bump fails with
-  `MISSING PIN` (exit 1) until someone runs `git bolt lock` on its branch and commits the new entry, after reading
-  the upstream diff between the two SHAs. Exit 2 (a locked SHA with different contents) is a stop-and-investigate.
+  `.github/workflows/` and in the composite actions' `.github/actions/*/action.yml` to a digest in
+  `.bolt/pins.lock`. `self-check.yml`'s `pins` job runs `git bolt verify pins` over both, with git-bolt 2.0.0,
+  downloaded from its release and checked by SHA-256. git-bolt finds the composite actions only when they are named,
+  so both commands take the paths. A Dependabot bump fails with `MISSING PIN` (exit 1) until someone runs
+  `git bolt lock .github/workflows .github/actions/*/action.yml` on its branch and commits the new entry, after
+  reading the upstream diff between the two SHAs. Exit 2 (a locked SHA with different contents) is a stop-and-investigate.
 - **Consumers.** A consumer adopts by adding its own `.bolt/policy` with `signed-tag smk762/argus-ci tree`, a
   `.bolt/pins.lock` for its third-party actions, a copy of `.bolt/release-signers`, and a job in its own workflows
   that runs `git bolt verify pins` with `gpg.ssh.allowedSignersFile` pointing at that copy (README "Versioning").
@@ -71,9 +74,8 @@ its 2.0.0 release covers the workflow we need.
 - Bad: not covered:
   - the actions argus-ci's reusable workflows call inside a consumer's run. They're checked only at argus-ci's
     own CI time, by `self-check.yml`.
-  - composite actions under `.github/actions/`, which git-bolt does not scan.
   - the bytes GitHub actually runs. The check covers a separate fetch of the same SHA.
-- Bad: the key lives on morpheus, so whoever controls morpheus can sign releases. To revoke it, replace
+- Bad: the key lives on the maintainer's release machine, so whoever controls that machine can sign releases. To revoke it, replace
   `.bolt/release-signers` here and in every consumer, and re-sign later releases with a new key.
 
 ## When to revisit

@@ -18,3 +18,21 @@ Rows a check enforces. The root CLAUDE.md keeps judgment calls and known gaps.
 | The pages-deploy plan picks production outside a `v*` tag (`prod-from: tag`) or `dev` (`prod-from: dev`), deploys `main` or without a token, or writes an output value holding a newline | `self-check.yml` `workflows` job → `tests/properties/test_pages_plan.py` (Hypothesis) |
 | `scripts/check_image_latest.py` passes a `latest` tag on a tag-triggered workflow whose enable is neither the accepted expression nor a constant false, or reports the accepted line over its spacing or YAML quotes | `self-check.yml` `workflows` job → `tests/properties/test_check_image_latest.py` (Hypothesis) |
 | The IndexNow action's `noindex` disagrees with `html.parser` on a robots meta tag | `self-check.yml` `workflows` job → `tests/properties/test_indexnow.py` (Hypothesis) |
+| A `v1.MINOR.PATCH` release tag not made by `git bolt tag` with the key in `.bolt/release-signers` | `release-tag.yml` on the tag push (ADR-0013); a consumer's own `git bolt verify pins` refuses the pin |
+| A third-party action in `.github/workflows/` or `.github/actions/*/action.yml` pinned to a SHA with no digest in `.bolt/pins.lock`, or a different one | `self-check.yml` `pins` job → `git bolt verify pins` (ADR-0013) |
+| A reusable workflow loses an input or a secret, changes an input's type, or gains a required one | `self-check.yml` → `scripts/check_workflows.py`, compared with `v1` (`scripts/test_check_workflows.py`) |
+| `v1` moved over a breaking change | The same check. `dev` stays `v1`-compatible, and a deliberate break must change `BASE` in `self-check.yml` to the new major in the same PR |
+| A workflow with no top-level `permissions:`, or a `pull_request_target` trigger | `scripts/check_workflows.py` (hygiene) |
+| A workflow that fails syntax, expression or shellcheck checks | `self-check.yml` → actionlint |
+| A suite rule without a positive and a negative fixture, or one that fires on its negative | `suite-rules-self-test.yml` (`check.py fixtures`, `test_check.py`) |
+| A consumer's suite-rules baseline that grows, except with the hits of a rule new to it | `check.py check --base-baseline` (`test_check.py::test_ratchet_rejects_a_growing_baseline`, `::test_a_rule_new_to_the_base_baseline_may_enter_once`) |
+| A broken import-linter contract, or a new `ignore_imports` line | `import-contracts.yml` |
+| A semgrep generator change that misses an oracle flow or adds false positives | `suite-rules/test_generator_oracle.py` (request-path-to-fs guards and loops; URL sinks and propagators: the fixtures) |
+| Stale generated semgrep rules | `suite-rules-self-test.yml` (`_generate.py` + `git diff --exit-code`) |
+| A consumer's CLAUDE.md without the argus-suite block, or a repo with no SUITE.md row | `suite-check.yml` |
+| A consumer's ADRs malformed, unindexed, or with a one-sided supersede link | `suite-check.yml` `adr` job → `adr/check.py lint` (`adr/test_check.py`, `adr/fixtures/lint/`) |
+| An accepted ADR edited beyond its `status` and `superseded-by` | The same job on pull requests → `adr/check.py immutable` (`adr/fixtures/immutable/`) |
+| A pull request that hits a SUITE.md ADR trigger with no ADR added or cited and no `no-adr: <reason>` | `suite-check.yml` `decisions` job → `adr/decisions.py` (`adr/test_decisions.py`, `adr/fixtures/decisions/`) |
+| A consumer's CLAUDE.md over 10,000 bytes (rows a check enforces belong in INVARIANTS.md) | `suite-check.yml` |
+| A third-party action not pinned to a full commit SHA ([ADR-0010](docs/adr/0010-pin-third-party-actions-to-commit-shas.md)) | `scripts/check_workflows.py` (`unpinned`) |
+| A PR into `main` from anywhere but `dev`, `main` ahead of `dev`, or a branch carrying a main-only commit | `branch-rules.yml` |

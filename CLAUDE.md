@@ -22,31 +22,16 @@ Not checked out? Read https://github.com/smk762/argus-cortex/blob/dev/SUITE.md
 ## Must never happen
 
 Each row names what enforces it. An **UNENFORCED** row is a known gap: when one bites, add a check, not more prose.
+Rows a check enforces (workflow inputs, hygiene, pins, suite rules, ADRs, branches) are in [INVARIANTS.md](INVARIANTS.md).
 
 | Never | Enforced by |
 |---|---|
-| A reusable workflow loses an input or a secret, changes an input's type, or gains a required one | `self-check.yml` → `scripts/check_workflows.py`, compared with `v1` (`scripts/test_check_workflows.py`) |
-| `v1` moved over a breaking change | The same check. `dev` stays `v1`-compatible, and a deliberate break must change `BASE` in `self-check.yml` to the new major in the same PR |
-| A workflow with no top-level `permissions:`, or a `pull_request_target` trigger | `scripts/check_workflows.py` (hygiene) |
-| A workflow that fails syntax, expression or shellcheck checks | `self-check.yml` → actionlint |
-| A suite rule without a positive and a negative fixture, or one that fires on its negative | `suite-rules-self-test.yml` (`check.py fixtures`, `test_check.py`) |
-| A consumer's suite-rules baseline that grows, except with the hits of a rule new to it | `check.py check --base-baseline` (`test_check.py::test_ratchet_rejects_a_growing_baseline`, `::test_a_rule_new_to_the_base_baseline_may_enter_once`) |
-| A broken import-linter contract, or a new `ignore_imports` line | `import-contracts.yml` |
-| A semgrep generator change that misses an oracle flow or adds false positives | `suite-rules/test_generator_oracle.py` (request-path-to-fs guards and loops; URL sinks and propagators: the fixtures) |
-| Stale generated semgrep rules | `suite-rules-self-test.yml` (`_generate.py` + `git diff --exit-code`) |
-| A consumer's CLAUDE.md without the argus-suite block, or a repo with no SUITE.md row | `suite-check.yml` |
-| A consumer's ADRs malformed, unindexed, or with a one-sided supersede link | `suite-check.yml` `adr` job → `adr/check.py lint` (`adr/test_check.py`, `adr/fixtures/lint/`) |
-| An accepted ADR edited beyond its `status` and `superseded-by` | The same job on pull requests → `adr/check.py immutable` (`adr/fixtures/immutable/`) |
-| A pull request that hits a SUITE.md ADR trigger with no ADR added or cited and no `no-adr: <reason>` | `suite-check.yml` `decisions` job → `adr/decisions.py` (`adr/test_decisions.py`, `adr/fixtures/decisions/`) |
 | The "Not checked out?" link pointing at `blob/main` | `suite-check.yml`, as a **warning** until the fleet is fixed. Then make it an error |
-| A consumer's CLAUDE.md over 10,000 bytes (rows a check enforces belong in INVARIANTS.md) | `suite-check.yml` |
 | Release or publish (PyPI OIDC) inside a reusable workflow | PyPI refuses it (its `job_workflow_ref` check). Each repo keeps a top-level `release.yml` from argus-pkg-template |
 | A secret-derived value echoed without `::add-mask::` first | **UNENFORCED** |
 | A docs-check hygiene regex widened without running it over the siblings' docs first | **UNENFORCED** (it is a fleet gate: one bad pattern fails every consumer) |
-| A third-party action not pinned to a full commit SHA ([ADR-0010](docs/adr/0010-pin-third-party-actions-to-commit-shas.md)) | `scripts/check_workflows.py` (`unpinned`) |
 | RAG, Qdrant or chat logic here (agent-composer owns rag_and_chat). A docs or eval job that needs it calls agent-composer's API | `scripts/test_check_workflows.py::Ownership` |
 | A workflow or script here reading a suite service's URL (darkroom, curator, lens, comfyui, …). A reusable workflow passes the caller's through | `scripts/test_check_workflows.py::Ownership` |
-| A PR into `main` from anywhere but `dev`, `main` ahead of `dev`, or a branch carrying a main-only commit | `branch-rules.yml` |
 
 ## Layout
 
@@ -56,7 +41,8 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 - `.github/workflows/docs-check.yml`: the reusable docs check (CLI reference drift, published-docs hygiene).
 - `.github/workflows/suite-rules.yml`: the reusable suite-rules check.
 - `.github/workflows/bombadil.yml`: the reusable Bombadil UI check (static build, served locally). `bombadil-fixture/` + `bombadil-self-test.yml` prove it.
-- `suite.yml`, `suite-rules-self-test.yml`, `bombadil-self-test.yml` and `self-check.yml` are this repo's own CI.
+- `suite.yml`, `suite-rules-self-test.yml`, `bombadil-self-test.yml`, `self-check.yml` and `release-tag.yml` (a `v*` tag must be a `git bolt tag`) are this repo's own CI.
+- `.bolt/`: git-bolt's `policy`, `pins.lock` (digests of the third-party action pins) and `release-signers` (ADR-0013).
 - `.github/actions/pages-deploy/`: the demo deploy standard (staging from `dev`, production from a `v*` tag, or production from `dev` with `prod-from: dev`). `plan.py` decides where a run deploys and is unit-tested; change the table in the README with it.
 - `.github/actions/indexnow/`: a composite action (not a workflow) that sends a static site's pages to IndexNow after a deploy. Its inputs are a public API like the workflows', but `check_workflows.py` doesn't check them: keep new inputs optional by hand.
 - `suite-rules/`: the catalogue (`catalogue.toml`), semgrep rules, fixtures, and `check.py`.
@@ -89,15 +75,14 @@ Each row names what enforces it. An **UNENFORCED** row is a known gap: when one 
 
 ## Releasing
 
-A backward-compatible release tags `v1.MINOR.PATCH` (immutable, what Dependabot bumps consumers' SHA pins to) and
-fast-forwards `v1` to it ([ADR-0011](docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)). Dry-run
-it from one consumer's branch first. A breaking change cuts `v2.0.0` and leaves `v1` where it is.
+A backward-compatible release tags `v1.MINOR.PATCH` with `git bolt tag` (signed, [ADR-0013](docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md);
+immutable, what Dependabot bumps consumers' SHA pins to) and fast-forwards `v1` to it ([ADR-0011](docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)). Dry-run
+it from one consumer's branch first. A breaking change cuts `v2.0.0` and leaves `v1` where it is. `dev` stays `v1`-compatible, so a deliberate break changes `BASE` in `self-check.yml` to the new major in the same PR.
 
 ## Gotchas
 
 - `post-test` runs arbitrary caller-supplied shell in the test env. That's by design: keep it opt-in and empty by default.
 - `uv run --no-sync` everywhere: the editable install already happened, and `--no-sync` stops uv re-resolving.
-- `astral-sh/setup-uv` publishes no floating major tags after `v7`, so moving past `@v7` means a full version pin.
 - New secrets must be `required: false` (fork PRs get none) and documented in the README.
 
 ## Branches

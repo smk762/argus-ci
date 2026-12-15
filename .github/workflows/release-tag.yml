@@ -1,0 +1,43 @@
+name: release-tag
+
+# Every immutable release tag (v1.MINOR.PATCH) must be made with `git bolt tag`: signed by the release key in
+# .bolt/release-signers and carrying the Bolt-Tree and Bolt-Commit digests of the commit it names (ADR-0013).
+# This catches a release tagged with plain `git tag`. It reads the signers file from the tagged commit, so it proves
+# the tag is well formed, not who pushed it: a consumer's own `git bolt verify pins`, with its own copy of the
+# signers file, is the check a swapped commit cannot pass.
+
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+env:
+  # Keep in step with self-check.yml.
+  GIT_BOLT_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v2.0.0%2Bblake3-929b0f7553d6b4df867bf0203964b54a742fc7328d7d06317cd391e39277bab0/git-bolt-x86_64-unknown-linux-gnu
+  GIT_BOLT_SHA256: dd435290f1fe18f1a8b9b38f45f39a7d21119703d767df23428c5ff44443f8ac
+
+jobs:
+  signed:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install git-bolt
+        run: |
+          curl -sSfL -o "$RUNNER_TEMP/git-bolt" "$GIT_BOLT_URL"
+          echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
+          chmod +x "$RUNNER_TEMP/git-bolt"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Fetch the tag object itself
+        env:
+          TAG: ${{ github.ref_name }}
+        run: git fetch --no-tags --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+      - name: git bolt verify tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          git config gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/release-signers"
+          git bolt verify tag "$TAG" --tree-only

@@ -71,7 +71,8 @@ tool = "semgrep"
 # data path used whole, is not reported. Only argus_cortex.fs clears it (safe_join / safe_name / safe_basename on the
 # value, is_within as a guard or around the use), resolved through the imports, plus a hand-written containment check
 # on the resolved path and an allow-list guard. A value that reaches the join through another function's parameter is
-# not seen: semgrep's taint here is per function.
+# not seen: semgrep's taint here is per function. Test files and scripts/ (at any depth) are skipped by path
+# (ai-code-auditor#791), decided after a run over every repo's dev, where scripts/ held half its hits.
 severity = "MEDIUM"
 message = "A value read from data (JSON, YAML, a database row, a response body, a process's output, a file's text) is joined under a root and reaches the filesystem unchecked. Join it with argus_cortex.fs.safe_join(root, value), or check a single id with safe_name: both raise PathRefused for a value that leaves the root."
 
@@ -151,6 +152,22 @@ kind = "convention"
 tool = "semgrep"
 severity = "LOW"
 message = "This is a local copy of argus_cortex.fs.safe_join under another name: it resolves a path, checks it is under a root and hands it back. Import argus_cortex.fs.safe_join (or safe_name for a single id) instead."
+
+[[rules]]
+id = "cortex-util-copy"
+class = "data_integrity"
+# ai-code-auditor#771: a local copy of a utility cortex already ships, which the extraction packs removed once and
+# which grew back under new names: the current UTC time (utc_now, _utcnow_str, now_iso; `_now` only with no
+# parameters), a [0, 1] clamp of one value (the copy clamp01 replaced answers 1.0 for NaN), a sha256 digest under a
+# hashing name, an atomic write or a directory fsync, and an env flag spelled other than cortex-copy's `env_flag`.
+# Each needs the name and the body: a wrapper that calls argus_cortex, a clamp to another range, a keyed digest, a
+# content id under another name and an int setting are left alone. env_int / env_float join when a cortex release
+# carries them. Its own rule, not part of cortex-copy, so its hits may enter a baseline once. A convention: its hits
+# are not findings.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "This is a local copy of a utility argus-cortex ships (timestamps.utc_now / utc_now_iso, numeric.clamp01, hashing.sha256_hex / sha256_file / sha256_cached, fs.write_atomic / fsync_dir, server.env_flag). Import it from argus_cortex instead."
 
 [[rules]]
 id = "service-peer-label"

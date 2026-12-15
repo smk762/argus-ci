@@ -403,6 +403,9 @@ trusts a function by its name.
 Semgrep's taint runs within one function here, so a value that reaches the join as a parameter of another function
 (a finding's path handed to a reader, a patch's file list) is not seen; nor is a slice of the value (`line[3:]`).
 
+It skips test files (`tests/`, `test_*.py`, `*_test.py`, `conftest.py`) and anything under a `scripts/` directory at
+any depth (ai-code-auditor#791). A module named `scripts.py` is still checked.
+
 ### Published ports
 
 **`compose-loopback`** reads every `*compose*.yml` / `*compose*.yaml` (not under `.github/`) as YAML and
@@ -446,6 +449,13 @@ auditor doesn't count their hits as findings:
   answers False for a path it can't resolve. So are a lexical helper that never resolves (a git-tree path, a storage
   key), a wrapper that calls `argus_cortex.fs`, and archive extraction (ai-code-auditor#780's oracle). It is a rule of
   its own, not part of `cortex-copy`, so its hits may enter a baseline once.
+- `cortex-util-copy`: no local copy of a utility cortex ships: the current UTC time (`timestamps.utc_now` /
+  `utc_now_iso`), a `[0, 1]` clamp of one value (`numeric.clamp01`), a sha256 digest (`hashing.sha256_hex` /
+  `sha256_file` / `sha256_cached`), an atomic write or directory fsync (`fs.write_atomic` / `fsync_dir`), or a
+  one-argument env flag under another name (`server.env_flag`). It needs both the name and the body, so a wrapper
+  that calls `argus_cortex`, a clamp to another range, a keyed digest and a flag with a default are left alone. A copy
+  that differs from cortex on purpose stays, with `# nosemgrep: cortex-util-copy <reason>` on its `def` line. Its own
+  rule, so its hits may enter a baseline once (ai-code-auditor#771).
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
   `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,
@@ -699,3 +709,54 @@ uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.0.0
 (`branch-rules/`, `adr/`, `import-contracts/`, the suite-rules catalogue) from the commit it was called at
 (`job.workflow_sha`), so a pinned caller never runs newer checks than its pin. Breaking changes to inputs get a new
 major (`v2.0.0`, then `v2`).
+
+### Signed releases and verifying your pin ([ADR-0013](docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md))
+
+From `v1.3.0` on, every release tag is made with [git-bolt](https://github.com/servil-software-factory/git-bolt)
+(`git bolt tag v1.MINOR.PATCH <sha>`): it is SSH-signed by the key in [`.bolt/release-signers`](.bolt/release-signers)
+and carries BLAKE3 digests (`Bolt-Tree:`, `Bolt-Commit:`) of the commit it names. A SHA-1 collision that slips past
+Git's detector cannot match them. `release-tag.yml` fails a release tag that is not made this way.
+
+To check your argus-ci pin (and your third-party pins) in your own CI:
+
+1. Pin argus-ci by commit SHA at `v1.3.0` or later (`@<sha> # v1.3.0`). Earlier tags are not signed, and
+   `git bolt verify pins` fails a `@v1` ref with `UNPINNED REF`.
+2. Copy [`.bolt/release-signers`](.bolt/release-signers) to `.bolt/argus-ci-release-signers` in your repo. Keep
+   your own copy: a check that reads the key from the argus-ci commit it is checking proves nothing.
+3. Add `.bolt/policy`, with a `pin` line for each third-party action your workflows use, then run `git bolt lock`
+   to write `.bolt/pins.lock`. Commit all three files.
+
+   ```text
+   # git-bolt-policy-v2
+   unlisted = error
+   signed-tag smk762/argus-ci tree
+   pin actions/checkout tree
+   ```
+
+4. Add a job to your own workflows (not a reusable one from here, for the same reason as step 2):
+
+   ```yaml
+   pins:
+     runs-on: ubuntu-latest
+     permissions:
+       contents: read
+     env:
+       GIT_BOLT_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v2.0.0%2Bblake3-929b0f7553d6b4df867bf0203964b54a742fc7328d7d06317cd391e39277bab0/git-bolt-x86_64-unknown-linux-gnu
+       GIT_BOLT_SHA256: dd435290f1fe18f1a8b9b38f45f39a7d21119703d767df23428c5ff44443f8ac
+     steps:
+       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+         with:
+           persist-credentials: false
+       - name: Install git-bolt
+         run: |
+           curl -sSfL -o "$RUNNER_TEMP/git-bolt" "$GIT_BOLT_URL"
+           echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
+           chmod +x "$RUNNER_TEMP/git-bolt"
+           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+       - run: git config --global gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers"
+       - run: git bolt verify pins
+   ```
+
+Dependabot bumps of argus-ci then pass with no edits. A third-party bump fails with `MISSING PIN` (exit 1) until you
+check out its branch, read the upstream diff between the two SHAs, and commit the result of `git bolt lock`. Exit 2
+means a SHA you already locked now has different contents: stop and investigate.

@@ -43,7 +43,7 @@ jobs:
 
 | Input             | Default              | Notes                                                        |
 | ----------------- | -------------------- | ------------------------------------------------------------ |
-| `python-versions` | `["3.11", "3.12"]`   | JSON array for the test matrix.                              |
+| `python-versions` | `["3.11", "3.12", "3.13"]` | JSON array for the test matrix.                              |
 | `test-extras`     | `dev`                | Extras installed before pytest, e.g. `dev,server,cli`.       |
 | `ruff-version`    | `""`                 | Pin ruff via `uvx` (e.g. `0.15.16`); empty = latest.         |
 | `lint-paths`      | `src/ tests/`        | Paths passed to `ruff check` / `ruff format --check`.        |

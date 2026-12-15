@@ -154,6 +154,22 @@ severity = "LOW"
 message = "This is a local copy of argus_cortex.fs.safe_join under another name: it resolves a path, checks it is under a root and hands it back. Import argus_cortex.fs.safe_join (or safe_name for a single id) instead."
 
 [[rules]]
+id = "cortex-util-copy"
+class = "data_integrity"
+# ai-code-auditor#771: a local copy of a utility cortex already ships, which the extraction packs removed once and
+# which grew back under new names: the current UTC time (utc_now, _utcnow_str, now_iso; `_now` only with no
+# parameters), a [0, 1] clamp of one value (the copy clamp01 replaced answers 1.0 for NaN), a sha256 digest under a
+# hashing name, an atomic write or a directory fsync, and an env flag spelled other than cortex-copy's `env_flag`.
+# Each needs the name and the body: a wrapper that calls argus_cortex, a clamp to another range, a keyed digest, a
+# content id under another name and an int setting are left alone. env_int / env_float join when a cortex release
+# carries them. Its own rule, not part of cortex-copy, so its hits may enter a baseline once. A convention: its hits
+# are not findings.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "This is a local copy of a utility argus-cortex ships (timestamps.utc_now / utc_now_iso, numeric.clamp01, hashing.sha256_hex / sha256_file / sha256_cached, fs.write_atomic / fsync_dir, server.env_flag). Import it from argus_cortex instead."
+
+[[rules]]
 id = "service-peer-label"
 class = "unhandled_error"
 # The suite's service directory (argus-cortex#212): argus-iris lists a container by its `argus.peer`

@@ -1,0 +1,188 @@
+rules:
+  - id: cortex-util-copy
+    languages: [python]
+    severity: WARNING
+    message: >-
+      This is a local copy of a utility argus-cortex ships: the current UTC time (argus_cortex.timestamps.utc_now /
+      utc_now_iso), a [0, 1] clamp (argus_cortex.numeric.clamp01, which ranks NaN lowest), a sha256 digest
+      (argus_cortex.hashing.sha256_hex / sha256_file / sha256_cached), an atomic write (argus_cortex.fs.write_atomic /
+      fsync_dir) or a boolean env flag (argus_cortex.server.env_flag). Import it from argus_cortex instead, so a fix
+      reaches every repo.
+    metadata:
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude:
+        - "argus_cortex/"
+        - "tests/"
+        - "test_*.py"
+        - "*_test.py"
+        - "conftest.py"
+    pattern-either:
+      # The current UTC time. `_now` / `now` only with no parameters: `_now(cfg)` computes something else.
+      - patterns:
+          - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          def $F(...):
+                            ...
+                      - pattern: |
+                          async def $F(...):
+                            ...
+                  - metavariable-regex:
+                      metavariable: $F
+                      regex: ^_?(utc_?now(_iso|_str)?|now_(utc|iso)(_str)?|iso_now|utc_timestamp)$
+              - patterns:
+                  - pattern: |
+                      def $F():
+                        ...
+                  - metavariable-regex:
+                      metavariable: $F
+                      regex: ^_?now$
+          - pattern-either:
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... datetime.datetime.now(...) ...>
+                    ...
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... datetime.datetime.utcnow() ...>
+                    ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... argus_cortex.timestamps.$G(...) ...>
+                ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... argus_cortex.$G(...) ...>
+                ...
+      # A [0, 1] clamp of one value: the copy cortex replaced answers 1.0 for NaN.
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $F($X, ...):
+                    ...
+                    return max($LO, min($HI, $X))
+              - pattern: |
+                  def $F($X, ...):
+                    ...
+                    return min($HI, max($LO, $X))
+              - pattern: |
+                  def $F($X: $T, ...) -> $R:
+                    ...
+                    return max($LO, min($HI, $X))
+              - pattern: |
+                  def $F($X: $T, ...) -> $R:
+                    ...
+                    return min($HI, max($LO, $X))
+          - metavariable-regex:
+              metavariable: $LO
+              regex: ^0(\.0)?$
+          - metavariable-regex:
+              metavariable: $HI
+              regex: ^1(\.0)?$
+      # A sha256 hex digest of bytes, text or a file, under a hashing name.
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $F(...):
+                    ...
+              - pattern: |
+                  async def $F(...):
+                    ...
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^_?(sha|sha256|sha256_(hex|bytes|text|str|file|of|cached|digest)|_?sha256_file|file_(sha256|hash|digest)|hash_file|text_sha256)$
+          - pattern-either:
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... hashlib.sha256(...) ...>
+                    ...
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... hashlib.new("sha256", ...) ...>
+                    ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... argus_cortex.hashing.$G(...) ...>
+                ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... argus_cortex.$G(...) ...>
+                ...
+      # An atomic write (temp file, then rename over the target) or a directory fsync.
+      - patterns:
+          - pattern-either:
+              - pattern: |
+                  def $F(...):
+                    ...
+              - pattern: |
+                  async def $F(...):
+                    ...
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^_?(atomic_write(_\w+)?|write_atomic(_\w+)?|write_\w+_atomic(ally)?|atomic_(save|dump)(_\w+)?|fsync_dir(ectory)?)$
+          - pattern-either:
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... os.replace(...) ...>
+                    ...
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... os.rename(...) ...>
+                    ...
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... $P.replace($Q) ...>
+                    ...
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... os.fsync(...) ...>
+                    ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... argus_cortex.fs.$G(...) ...>
+                ...
+      # A boolean env flag under another spelling than cortex-copy's exact `env_flag`. One parameter only: cortex's
+      # env_flag has no default, so a copy that takes one isn't a drop-in replacement.
+      - patterns:
+          - pattern: |
+              def $F($N):
+                ...
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(_env_flag|_?env_bool|_?bool_env|_?flag_env)$
+          - pattern-either:
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... os.environ.get(...) ...>
+                    ...
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... os.getenv(...) ...>
+                    ...
+              - pattern: |
+                  def $F(...):
+                    ...
+                    <... os.environ[...] ...>
+                    ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... argus_cortex.server.env_flag(...) ...>
+                ...

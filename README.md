@@ -449,6 +449,13 @@ auditor doesn't count their hits as findings:
   answers False for a path it can't resolve. So are a lexical helper that never resolves (a git-tree path, a storage
   key), a wrapper that calls `argus_cortex.fs`, and archive extraction (ai-code-auditor#780's oracle). It is a rule of
   its own, not part of `cortex-copy`, so its hits may enter a baseline once.
+- `cortex-util-copy`: no local copy of a utility cortex ships: the current UTC time (`timestamps.utc_now` /
+  `utc_now_iso`), a `[0, 1]` clamp of one value (`numeric.clamp01`), a sha256 digest (`hashing.sha256_hex` /
+  `sha256_file` / `sha256_cached`), an atomic write or directory fsync (`fs.write_atomic` / `fsync_dir`), or a
+  one-argument env flag under another name (`server.env_flag`). It needs both the name and the body, so a wrapper
+  that calls `argus_cortex`, a clamp to another range, a keyed digest and a flag with a default are left alone. A copy
+  that differs from cortex on purpose stays, with `# nosemgrep: cortex-util-copy <reason>` on its `def` line. Its own
+  rule, so its hits may enter a baseline once (ai-code-auditor#771).
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
   `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,

@@ -9,8 +9,8 @@
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
 # To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
-# compose-loopback, dockerfile-user-copy, agent-instruction-owners and entrypoints-on-top) on that
-# line, with the reason in the comment.
+# compose-loopback, dockerfile-user-copy, agent-instruction-owners, entrypoints-on-top and
+# inter-path-join) on that line, with the reason in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.
@@ -75,6 +75,23 @@ tool = "semgrep"
 # (ai-code-auditor#791), decided after a run over every repo's dev, where scripts/ held half its hits.
 severity = "MEDIUM"
 message = "A value read from data (JSON, YAML, a database row, a response body, a process's output, a file's text) is joined under a root and reaches the filesystem unchecked. Join it with argus_cortex.fs.safe_join(root, value), or check a single id with safe_name: both raise PathRefused for a value that leaves the root."
+
+[[rules]]
+id = "inter-path-join"
+class = "path_traversal"
+tool = "inter-path-join"
+# ai-code-auditor#791: data-path-join is single-function only and reached 2/58 path-traversal packs in ai-code-auditor,
+# because most vulnerable joins receive the path or identifier as a function parameter (file_path, rel, pack_id,
+# session, repo, changed, tests) or split the join and the filesystem call across two helpers in the same module.
+# This stdlib AST check tracks data-originating parameters, dict/attr fields and parsed data across comprehensions and
+# intra-module helpers (passthrough helpers, sink helpers, path-builder helpers). It skips test files and scripts/
+# (matching data-path-join), recognises argus_cortex.fs (safe_join / safe_name / safe_basename / is_within), basename
+# extraction, rejecting validation guards (fullmatch/match, '/'/'..' checks, allow-lists), ALL_CAPS constants and
+# os.walk entry names. Evaluated on ai-code-auditor#780's oracle (12/12 pre-#780 unchecked joins flagged, 0/12 post-#780
+# fixed sites flagged; 31/45 non-test Python path_traversal packs reached) and across all 24 other suite repos (69 hits
+# total). Silence one deliberate line with `# nosemgrep: inter-path-join <reason>`.
+severity = "MEDIUM"
+message = "A path or identifier passed from outside (parameter, dict/attribute field, or helper return) is joined under a root and reaches the filesystem unchecked. Join it with argus_cortex.fs.safe_join(root, value), or validate a single segment with argus_cortex.fs.safe_name."
 
 [[rules]]
 id = "request-url-outbound"

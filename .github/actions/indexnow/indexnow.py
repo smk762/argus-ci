@@ -113,9 +113,6 @@ def submit(site: str, key: str, url_file: Path) -> bool:
     else:
         print(f"::warning::indexnow: {key_url} isn't serving the key; nothing sent")
         return False
-    if urlsplit(ENDPOINT).scheme not in ("http", "https"):
-        print(f"::warning::indexnow: refusing a non-http(s) endpoint {ENDPOINT!r}")
-        return False
     sent = 0
     for start in range(0, len(url_list), MAX_URLS):
         batch = url_list[start:start + MAX_URLS]
@@ -129,6 +126,10 @@ def submit(site: str, key: str, url_file: Path) -> bool:
 
 def _post(site: str, key: str, key_url: str, batch: list[str]) -> bool:
     """POST one batch of at most MAX_URLS. True when IndexNow accepted it."""
+    # Checked here, where the URL is opened, so no caller can skip it: urlopen also opens file: and ftp:.
+    if urlsplit(ENDPOINT).scheme not in ("http", "https"):
+        print(f"::warning::indexnow: refusing a non-http(s) endpoint {ENDPOINT!r}")
+        return False
     body = json.dumps({"host": urlsplit(site).netloc, "key": key, "keyLocation": key_url, "urlList": batch}).encode()
     req = urllib.request.Request(ENDPOINT, data=body, method="POST",
                                  headers={"Content-Type": "application/json; charset=utf-8"})

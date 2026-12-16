@@ -121,6 +121,14 @@ class Submit(unittest.TestCase):
         with mock.patch.object(indexnow.urllib.request, "urlopen", boom):
             self.assertIsNone(indexnow._get("https://ex.com/k.txt"))
 
+    def test_post_refuses_an_endpoint_that_is_not_http(self):
+        from unittest import mock
+        for endpoint in ("file:///etc/passwd", "ftp://ex.com/indexnow", "data:,x", ""):
+            with self.subTest(endpoint), mock.patch.object(indexnow, "ENDPOINT", endpoint), \
+                 mock.patch.object(indexnow.urllib.request, "urlopen", return_value=_Resp(200)) as urlopen:
+                self.assertFalse(indexnow._post("https://ex.com", "k" * 8, "https://ex.com/k.txt", ["https://ex.com/"]))
+                urlopen.assert_not_called()
+
 
 class _Resp:
     def __init__(self, status, body=b""):

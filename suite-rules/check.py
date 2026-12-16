@@ -90,7 +90,15 @@ def load_rules(path: Path = CATALOGUE) -> tuple[list[Rule], dict[str, str]]:
             raise ValueError(f"{rule.id}: a ruff rule needs codes")
         if rule.tool == "semgrep" and not rule.semgrep_config.is_file():
             raise ValueError(f"{rule.id}: missing {rule.semgrep_config.relative_to(HERE)}")
-        if rule.tool not in ("ruff", "semgrep", "compose", "dockerfile-copy", "codeowners", "entrypoints"):
+        if rule.tool not in (
+            "ruff",
+            "semgrep",
+            "compose",
+            "dockerfile-copy",
+            "codeowners",
+            "entrypoints",
+            "inter-path-join",
+        ):
             raise ValueError(f"{rule.id}: unknown tool {rule.tool}")
         rules.append(rule)
     ids = [r.id for r in rules]
@@ -256,7 +264,8 @@ def scan(root: Path, paths: list[str] | None = None, *, rules: list[Rule] | None
             + _run_tool(rules, root, paths, tool="dockerfile-copy", module="dockerfile_user_copy",
                         exclude=exclude)
             + _run_tool(rules, root, paths, tool="codeowners", module="codeowners_stubs", exclude=exclude)
-            + _run_tool(rules, root, paths, tool="entrypoints", module="entrypoints", exclude=exclude))
+            + _run_tool(rules, root, paths, tool="entrypoints", module="entrypoints", exclude=exclude)
+            + _run_tool(rules, root, paths, tool="inter-path-join", module="inter_path_join", exclude=exclude))
     return sorted(hits, key=lambda h: (h.path, h.line, h.rule))
 
 

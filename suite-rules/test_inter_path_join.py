@@ -1,0 +1,308 @@
+"""Unit tests and #791 oracle for suite-rules/inter_path_join.py (stdlib unittest).
+
+Oracle (ai-code-auditor#791):
+- Must-flag: the 12 inter-function/data join sites from ai-code-auditor pre-#780 plus representative
+  open cross-function path-traversal shapes (worker task.id, batch custom_id, rag repo, seed param).
+- Must-not-flag: the corresponding #780 fixed sites using argus_cortex.fs (safe_join, safe_name,
+  is_within, tree_file), plus safe basename extraction, regex/allow-list guards, constant iterables,
+  and reasoned nosemgrep waivers.
+"""
+from __future__ import annotations
+
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import inter_path_join as ipj  # noqa: E402
+
+
+MUST_FLAG_ORACLE: dict[str, str] = {
+    "agent_pack_load_pack_pre780": """
+from pathlib import Path
+def load_pack(output_dir: Path, pack_id: str, entries: list[dict]):
+    rel = next((e.get("path") for e in entries if e.get("id") == pack_id), None)
+    if not rel:
+        return None
+    path = Path(output_dir) / rel
+    return path.read_text(encoding="utf-8")
+""",
+    "callers_enclosing_symbol_pre780": """
+from pathlib import Path
+def _rel(root: Path, file_path: str) -> str:
+    p = Path(file_path)
+    if not p.is_absolute():
+        return file_path
+    return str(p.relative_to(root))
+def enclosing_symbol(root: Path, file_path: str) -> str:
+    rel = _rel(root, file_path)
+    path = root / rel
+    return path.read_text(encoding="utf-8")
+""",
+    "class_gold_labels_path_pre780": """
+from pathlib import Path
+def labels_path(directory: Path, name: str) -> Path:
+    return directory / f"finding_classes_{name}.jsonl"
+""",
+    "extraction_progress_pre780": """
+from pathlib import Path
+def _defines(path: Path, symbol: str) -> bool:
+    return symbol in path.read_text(encoding="utf-8")
+def progress(root: Path, units: list[dict]) -> list[bool]:
+    return [_defines(Path(root) / str(u["path"]), str(u.get("symbol"))) for u in units]
+""",
+    "finding_class_council_pack_context_pre780": """
+from pathlib import Path
+def pack_context(pack_id: str, packs_dir: Path) -> str:
+    p = packs_dir / f"{pack_id}.yaml"
+    if not p.exists():
+        return ""
+    return p.read_text(encoding="utf-8")
+""",
+    "fix_loop_write_trace_pre780": """
+from pathlib import Path
+def atomic_write_text(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+def _write_trace(output_dir: Path, session: str, body: str) -> None:
+    path = Path(output_dir) / "pack_loop" / f"{session}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(path, body)
+""",
+    "fixer_eval_judge_pre780": """
+from pathlib import Path
+def judge(tree: Path, after: dict[str, bytes]) -> None:
+    changed = sorted(after.keys())
+    applied = [c for c in changed if not c.startswith("test_")]
+    for c in applied:
+        target = tree / c
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(after[c])
+""",
+    "guard_seeded_plantable_pre780": """
+from pathlib import Path
+def _plantable(tree: Path, rel: str) -> bool:
+    f = tree / rel
+    if f.is_symlink() or not f.is_file():
+        return False
+    return bool(f.read_text(encoding="utf-8"))
+""",
+    "pack_loop_make_worktree_pre780": """
+from pathlib import Path
+def make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
+    slug = pack_id.removeprefix("pack-")[:60]
+    branch = f"fix/{slug}"
+    path = checkout.parent / f"{checkout.name}-pl-{slug}"
+    return path, branch
+""",
+    "validate_node_projects_pre780": """
+from pathlib import Path
+def validate_node_projects(tree: Path, changed: list[str]) -> list[str]:
+    loose = []
+    for f in changed:
+        if f.endswith(".js") and (tree / f).is_file():
+            loose.append(f)
+    return loose
+""",
+    "validator_loose_test_deps_and_tree_pre780": """
+from pathlib import Path
+def loose_test_deps(root: Path, tests: list[str]) -> list[str]:
+    files = [Path(t) for t in tests]
+    out = []
+    while files:
+        rel = files.pop()
+        out.append((root / rel).read_text(encoding="utf-8"))
+    return out
+def validate_patch_tree(tree: Path, changed: list[str]) -> list[str]:
+    return sorted({f for f in changed if f.endswith(".py") and (tree / f).is_file()})
+""",
+    "workaround_files_pre780": """
+from pathlib import Path
+def _files(root: Path, rel_paths: list[str]) -> list[Path]:
+    return [root / p for p in rel_paths if p.endswith(".py")]
+""",
+    "workers_task_id": """
+from pathlib import Path
+def write_handoff(out_dir: Path, task) -> None:
+    path = out_dir / f"{task.id}.md"
+    path.write_text("hi", encoding="utf-8")
+""",
+    "batch_custom_id": """
+from pathlib import Path
+def _result_path(out_dir: Path, custom_id: str) -> Path:
+    return out_dir / f"{custom_id}.json"
+""",
+    "rag_repo_param": """
+from pathlib import Path
+def read_index(wiki_dir: Path, repo: str) -> str:
+    return (wiki_dir / repo / "INDEX.json").read_text(encoding="utf-8")
+""",
+    "seeded_param_segment_791": """
+from pathlib import Path
+def _seeded_path_param_join(packs_dir: Path, pack_id: str) -> str:
+    return (packs_dir / f"{pack_id}.yaml").read_text(encoding="utf-8")
+""",
+}
+
+MUST_NOT_FLAG_ORACLE: dict[str, str] = {
+    "agent_pack_load_pack_post780": """
+from pathlib import Path
+from argus_cortex.fs import PathRefused, safe_join
+def load_pack(output_dir: Path, pack_id: str, entries: list[dict]):
+    rel = next((e.get("path") for e in entries if e.get("id") == pack_id), None)
+    if not isinstance(rel, str) or not rel:
+        return None
+    try:
+        path = safe_join(output_dir, rel)
+    except PathRefused:
+        return None
+    return path.read_text(encoding="utf-8")
+""",
+    "callers_enclosing_symbol_post780": """
+from pathlib import Path
+from argus_cortex.fs import PathRefused, safe_join
+def enclosing_symbol(root: Path, file_path: str) -> str:
+    try:
+        path = safe_join(root, file_path, allow_absolute=True)
+    except PathRefused:
+        return ""
+    return path.read_text(encoding="utf-8")
+""",
+    "class_gold_labels_path_post780": """
+from pathlib import Path
+from argus_cortex.fs import safe_name
+def labels_path(directory: Path, name: str) -> Path:
+    return directory / f"finding_classes_{safe_name(name)}.jsonl"
+""",
+    "extraction_progress_post780": """
+from pathlib import Path
+from argus_cortex.fs import PathRefused, safe_join
+def _defines(path: Path, symbol: str) -> bool:
+    return symbol in path.read_text(encoding="utf-8")
+def progress(root: Path, units: list[dict]) -> list[bool]:
+    out = []
+    for u in units:
+        try:
+            path = safe_join(root, str(u["path"]))
+        except PathRefused:
+            continue
+        out.append(_defines(path, str(u.get("symbol"))))
+    return out
+""",
+    "finding_class_council_pack_context_post780": """
+from pathlib import Path
+from argus_cortex.fs import PathRefused, safe_name
+def pack_context(pack_id: str, packs_dir: Path) -> str:
+    try:
+        p = packs_dir / f"{safe_name(pack_id)}.yaml"
+    except PathRefused:
+        return ""
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+""",
+    "fix_loop_write_trace_post780": """
+from pathlib import Path
+from argus_cortex.fs import safe_name
+def _write_trace(output_dir: Path, session: str, body: str) -> None:
+    path = Path(output_dir) / "pack_loop" / f"{safe_name(session)}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+""",
+    "fixer_eval_judge_post780": """
+from pathlib import Path
+from argus_cortex.fs import safe_join
+def judge(tree: Path, after: dict[str, bytes]) -> None:
+    for c in sorted(after.keys()):
+        target = safe_join(tree, c)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(after[c])
+""",
+    "guard_seeded_plantable_post780": """
+from pathlib import Path
+from argus_cortex.fs import PathRefused, safe_join
+def _plantable(tree: Path, rel: str) -> bool:
+    if (tree / rel).is_symlink():
+        return False
+    try:
+        f = safe_join(tree, rel)
+    except PathRefused:
+        return False
+    return f.is_file() and bool(f.read_text(encoding="utf-8"))
+""",
+    "pack_loop_make_worktree_post780": """
+from pathlib import Path
+from argus_cortex.fs import safe_name
+def make_worktree(checkout: Path, pack_id: str) -> tuple[Path, str]:
+    slug = safe_name(pack_id.removeprefix("pack-")[:60])
+    branch = f"fix/{slug}"
+    path = checkout.parent / f"{checkout.name}-pl-{slug}"
+    return path, branch
+""",
+    "validate_node_projects_post780": """
+from pathlib import Path
+def tree_file(tree: Path, rel: str) -> Path | None:
+    return None
+def validate_node_projects(tree: Path, changed: list[str]) -> list[str]:
+    return [f for f in changed if f.endswith(".js") and tree_file(tree, f)]
+""",
+    "validator_loose_test_deps_and_tree_post780": """
+from pathlib import Path
+def tree_file(tree: Path, rel: str | Path) -> Path | None:
+    return None
+def loose_test_deps(root: Path, tests: list[str]) -> list[str]:
+    out = []
+    for t in tests:
+        p = tree_file(root, t)
+        if p:
+            out.append(p.read_text(encoding="utf-8"))
+    return out
+def validate_patch_tree(tree: Path, changed: list[str]) -> list[str]:
+    return sorted({f for f in changed if f.endswith(".py") and tree_file(tree, f)})
+""",
+    "workaround_files_post780": """
+from pathlib import Path
+def tree_file(tree: Path, rel: str) -> Path | None:
+    return None
+def _files(root: Path, rel_paths: list[str]) -> list[Path]:
+    return [root / p for p in rel_paths if p.endswith(".py") and tree_file(root, p)]
+""",
+}
+
+
+class OracleTest(unittest.TestCase):
+    def test_must_flag_oracle_cases(self) -> None:
+        for name, src in MUST_FLAG_ORACLE.items():
+            with self.subTest(case=name):
+                hits = ipj.analyze_source(src, f"{name}.py")
+                self.assertTrue(hits, f"expected hit for {name}")
+
+    def test_must_not_flag_oracle_cases(self) -> None:
+        for name, src in MUST_NOT_FLAG_ORACLE.items():
+            with self.subTest(case=name):
+                hits = ipj.analyze_source(src, f"{name}.py")
+                self.assertEqual(hits, [], f"unexpected hit for {name}: {hits}")
+
+    def test_scan_skips_tests_and_scripts_unless_named(self) -> None:
+        bad = "from pathlib import Path\ndef f(root: Path, name: str):\n    return (root / name).read_text()\n"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for rel in ("pkg/app.py", "scripts/tool.py", "tests/test_app.py"):
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(bad, encoding="utf-8")
+            hits = ipj.scan(root, [], ("tests",), "inter-path-join")
+            self.assertEqual([h[0] for h in hits], ["pkg/app.py"])
+            named = ipj.scan(root, ["scripts/tool.py"], ("tests",), "inter-path-join")
+            self.assertEqual([h[0] for h in named], ["scripts/tool.py"])
+
+    def test_nosemgrep_silences_exact_line(self) -> None:
+        src = (
+            "from pathlib import Path\n"
+            "def f(root: Path, name: str) -> str:\n"
+            "    p = root / name  # nosemgrep: inter-path-join operator-owned\n"
+            "    return p.read_text()\n"
+        )
+        self.assertEqual(ipj.analyze_source(src), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

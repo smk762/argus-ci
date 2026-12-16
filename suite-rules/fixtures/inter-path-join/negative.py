@@ -39,8 +39,10 @@ def guarded_by_slash_check(root: Path, name: str) -> str:
     return (root / f"{name}.txt").read_text(encoding="utf-8")
 
 
-def basename_only(dest: Path, filename: str) -> bool:
+def basename_with_dotdot_guard(dest: Path, filename: str) -> bool:
     name = Path(filename).name
+    if not name or name.startswith(".") or "/" in name or "\\" in name:
+        return False
     return (dest / name).exists()
 
 

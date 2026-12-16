@@ -9,8 +9,8 @@
 
 Standard library only (Python 3.11+), plus PyYAML for ``compose-loopback`` (the catalogue's
 ``[tools].pyyaml`` pin; the workflow installs it). ``dockerfile-user-copy`` is stdlib and reads
-test files, which the other rules skip. ``agent-instruction-owners`` and ``entrypoints-on-top``
-are stdlib. ruff and semgrep come from $RUFF and $SEMGREP
+test files, which the other rules skip. ``agent-instruction-owners``, ``entrypoints-on-top`` and
+``inter-path-join`` are stdlib. ruff and semgrep come from $RUFF and $SEMGREP
 (default: ``ruff`` / ``semgrep`` on PATH), so CI can pin them: RUFF="uvx ruff@0.15.16".
 
 A hit is keyed by rule, file and the normalised text of its line, not its line number, so code

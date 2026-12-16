@@ -281,27 +281,84 @@ class OracleTest(unittest.TestCase):
                 hits = ipj.analyze_source(src, f"{name}.py")
                 self.assertEqual(hits, [], f"unexpected hit for {name}: {hits}")
 
-    def test_scan_skips_tests_and_scripts_unless_named(self) -> None:
+    def test_scan_skips_tests_scripts_and_outside_root(self) -> None:
         bad = "from pathlib import Path\ndef f(root: Path, name: str):\n    return (root / name).read_text()\n"
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+            root = Path(tmp) / "repo"
+            outside = Path(tmp) / "outside.py"
+            outside.write_text(bad, encoding="utf-8")
             for rel in ("pkg/app.py", "scripts/tool.py", "tests/test_app.py"):
                 p = root / rel
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(bad, encoding="utf-8")
+            (root / "pkg" / "link.py").symlink_to(outside)
             hits = ipj.scan(root, [], ("tests",), "inter-path-join")
             self.assertEqual([h[0] for h in hits], ["pkg/app.py"])
-            named = ipj.scan(root, ["scripts/tool.py"], ("tests",), "inter-path-join")
-            self.assertEqual([h[0] for h in named], ["scripts/tool.py"])
+            # Explicit diff-audit paths still respect scripts/tests/exclude and never escape root
+            named = ipj.scan(root, ["scripts/tool.py", "tests/test_app.py", "../outside.py", "pkg/link.py"],
+                             ("tests",), "inter-path-join")
+            self.assertEqual(named, [])
 
-    def test_nosemgrep_silences_exact_line(self) -> None:
-        src = (
+    def test_waiver_requires_explicit_rule_id(self) -> None:
+        silenced = (
             "from pathlib import Path\n"
             "def f(root: Path, name: str) -> str:\n"
             "    p = root / name  # nosemgrep: inter-path-join operator-owned\n"
             "    return p.read_text()\n"
         )
-        self.assertEqual(ipj.analyze_source(src), [])
+        self.assertEqual(ipj.analyze_source(silenced), [])
+        for bare in ("# noqa", "# nosemgrep", "# nosem", "# noqa: S101"):
+            src = f"from pathlib import Path\ndef f(root: Path, name: str) -> str:\n    p = root / name  {bare}\n    return p.read_text()\n"
+            self.assertTrue(ipj.analyze_source(src), f"bare comment {bare!r} must not silence rule")
+
+    def test_review_bypass_and_precision_regressions(self) -> None:
+        # Compound sanitizer does not hide second untrusted segment
+        self.assertTrue(ipj.analyze_source(
+            "from pathlib import Path\ndef f(root: Path, a: str, name: str):\n"
+            "    p = root / safe_name(a) / name\n    return p.read_text()\n"
+        ))
+        self.assertTrue(ipj.analyze_source(
+            'from pathlib import Path\ndef f(root: Path, a: str, name: str):\n'
+            '    return (root / f"{safe_name(a)}_{name}.json").read_text()\n'
+        ))
+        # Guard AFTER sink does not clear the sink; partial `".." in name` alone does not clear `/etc/passwd`
+        self.assertTrue(ipj.analyze_source(
+            "from pathlib import Path\ndef f(root: Path, name: str):\n"
+            "    text = (root / name).read_text()\n    if '/' in name or '..' in name:\n        raise ValueError()\n    return text\n"
+        ))
+        self.assertTrue(ipj.analyze_source(
+            "from pathlib import Path\ndef f(root: Path, name: str):\n"
+            "    if '..' in name:\n        raise ValueError()\n    return (root / name).read_text()\n"
+        ))
+        # Reassignment un-sanitizes; .resolve() alone is not a sanitizer; multi-step join is tracked
+        self.assertTrue(ipj.analyze_source(
+            "from pathlib import Path\ndef f(root: Path, name: str, rel: str):\n"
+            "    x = safe_name(name)\n    x = rel\n    return (root / x).read_text()\n"
+        ))
+        self.assertTrue(ipj.analyze_source(
+            "from pathlib import Path\ndef f(root: Path, rel: str):\n"
+            "    return (root / rel).resolve().read_text()\n"
+        ))
+        self.assertTrue(ipj.analyze_source(
+            "from pathlib import Path\ndef f(root: Path, repo: str):\n"
+            "    repo_dir = root / repo\n    return (repo_dir / 'INDEX.json').read_text()\n"
+        ))
+        # Path(x).name alone is not safe (Path('..').name == '..')
+        self.assertTrue(ipj.analyze_source(
+            "from pathlib import Path\ndef f(dest: Path, filename: str) -> bool:\n"
+            "    name = Path(filename).name\n    return (dest / name).exists()\n"
+        ))
+        # Helper defined BEFORE caller (without 'path' in name) is caught via builders_used_in_sink
+        self.assertTrue(ipj.analyze_source(
+            "from pathlib import Path\n"
+            "def _locate(root: Path, slug: str) -> Path:\n    return root / f'{slug}.md'\n"
+            "def read_it(root: Path, slug: str) -> str:\n    return _locate(root, slug).read_text()\n"
+        ))
+        # Precision: numeric division, str().replace(), list.remove(), and NUL bytes must not false-positive or crash
+        self.assertEqual(ipj.analyze_source("def file_ratio(total: int, file_count: int) -> float:\n    return total / file_count\n"), [])
+        self.assertEqual(ipj.analyze_source("from pathlib import Path\ndef fmt(root: Path, name: str) -> str:\n    return str(root / name).replace('\\\\', '/')\n"), [])
+        self.assertEqual(ipj.analyze_source("from pathlib import Path\ndef drop(items: list, root: Path, name: str) -> None:\n    items.remove(root / name)\n"), [])
+        self.assertEqual(ipj.analyze_source("x = 1\x00"), [])
 
 
 if __name__ == "__main__":

@@ -9,8 +9,8 @@
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
 # To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
-# compose-loopback, dockerfile-user-copy, agent-instruction-owners and entrypoints-on-top) on that
-# line, with the reason in the comment.
+# compose-loopback, dockerfile-user-copy, agent-instruction-owners, entrypoints-on-top and
+# inter-path-join) on that line, with the reason in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.

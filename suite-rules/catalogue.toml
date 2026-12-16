@@ -137,6 +137,18 @@ severity = "LOW"
 message = "A route handler lists or walks a directory on every request, so its cost grows with the data and concurrent requests queue behind it. Keep an index updated on write (or cached by mtime) and look items up by key."
 
 [[rules]]
+id = "unbounded-read"
+class = "unbounded_resource"
+tool = "semgrep"
+# ai-code-auditor#771: the helper-shaped part of unbounded_resource. Outside data read whole into memory without a
+# byte cap (await request.body() in a route handler, await upload.read() on an UploadFile, urlopen(...).read(),
+# ZipFile.read(...) and TarFile.extractfile(...).read()). Moves callers onto argus_cortex.limits (read_body /
+# server.BodyCap, read_upload, read_response, read_member) or argus_cortex.net.fetch. A handler already behind BodyCap
+# or an operator-bounded stream takes a reasoned `# nosemgrep: unbounded-read`.
+severity = "MEDIUM"
+message = "Outside data (a request body, upload, HTTP response, or archive member) is read into memory without a size cap. Use argus_cortex.limits (read_body / server.BodyCap, read_upload, read_response, read_member) or argus_cortex.net.fetch."
+
+[[rules]]
 id = "sibling-checkout-read"
 class = "unhandled_error"
 # SUITE.md shared rule: repos talk over HTTP or a versioned schema, never by reading another repo's

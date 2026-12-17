@@ -47,6 +47,10 @@ on:
         description: "@antithesishq/bombadil version the action runs; match the UI's devDependency."
         type: string
         default: "0.7.10"
+      instrument-javascript:
+        description: "JavaScript Bombadil instruments for coverage: `files`, `inline` or both. Instrumenting inline scripts changes their bytes, so a page with a hash-based CSP blocks them; use `files` for one."
+        type: string
+        default: "files,inline"
       exit-on-violation:
         description: "Stop at the first violated property (a PR gate) or keep exploring (a long run)."
         type: boolean
@@ -161,6 +165,7 @@ jobs:
           origin: http://127.0.0.1:4173/
           specification: ${{ steps.paths.outputs.spec }}
           time-limit: ${{ inputs.time-limit }}
+          instrument-javascript: ${{ inputs.instrument-javascript }}
           exit-on-violation: ${{ inputs.exit-on-violation }}
           output-path: ${{ github.workspace }}/bombadil-output
 
@@ -191,6 +196,7 @@ jobs:
           BUILD_COMMAND: ${{ inputs.build-command }}
           SERVE_DIR: ${{ inputs.serve-dir }}
           SPECIFICATION: ${{ inputs.specification }}
+          INSTRUMENT: ${{ inputs.instrument-javascript }}
         run: |
           {
             echo "## Bombadil found a property violation"
@@ -202,6 +208,6 @@ jobs:
             echo "$BUILD_COMMAND"
             echo "node bombadil-output/static-server.mjs $SERVE_DIR &   # the resolver CI served it with"
             echo 'npx bombadil browser inspect bombadil-output    # step through the trace'
-            echo "npx bombadil browser test http://127.0.0.1:4173/ $SPECIFICATION --headless --no-sandbox --reproduce bombadil-output"
+            echo "npx bombadil browser test http://127.0.0.1:4173/ $SPECIFICATION --headless --no-sandbox --instrument-javascript $INSTRUMENT --reproduce bombadil-output"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

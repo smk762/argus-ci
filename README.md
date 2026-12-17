@@ -258,6 +258,7 @@ jobs:
 | `specification`     | `bombadil/spec.ts`     | Bombadil spec, relative to `working-directory`.                                 |
 | `time-limit`        | `3m`                   | How long Bombadil explores. Keep it well under `timeout-minutes`.               |
 | `bombadil-version`  | `0.7.10`               | Version the action runs; match the devDependency.                               |
+| `instrument-javascript` | `files,inline`     | JavaScript Bombadil instruments. Instrumenting inline scripts changes their bytes, so a page with a hash-based CSP blocks them and never hydrates: use `files` for one. |
 | `exit-on-violation` | `true`                 | Stop at the first violation (a PR gate); `false` keeps exploring (a long run).  |
 | `continue-on-error` | `false`                | Report a violation (summary, trace, `violations` output) with the job still green, while a new spec beds in. |
 | `timeout-minutes`   | `20`                   | Job timeout.                                                                    |

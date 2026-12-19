@@ -457,6 +457,11 @@ auditor doesn't count their hits as findings:
   that calls `argus_cortex`, a clamp to another range, a keyed digest and a flag with a default are left alone. A copy
   that differs from cortex on purpose stays, with `# nosemgrep: cortex-util-copy <reason>` on its `def` line. Its own
   rule, so its hits may enter a baseline once (ai-code-auditor#771).
+- `cortex-private-import`: no import of a private module or name of `argus_cortex` (`argus_cortex.moderation._http`,
+  `from argus_cortex.net import _opener`), at the top of a file or inside a function. Import a public name; if cortex
+  has none, make it public there rather than copying it. A public name under a private alias
+  (`render_schema as _render_schema`) and dunders (`__version__`) are fine. It doesn't see an attribute read off an
+  imported module. Its own rule, so its hits may enter a baseline once.
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
   `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,

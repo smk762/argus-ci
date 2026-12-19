@@ -33,6 +33,17 @@ severity = "MEDIUM"
 message = "An HTTP call without a timeout can hang its worker forever. Pass timeout=..."
 
 [[rules]]
+id = "subprocess-timeout"
+class = "missing_timeout"
+tool = "semgrep"
+# ai-code-auditor#1146: S113 covers HTTP calls only, and none of the class's open findings was one. This covers the
+# other half: subprocess.run and its siblings, and Popen's communicate() and wait(), with no timeout. A wait meant to
+# last as long as the child takes a reasoned `# nosemgrep: subprocess-timeout`. LOW: about 80 hits across the suite at
+# adoption, most in scripts a person runs; a service or nightly job that can stall is the real cost.
+severity = "LOW"
+message = "A child process is waited on with no timeout, so one that hangs hangs its caller forever. Pass timeout=..., and wait with a timeout after a kill too."
+
+[[rules]]
 id = "silent-except"
 class = "silent_failure"
 # A convention, not a bug detector: most bare swallows in the suite are deliberate best-effort

@@ -1,0 +1,49 @@
+rules:
+  - id: subprocess-timeout
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A child process is waited on with no timeout, so a child that hangs (a stalled network call, a lock, a
+      grandchild holding the pipe) hangs the caller forever. Pass timeout=..., and after a kill wait again with a
+      timeout. If the wait is meant to last as long as the child, mark the line with a reasoned
+      `# nosemgrep: subprocess-timeout`.
+    metadata:
+      class: missing_timeout
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude:
+        - "tests/"
+        - "test_*.py"
+        - "*_test.py"
+        - "conftest.py"
+    pattern-either:
+      # 1. The one-call helpers
+      - patterns:
+          - pattern-either:
+              - pattern: subprocess.run(...)
+              - pattern: subprocess.call(...)
+              - pattern: subprocess.check_call(...)
+              - pattern: subprocess.check_output(...)
+          - pattern-not: subprocess.$F(..., timeout=$T, ...)
+          # a **mapping may carry the timeout: not knowable here
+          - pattern-not: subprocess.$F(..., **$KW, ...)
+      # 2. Popen, then a bare wait. asyncio's process has the same methods but is awaited (under wait_for).
+      - patterns:
+          - pattern-either:
+              - pattern: $P.communicate(...)
+              - pattern: $P.wait()
+          - pattern-either:
+              - pattern-inside: |
+                  $P = subprocess.Popen(...)
+                  ...
+              - pattern-inside: |
+                  with subprocess.Popen(...) as $P:
+                    ...
+              - pattern-inside: |
+                  def $FN(..., $P: subprocess.Popen, ...):
+                    ...
+              - pattern-inside: |
+                  def $FN(..., $P: subprocess.Popen[$A], ...):
+                    ...
+          - pattern-not: $P.communicate(..., timeout=$T, ...)
+          - pattern-not: $P.communicate($INPUT, $T)

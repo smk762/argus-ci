@@ -13,7 +13,8 @@ or joined in one helper and opened in another goes unseen. This stdlib AST check
   ``normalize_rel``, ``confine``, ``extract_tar``), strict rejecting guards in statement order
   (``if not RE.fullmatch(x): raise``, ``if x not in ALLOWED: raise``, ``if not is_within(...): return``,
   combined separator + parent-traversal refusal, resolved-parent mismatch), ``ALL_CAPS`` constant
-  iterables, and ``os.walk`` entry names.
+  iterables, and ``os.walk`` entry names. On a path assigned from ``.resolve()``, ``if not p.is_relative_to(root):
+  raise``, ``if root not in p.parents: raise`` and ``p.relative_to(root)`` count too.
 * Does NOT treat ``Path(x).name`` / ``os.path.basename(x)`` or ``.resolve()`` alone as sanitizers
   (``Path("..").name == ".."``).
 * Test files and ``scripts/`` (at any depth, matching ``data-path-join``) are skipped.
@@ -23,8 +24,11 @@ Silence one deliberate line with ``# nosemgrep: inter-path-join <reason>``.
 from __future__ import annotations
 
 import ast
+import copy
 import os
 import re
+import sys
+from collections.abc import Set
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -123,6 +127,12 @@ def _call_name(node: ast.Call) -> str:
     if isinstance(node.func, ast.Attribute):
         return node.func.attr
     return ""
+
+
+def _is_fs_method_call(node: ast.Call) -> bool:
+    """True for `<path>.read_text()` and the like. `.replace(old, new)` is str.replace: Path.replace takes one argument."""
+    return (isinstance(node.func, ast.Attribute) and node.func.attr in FS_METHODS
+            and not (node.func.attr == "replace" and len(node.args) >= 2))
 
 
 def _is_fs_func_call(node: ast.Call) -> bool:
@@ -224,6 +234,19 @@ def _unwrap_path(node: ast.AST, *, unwrap_str: bool = True) -> ast.AST:
             return node
 
 
+def _without_own_name(arg: ast.AST, receiver: ast.AST) -> ast.AST:
+    """*arg* with *receiver*'s own `.name` / `.stem` / `.suffix` blanked: `p.with_name(p.name + ".tmp")` stays beside `p`."""
+    own = ast.dump(receiver)
+
+    class Blank(ast.NodeTransformer):
+        def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+            if node.attr in {"name", "stem", "suffix"} and ast.dump(node.value) == own:
+                return ast.copy_location(ast.Constant(""), node)
+            return self.generic_visit(node)
+
+    return Blank().visit(copy.deepcopy(arg))
+
+
 def _walk_no_nested_defs(node: ast.AST) -> list[ast.AST]:
     """Iterative traversal of *node* that never descends into nested function/class definitions."""
     out: list[ast.AST] = []
@@ -266,8 +289,10 @@ def _and_terms(expr: ast.AST) -> list[ast.AST]:
     return [expr]
 
 
-def _is_resolved_path(node: ast.AST) -> str | None:
-    """If *node* is `<var>.resolve()`, return `<var>`."""
+def _is_resolved_path(node: ast.AST, resolved: Set[str] = frozenset()) -> str | None:
+    """If *node* is `<var>.resolve()`, or a `<var>` in *resolved* (assigned from a `.resolve()`), return `<var>`."""
+    if isinstance(node, ast.Name) and node.id in resolved:
+        return node.id
     if (
         isinstance(node, ast.Call)
         and isinstance(node.func, ast.Attribute)
@@ -278,7 +303,20 @@ def _is_resolved_path(node: ast.AST) -> str | None:
     return None
 
 
-def _vars_validated_by_positive_cond(test: ast.AST) -> set[str]:
+def _outside_root(term: ast.AST, resolved: Set[str]) -> str | None:
+    """The resolved `<var>` in `root not in <var>.parents`, alone or with `and <var> != root`."""
+    parts = [(t.ops[0], t.left, t.comparators[0]) for t in _and_terms(term)
+             if isinstance(t, ast.Compare) and len(t.ops) == 1]
+    found = {_is_resolved_path(right.value, resolved) for op, _, right in parts
+             if isinstance(op, ast.NotIn) and isinstance(right, ast.Attribute) and right.attr == "parents"}
+    var = found.pop() if len(found) == 1 else None
+    others = [(op, left, right) for op, left, right in parts if not isinstance(op, ast.NotIn)]
+    same = all(isinstance(op, ast.NotEq) and var in {_is_resolved_path(left, resolved), _is_resolved_path(right, resolved)}
+               for op, left, right in others)
+    return var if same and len(parts) == len(_and_terms(term)) == len(others) + 1 else None
+
+
+def _vars_validated_by_positive_cond(test: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
     """Variables guaranteed safe inside the `if <test>:` body (e.g., `if is_within(root, p): ...`)."""
     out: set[str] = set()
     for term in _and_terms(test):
@@ -289,13 +327,13 @@ def _vars_validated_by_positive_cond(test: ast.AST) -> set[str]:
                     if isinstance(a, ast.Name):
                         out.add(a.id)
             elif cname == "is_relative_to" and isinstance(term.func, ast.Attribute):
-                v = _is_resolved_path(term.func.value)
+                v = _is_resolved_path(term.func.value, resolved)
                 if v:
                     out.add(v)
     return out
 
 
-def _vars_validated_by_rejecting_if(test: ast.AST) -> set[str]:
+def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
     """Variables guaranteed safe AFTER `if <test>: raise/return/continue/break`.
 
     Strictly inspects top-level `or` disjuncts so `if A and B: raise` never counts, polarity is respected,
@@ -306,6 +344,10 @@ def _vars_validated_by_rejecting_if(test: ast.AST) -> set[str]:
     dotdot_checked: set[str] = set()
 
     for term in _or_terms(test):
+        outside = _outside_root(term, resolved)
+        if outside:
+            out.add(outside)
+            continue
         # 1. Negated safe check: `not RE.fullmatch(x)`, `not is_within(root, x)`, `not p.resolve().is_relative_to(root)`
         if isinstance(term, ast.UnaryOp) and isinstance(term.op, ast.Not) and isinstance(term.operand, ast.Call):
             call = term.operand
@@ -327,7 +369,7 @@ def _vars_validated_by_rejecting_if(test: ast.AST) -> set[str]:
                     if isinstance(a, ast.Name):
                         out.add(a.id)
             elif cname == "is_relative_to" and isinstance(call.func, ast.Attribute):
-                v = _is_resolved_path(call.func.value)
+                v = _is_resolved_path(call.func.value, resolved)
                 if v:
                     out.add(v)
             continue
@@ -372,7 +414,7 @@ def _vars_validated_by_rejecting_if(test: ast.AST) -> set[str]:
                             sep_checked.add(b.id)
                     # `p.resolve().parent != root`
                     if isinstance(a, ast.Attribute) and a.attr == "parent":
-                        v = _is_resolved_path(a.value)
+                        v = _is_resolved_path(a.value, resolved)
                         if v:
                             out.add(v)
             # `x.startswith(".")` combined with basename/slash check refuses `.` and `..`
@@ -530,6 +572,8 @@ def _join_tainted_rhs(
                     return joined_vars[a0.id]
         elif cname in {"joinpath", "with_name"}:
             for arg in node.args:
+                if cname == "with_name" and isinstance(node.func, ast.Attribute):
+                    arg = _without_own_name(arg, node.func.value)
                 rhs = _expr_tainted(arg, tainted, sanitized, passthru_fns, walk_vars)
                 if rhs:
                     return node.lineno, rhs
@@ -593,11 +637,11 @@ def _fn_uses_param_as_fs_sink(
         cname = _call_name(node)
         if cname in ALL_SANITIZER_NAMES:
             continue
-        if cname in FS_METHODS and isinstance(node.func, ast.Attribute):
+        if _is_fs_method_call(node):
             recv = _unwrap_path(node.func.value, unwrap_str=False)
             if isinstance(recv, ast.Name) and recv.id in aliases:
                 return True
-        elif _is_fs_func_call(node):
+        if _is_fs_func_call(node):
             check_args = list(node.args[:2]) + [kw.value for kw in node.keywords if kw.arg in {"file", "path", "src", "dst"}]
             for a in check_args:
                 u = _unwrap_path(a)
@@ -695,6 +739,8 @@ class _FnAnalyzer:
         self.joined_vars: dict[str, tuple[int, set[str]]] = {}
         self.builder_vars: dict[str, str] = {}
         self.walk_vars: set[str] = set()
+        self.resolved: set[str] = set()  # names assigned from a `.resolve()`
+        self.contained: set[str] = set()  # names a `p.relative_to(root)` held under a root
         self.returned_join: tuple[int, set[str]] | None = None
         self.findings: list[tuple[int, str]] = []
         self.builders_used: set[str] = set()
@@ -712,6 +758,7 @@ class _FnAnalyzer:
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
             val = stmt.value
             if val is not None:
+                self._note_relative_to(val)
                 self._scan_expr(val)
                 targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
                 self._handle_assign(targets, val)
@@ -723,6 +770,7 @@ class _FnAnalyzer:
                     if isinstance(a, ast.Name):
                         self.sanitized.add(a.id)
                         self.tainted.discard(a.id)
+            self._note_relative_to(stmt.value)
             self._scan_expr(stmt.value)
             return
         if isinstance(stmt, ast.Return):
@@ -737,8 +785,9 @@ class _FnAnalyzer:
         if isinstance(stmt, ast.If):
             # If the condition itself contains both a sink and a positive guard (e.g. `if p.is_file() and inside(p):`),
             # recognise the positive guard before scanning the condition's calls.
-            pos_guarded = _vars_validated_by_positive_cond(stmt.test)
+            pos_guarded = _vars_validated_by_positive_cond(stmt.test, self.resolved)
             saved_san = set(self.sanitized)
+            resolved = set(self.resolved)
             if pos_guarded:
                 self.sanitized |= pos_guarded
             self._scan_expr(stmt.test)
@@ -746,9 +795,10 @@ class _FnAnalyzer:
             self.sanitized = saved_san
             if stmt.orelse:
                 self._exec_block(stmt.orelse)
+            self.resolved &= resolved
             # Dominating rejecting guard: `if <bad>: raise/return/continue/break` (with no falling-through else)
             if _body_exits(stmt.body):
-                validated = _vars_validated_by_rejecting_if(stmt.test)
+                validated = _vars_validated_by_rejecting_if(stmt.test, resolved)
                 self.sanitized |= validated
                 for v in validated:
                     self.tainted.discard(v)
@@ -784,7 +834,11 @@ class _FnAnalyzer:
             self._exec_block(stmt.body)
             return
         if isinstance(stmt, ast.Try):
+            before = set(self.contained)
             self._exec_block(stmt.body)
+            if not all(_body_exits(h.body) for h in stmt.handlers):  # `except ValueError: pass` runs on unchecked
+                self.sanitized -= self.contained - before
+                self.contained = before
             for h in stmt.handlers:
                 self._exec_block(h.body)
             self._exec_block(stmt.orelse)
@@ -795,10 +849,22 @@ class _FnAnalyzer:
             if isinstance(child, ast.expr):
                 self._scan_expr(child)
 
+    def _note_relative_to(self, val: ast.AST) -> None:
+        """`p.relative_to(root)` raises for a resolved `p` outside *root*."""
+        if isinstance(val, ast.Call) and _call_name(val) == "relative_to" and isinstance(val.func, ast.Attribute):
+            var = _is_resolved_path(val.func.value, self.resolved)
+            if var and var not in self.sanitized and not any(kw.arg == "walk_up" for kw in val.keywords):
+                self.sanitized.add(var)
+                self.contained.add(var)
+
     def _handle_assign(self, targets: list[ast.AST], val: ast.AST) -> None:
         names = [t.id for t in targets if isinstance(t, ast.Name)]
         if not names:
             return
+        if isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute) and val.func.attr == "resolve":
+            self.resolved.update(names)
+        else:
+            self.resolved.difference_update(names)
         if _is_direct_raising_sanitizer(val):
             for n in names:
                 self.sanitized.add(n)
@@ -877,7 +943,7 @@ class _FnAnalyzer:
         cname = _call_name(node)
         if cname in ALL_SANITIZER_NAMES:
             return
-        if cname in FS_METHODS and isinstance(node.func, ast.Attribute):
+        if _is_fs_method_call(node):
             # Do not unwrap `str(...)` here: `str(root / name).replace("\\", "/")` is str.replace, not Path.replace.
             recv = _unwrap_path(node.func.value, unwrap_str=False)
             if isinstance(recv, ast.Call) and _call_name(recv) == "str":
@@ -892,8 +958,8 @@ class _FnAnalyzer:
                 self.builders_used.add(_call_name(recv))
             elif isinstance(recv, ast.Name) and recv.id in self.builder_vars:
                 self.builders_used.add(self.builder_vars[recv.id])
-            return
 
+        # Not `elif`: `os.unlink(p)` has the name of a Path method, but its path is the argument
         if _is_fs_func_call(node):
             args_to_check = list(node.args[:2]) + [
                 kw.value for kw in node.keywords if kw.arg in {"file", "path", "src", "dst"}
@@ -1046,6 +1112,10 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
             text = fp.read_text(encoding="utf-8-sig")
         except (OSError, UnicodeError):
             continue
-        for f in analyze_source(text, rel, rule_id=rule_id):
-            hits.append((rel, f.line, f"{f.func}: {f.detail}"))
+        try:
+            found = analyze_source(text, rel, rule_id=rule_id)
+        except RecursionError:  # an expression hundreds of terms deep, as in a generated file
+            print(f"::warning::{rule_id}: {rel!r} is nested too deeply to read; this file was not checked", file=sys.stderr)
+            continue
+        hits.extend((rel, f.line, f"{f.func}: {f.detail}") for f in found)
     return hits

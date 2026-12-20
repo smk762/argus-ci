@@ -17,7 +17,8 @@ the Release page does not resolve relative ones.
 ### Added
 
 - Suite rule `inter-path-join` (`path_traversal`): a path built from data and joined under a root in another function
-  of the same module, which `data-path-join` cannot see (#135).
+  of the same module, which `data-path-join` cannot see (#135). A resolved path checked against the root
+  (`is_relative_to`, `relative_to`, `root not in p.parents`) and `p.with_name(p.name + ".tmp")` are accepted.
 - Suite rule `unbounded-read` (`unbounded_resource`): a request body, upload, URL response or archive member read with
   no size cap (#136).
 - Suite rule `subprocess-timeout` (`missing_timeout`): a wait on a child process with no timeout (#138).

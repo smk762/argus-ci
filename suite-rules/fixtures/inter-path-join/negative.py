@@ -65,3 +65,16 @@ def constant_iterable_and_walk(root: Path) -> list[Path]:
 def intentional_waiver(root: Path, name: str) -> str:
     path = root / name  # nosemgrep: inter-path-join operator-owned config name
     return path.read_text(encoding="utf-8")
+
+
+def resolved_then_checked(root: Path, rel: str) -> str:
+    path = (root / rel).resolve()
+    if not path.is_relative_to(root):
+        raise ValueError("outside root")
+    return path.read_text(encoding="utf-8")
+
+
+def atomic_write(path: Path, text: str) -> None:
+    tmp = path.with_name(f".{path.name}.tmp")
+    tmp.write_text(text, encoding="utf-8")
+    tmp.replace(path)

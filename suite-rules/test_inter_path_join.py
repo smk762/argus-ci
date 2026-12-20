@@ -9,6 +9,8 @@ Oracle (ai-code-auditor#791):
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -359,6 +361,65 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(ipj.analyze_source("from pathlib import Path\ndef fmt(root: Path, name: str) -> str:\n    return str(root / name).replace('\\\\', '/')\n"), [])
         self.assertEqual(ipj.analyze_source("from pathlib import Path\ndef drop(items: list, root: Path, name: str) -> None:\n    items.remove(root / name)\n"), [])
         self.assertEqual(ipj.analyze_source("x = 1\x00"), [])
+
+    def test_a_check_on_a_resolved_path_counts(self):
+        def hits(check: str, joined: str = "(root / rel).resolve()") -> list[ipj.Finding]:
+            return ipj.analyze_source(f"def f(root, rel, strict):\n    p = {joined}\n{check}    return p.read_text()\n")
+
+        refuse = ":\n        raise ValueError\n"
+        accepted = (
+            "    if not p.is_relative_to(root)" + refuse,
+            "    if root not in p.parents" + refuse,
+            "    if root not in p.parents and p != root" + refuse,
+            "    p.relative_to(root)\n",
+            "    try:\n        p.relative_to(root)\n    except ValueError:\n        return None\n",
+        )
+        for check in accepted:
+            with self.subTest(check=check):
+                self.assertEqual(hits(check), [])
+                self.assertTrue(hits(check, joined="root / rel"))  # lexical: `..` passes it
+        for check in (
+            "",
+            "    if root not in p.parents and strict" + refuse,
+            "    if root in p.parents" + refuse,
+            "    try:\n        p.relative_to(root)\n    except ValueError:\n        pass\n",
+            "    if strict:\n        p.relative_to(root)\n",
+            "    p.relative_to(root, walk_up=True)\n",
+            "    p = root / rel\n    if not p.is_relative_to(root)" + refuse,  # no longer the resolved path
+        ):
+            with self.subTest(check=check):
+                self.assertTrue(hits(check))
+
+    def test_a_temp_name_made_from_the_paths_own_name_is_not_a_join(self):
+        src = "def f(root, path, name):\n    tmp = {}\n    tmp.write_text('x')\n"
+        for own in ("path.with_name(path.name + '.tmp')", "path.with_name(f'.{path.stem}.part{path.suffix}')"):
+            with self.subTest(own):
+                self.assertEqual(ipj.analyze_source(src.format(own)), [])
+        for other in ("path.with_name(name)", "path.with_name(path.name + name)", "root / path.name"):
+            with self.subTest(other):
+                self.assertTrue(ipj.analyze_source(src.format(other)))
+
+    def test_os_functions_named_like_path_methods_are_sinks(self):
+        for call in ("os.unlink(root / name)", "os.replace(tmp, root / name)", "os.path.exists(root / name)",
+                     "os.mkdir(root / name)", "_drop(root / name)"):
+            with self.subTest(call):
+                src = f"import os\ndef _drop(p):\n    os.unlink(p)\ndef f(root, tmp, name):\n    {call}\n"
+                self.assertEqual([h.line for h in ipj.analyze_source(src)], [5])
+
+    def test_string_replace_is_not_a_filesystem_call(self):
+        src = "def f(root, name):\n    p = str(root / name)\n    return p.replace('a', 'b')\n"
+        self.assertEqual(ipj.analyze_source(src), [])
+        self.assertTrue(ipj.analyze_source("def f(root, tmp, name):\n    p = root / name\n    p.replace(tmp)\n"))
+
+    def test_a_file_nested_too_deeply_is_skipped_with_a_warning(self):
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "generated.py").write_text("def f():\n    return " + " + ".join(["'a'"] * 3000) + "\n")
+            Path(d, "app.py").write_text("def f(root, name):\n    return (root / name).read_text()\n")
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                hits = ipj.scan(Path(d), [], (), "inter-path-join")
+        self.assertEqual([h[0] for h in hits], ["app.py"])
+        self.assertIn("::warning::inter-path-join: 'generated.py'", err.getvalue())
 
 
 if __name__ == "__main__":

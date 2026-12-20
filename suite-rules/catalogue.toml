@@ -99,7 +99,7 @@ tool = "inter-path-join"
 # (matching data-path-join), recognises argus_cortex.fs (safe_join / safe_name / safe_basename / is_within), basename
 # extraction, rejecting validation guards (fullmatch/match, '/'/'..' checks, allow-lists), ALL_CAPS constants and
 # os.walk entry names. Evaluated on ai-code-auditor#780's oracle (12/12 pre-#780 unchecked joins flagged, 0/12 post-#780
-# fixed sites flagged; 31/45 non-test Python path_traversal packs reached) and across all 24 other suite repos (69 hits
+# fixed sites flagged; 31/45 non-test Python path_traversal packs reached) and across all 24 other suite repos (61 hits
 # total). Silence one deliberate line with `# nosemgrep: inter-path-join <reason>`.
 severity = "MEDIUM"
 message = "A path or identifier passed from outside (parameter, dict/attribute field, or helper return) is joined under a root and reaches the filesystem unchecked. Join it with argus_cortex.fs.safe_join(root, value), or validate a single segment with argus_cortex.fs.safe_name."

@@ -1,0 +1,125 @@
+# Changelog
+
+Notable changes to argus-ci for the repos that call it: workflow inputs and defaults, the suite rules, the
+suite-check jobs and the composite actions.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
+[Semantic Versioning](https://semver.org/spec/v2.0.0.html). A new or wider suite rule is not marked breaking, though it
+can fail a caller that has hits: a baseline takes a new rule's hits once
+([ADR-0005](docs/adr/0005-a-new-rules-hits-may-enter-a-baseline-once.md)).
+
+Before tagging `v1.MINOR.PATCH`, move the Unreleased notes under `## [1.MINOR.PATCH] - YYYY-MM-DD`: the tag's GitHub
+Release takes its notes from that section, and `release-tag.yml` fails without one. Links in a section are absolute, since
+the Release page does not resolve relative ones.
+
+## [Unreleased]
+
+### Added
+
+- Suite rule `inter-path-join` (`path_traversal`): a path built from data and joined under a root in another function
+  of the same module, which `data-path-join` cannot see (#135).
+- Suite rule `unbounded-read` (`unbounded_resource`): a request body, upload, URL response or archive member read with
+  no size cap (#136).
+- Suite rule `subprocess-timeout` (`missing_timeout`): a wait on a child process with no timeout (#138).
+- Suite rule `cortex-util-copy` (convention): a local copy of a utility argus-cortex ships, such as `utc_now`,
+  `clamp01`, `sha256_file` or `write_atomic` (#128).
+- Suite rule `cortex-private-import` (convention): an import of a private module or name of `argus_cortex` (#139).
+- `bombadil.yml`: an optional `instrument-javascript` input. Set it to `files` for a page with a hash-based CSP, where
+  rewriting the inline scripts makes the browser block them (#137).
+- A GitHub Release for each `v1.MINOR.PATCH` tag, with its section of this file as the notes (#133, #134).
+
+### Changed
+
+- `python-ci.yml`: the default `python-versions` is `["3.12", "3.13"]`; it was `["3.11", "3.12"]`. A caller that still
+  supports 3.11 and uses the default must now list it (#129, #131).
+- `docs-check.yml`: the default `python-version` is 3.13; it was 3.12 (#131).
+
+### Fixed
+
+- `dockerfile-user`: a `useradd` or `adduser` with options after the username creates that user. The check reported
+  `useradd --uid 1000 proof --shell /bin/sh` as creating none. It also reads a shortened long option (`--ui 0`) (#132).
+- `indexnow`: the http(s) check on the endpoint is now in the function that opens the URL (#130).
+
+## [1.3.0] - 2026-12-15
+
+### Added
+
+- Release tags are signed with git-bolt and carry BLAKE3 digests of the commit they name, so a caller can verify its
+  argus-ci pin (README, "Versioning";
+  [ADR-0013](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md)) (#124).
+
+### Changed
+
+- Suite rule `data-path-join` skips files under `scripts/` (#123).
+
+## [1.2.0] - 2026-12-13
+
+### Added
+
+- Suite rule `data-path-join` (`path_traversal`): a path built from data (JSON, YAML, TOML, database rows, process
+  output), joined under a root and reaching the filesystem (#121).
+- Suite rule `cortex-fs-copy` (convention): a hand-written copy of cortex's `safe_join` (#121).
+
+### Changed
+
+- Suite rule `request-path-to-fs` accepts only `argus_cortex.fs` and real containment checks as a guard. A function
+  named like a validator (`validate_*`) no longer counts, so a caller may see new hits (#121).
+
+### Fixed
+
+- The ADR check reads a wire schema's major version of any length instead of stopping with an error (#122).
+
+## [1.1.0] - 2026-12-12
+
+### Added
+
+- `python-ci.yml`: an opt-in type check (`typecheck`, `typecheck-paths`), which is pinned mypy with a baseline that only
+  shrinks ([ADR-0012](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0012-python-ci-type-check-is-mypy-with-a-shrinking-baseline.md)), and an opt-in coverage
+  floor (`cov-fail-under`) (#118).
+- Suite rules `urllib-scheme-allowlist` (`ssrf`) (#92) and `admin-fail-open` (`fail_open`) (#112).
+- Convention suite rules `compose-loopback` (#107), `dockerfile-user-copy` (#110), `agent-instruction-owners` and
+  `entrypoints-on-top` (#111).
+- `suite-check.yml`: four checks that only warn. They report a third-party action not pinned to a commit SHA (#91), a
+  Dependabot update with no cooldown (#89), an image whose final stage runs as root (#90, #110), and a pre-release that
+  can move an image's `latest` tag (#96).
+
+### Changed
+
+- Suite rules `request-url-outbound` and `request-path-to-fs` count `if X in C:` as a guard only when `C` is an
+  allow-list, and `request-path-to-fs` covers the destination of a rename, replace or link. A caller may see new hits
+  (#102, #106).
+
+### Fixed
+
+- `python-ci.yml`: inputs reach the run scripts through the environment, so a value can't run as shell code (#99).
+- `suite-check.yml`, `branch-rules.yml` and `import-contracts.yml` fail when the called commit's script is missing,
+  instead of running the caller's own copy (#99). `branch-rules.yml` also fails on a git error instead of passing
+  (#94).
+- `suite-rules.yml`: a base branch that can't be resolved, or a baseline count below 1, is an error (#99).
+- Suite rule `token-compare` no longer reports a comparison of tokenizer token types (#115).
+- `indexnow`: more than 10,000 URLs are sent in batches instead of being cut off (#99), and `noindex` is found whatever
+  the order of the tag's attributes (#105).
+- The ADR checks read quoted values, long-form compose ports, nested lists and escaped pipes correctly
+  (#94, #100, #101, #105).
+
+## [1.0.0] - 2026-12-06
+
+The first immutable release tag. Before it, callers could only follow the moving `v1`.
+
+### Added
+
+- The reusable workflows `python-ci.yml`, `suite-check.yml`, `suite-rules.yml`, `docs-check.yml`, `bombadil.yml`,
+  `branch-rules.yml` and `import-contracts.yml`, and the composite actions `pages-deploy` and `indexnow`.
+
+### Changed
+
+- Every third-party action is pinned to a commit SHA
+  ([ADR-0010](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0010-pin-third-party-actions-to-commit-shas.md)) (#86).
+- A reusable workflow reads its scripts from the commit it was called at, so a caller can pin argus-ci by SHA
+  ([ADR-0011](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
+
+[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.3.0...dev
+[1.3.0]: https://github.com/smk762/argus-ci/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/smk762/argus-ci/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/smk762/argus-ci/compare/v1.0.0...v1.1.0
+[1.0.0]: https://github.com/smk762/argus-ci/releases/tag/v1.0.0

@@ -14,9 +14,11 @@ case-insensitive, and a ``USER`` in an earlier stage does not cross an external 
 (argus-atlas#127, argus-echo#155).
 
 A named user (``USER proof``, not a numeric uid) must be created by ``useradd`` or ``adduser`` in
-the final stage or a stage it ``FROM``s. The username is that command's only operand, so it is
-last: ``useradd --uid 1000 proof --shell /bin/sh`` does not create ``proof`` (argus-proof#229).
-``--uid 1000``, ``--uid=1000`` and ``-u 1000`` all set the uid; any uid other than 0 counts, and
+the final stage or a stage it ``FROM``s. The command line is read as getopt_long reads it: the
+username is the only operand, and options count on either side of it, so
+``useradd --uid 1000 proof --shell /bin/sh`` creates ``proof`` (#132). ``--uid 1000``,
+``--uid=1000``, ``-u 1000`` and ``--ui 1000`` (a unique prefix of a long option) all set the uid;
+any uid other than 0 counts, and
 ``--system`` with no uid counts (the suite uses 1000, 1001, 8120 and 10001). A comment, a
 ``LABEL`` and a builder stage that the final stage does not ``FROM`` do not count. Official
 library users that already exist in the base image (``node`` on ``node``, ``postgres`` on
@@ -68,11 +70,25 @@ _TAKES_ARG = {
         "-b", "--base-dir", "-c", "--comment", "-d", "--home", "--home-dir", "-e", "--expiredate",
         "-f", "--inactive", "-g", "--gid", "-G", "--groups", "-k", "--skel", "-K", "--key",
         "-p", "--password", "-R", "--root", "-P", "--prefix", "-s", "--shell", "-u", "--uid",
-        "-Z", "--selinux-user",
+        "-Z", "--selinux-user", "--selinux-range",
     },
     "adduser": {
         "-h", "--home", "-g", "--gecos", "-s", "--shell", "-G", "--ingroup", "-u", "--uid",
-        "-k", "--skel", "--conf", "--gid", "--firstuid", "--lastuid",
+        "-k", "--skel", "--conf", "--gid", "--firstuid", "--lastuid", "--firstgid", "--lastgid", "--comment",
+    },
+}
+# Long options that take no value, needed only to tell whether a shortened option is unique
+# (``useradd --u`` could be ``--uid`` or ``--user-group``, and useradd refuses it).
+_LONG_FLAGS = {
+    "useradd": {
+        "--add-subids-for-system", "--badname", "--btrfs-subvolume-home", "--create-home", "--defaults",
+        "--help", "--no-create-home", "--no-log-init", "--no-user-group", "--non-unique", "--system",
+        "--user-group",
+    },
+    "adduser": {
+        "--add-extra-groups", "--allow-all-names", "--allow-bad-names", "--debug", "--disabled-login",
+        "--disabled-password", "--empty-password", "--encrypt-home", "--group", "--help",
+        "--no-create-home", "--quiet", "--system", "--verbose", "--version",
     },
 }
 _UID_OPT = {"useradd": {"-u", "--uid"}, "adduser": {"-u", "--uid"}}
@@ -384,11 +400,28 @@ def _argv(segment: str) -> list[str] | None:
     return argv or None
 
 
+def _long_option(cmd: str, name: str) -> str | None:
+    """The long option *name* stands for, or None when it is a prefix of several.
+
+    getopt_long takes any unique prefix (``--ui`` is ``--uid``). A name that matches no known option is
+    returned as it is, and counts as a flag.
+    """
+    known = {o for o in _TAKES_ARG[cmd] if o.startswith("--")} | _LONG_FLAGS[cmd]
+    if name in known:
+        return name
+    matches = {o for o in known if o.startswith(name)}
+    if cmd == "useradd" and matches == {"--home", "--home-dir"}:  # two spellings of one option
+        return "--home-dir"
+    if len(matches) > 1:
+        return None
+    return matches.pop() if matches else name
+
+
 def _created_in_argv(argv: list[str]) -> tuple[str, str | None] | None:
     """``(username, uid)`` when *argv* is a useradd/adduser whose only operand is the username.
 
-    ``uid`` is the text of ``-u`` / ``--uid``, or None when the command sets no uid. An option
-    after the username (``useradd proof --shell /bin/sh``) is not that form, and returns None.
+    ``uid`` is the text of ``-u`` / ``--uid``, or None when the command sets no uid. Options may come
+    before or after the username, as getopt_long allows; after ``--`` every word is an operand.
     """
     cmd = PurePosixPath(argv[0]).name
     takes = _TAKES_ARG.get(cmd)
@@ -396,7 +429,6 @@ def _created_in_argv(argv: list[str]) -> tuple[str, str | None] | None:
         return None
     uid_opts = _UID_OPT[cmd]
     operands: list[str] = []
-    option_after = False
     uid: str | None = None
     i = 1
     while i < len(argv):
@@ -405,9 +437,10 @@ def _created_in_argv(argv: list[str]) -> tuple[str, str | None] | None:
             operands.extend(argv[i + 1:])
             break
         if tok.startswith("--"):
-            if operands:
-                option_after = True
-            body, eq, inline = tok.partition("=")
+            name, eq, inline = tok.partition("=")
+            body = _long_option(cmd, name)
+            if body is None:
+                return None
             if body in takes:
                 if eq:
                     value = inline
@@ -421,8 +454,6 @@ def _created_in_argv(argv: list[str]) -> tuple[str, str | None] | None:
             i += 1
             continue
         if tok.startswith("-") and tok != "-":
-            if operands:
-                option_after = True
             cluster = tok[1:]
             k = 0
             while k < len(cluster):
@@ -445,7 +476,7 @@ def _created_in_argv(argv: list[str]) -> tuple[str, str | None] | None:
             continue
         operands.append(tok)
         i += 1
-    if option_after or len(operands) != 1:
+    if len(operands) != 1:
         return None
     return operands[0], uid
 
@@ -541,7 +572,7 @@ def problems_text(text: str, path: str) -> list[str]:
     if reason == "uid 0":
         return [f"{path}:{line}: final stage USER {name} is created with uid 0"]
     return [f"{path}:{line}: final stage USER {name} is not created in that stage "
-            f"(useradd or adduser, username as the last operand)"]
+            f"(useradd or adduser, username as the only operand)"]
 
 
 def is_dockerfile(path: Path) -> bool:

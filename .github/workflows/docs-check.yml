@@ -28,7 +28,7 @@ on:
       python-version:
         description: "Python used to import the CLI."
         type: string
-        default: "3.12"
+        default: "3.13"
       allow-pattern:
         description: "Optional regex (Python syntax); a finding is ignored when its line matches it. For known false positives."
         type: string

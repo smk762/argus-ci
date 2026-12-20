@@ -2,8 +2,10 @@
 
 The run scripts are read out of the workflow files and run under bash, so these test the shell that CI runs.
 """
+import os
 import re
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -57,8 +59,6 @@ class CalledCommitScripts(unittest.TestCase):
 
     def run_script(self, var: str, block: str, repo: str, files: list[str]) -> subprocess.CompletedProcess:
         """Run one script-picking block alone, in a tree holding *files*, as *repo*."""
-        import os
-        import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             for f in files:
                 (Path(tmp) / f).parent.mkdir(parents=True, exist_ok=True)
@@ -112,7 +112,6 @@ class SuiteRulesBaseline(unittest.TestCase):
         return next(s for s in wf["jobs"]["suite-rules"]["steps"] if s.get("name") == "The base branch's baseline")["run"]
 
     def run_in(self, root: Path, base_ref: str) -> tuple[subprocess.CompletedProcess, str]:
-        import os
         env_file = root / "github_env"
         env_file.write_text("", encoding="utf-8")
         env = {**os.environ, "BASE_REF": base_ref, "RUNNER_TEMP": str(root), "GITHUB_ENV": str(env_file)}
@@ -145,6 +144,39 @@ class SuiteRulesBaseline(unittest.TestCase):
             self.assertNotEqual(r.returncode, 0)
             self.assertIn("does not resolve", r.stdout)
             self.assertNotIn("BASE_BASELINE", env)
+
+
+class ReleaseNotes(unittest.TestCase):
+    """release-tag.yml: a verified tag gets a GitHub Release whose notes are its CHANGELOG.md section."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+    JOBS = yaml.safe_load((ROOT / ".github/workflows/release-tag.yml").read_text(encoding="utf-8"))["jobs"]
+
+    def notes(self, changelog: str, tag: str) -> tuple[int, str]:
+        step = next(s for s in self.JOBS["github-release"]["steps"] if "notes" in s.get("name", ""))
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
+            run = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, capture_output=True, text=True, timeout=30,
+                                 env={"PATH": os.environ["PATH"], "GITHUB_REF_NAME": tag, "RUNNER_TEMP": d})
+            return run.returncode, (Path(d) / "notes.md").read_text(encoding="utf-8")
+
+    def test_only_a_verified_tag_is_released_and_only_that_job_writes(self):
+        self.assertEqual(self.JOBS["github-release"]["needs"], "signed")
+        self.assertEqual([n for n, j in self.JOBS.items() if "permissions" in j], ["github-release"])
+
+    def test_the_notes_are_that_versions_section(self):
+        log = "# Changelog\n\n## [Unreleased]\n\n- next\n\n## [1.10.0] - 2026-01-02\n\n- ten\n\n## [1.1.0] - 2026-01-01\n\n- one\n"
+        self.assertEqual(self.notes(log, "v1.10.0"), (0, "\n- ten\n\n"))
+        self.assertEqual(self.notes(log, "v1.1.0"), (0, "\n- one\n"))
+
+    def test_a_missing_or_empty_section_fails(self):
+        self.assertEqual(self.notes("## [Unreleased]\n\n- next\n", "v1.4.0")[0], 1)
+        self.assertEqual(self.notes("## [1.4.0] - 2026-01-01\n\n## [1.3.0] - 2026-01-01\n\n- x\n", "v1.4.0")[0], 1)
+
+    def test_every_released_version_has_a_section(self):
+        log = (self.ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
+        for version in ("1.0.0", "1.1.0", "1.2.0", "1.3.0"):
+            self.assertEqual(self.notes(log, f"v{version}")[0], 0, version)
 
 
 if __name__ == "__main__":

@@ -41,7 +41,7 @@ Rows a check enforces (workflow inputs, hygiene, pins, suite rules, ADRs, branch
 - `.github/workflows/docs-check.yml`: the reusable docs check (CLI reference drift, published-docs hygiene).
 - `.github/workflows/suite-rules.yml`: the reusable suite-rules check.
 - `.github/workflows/bombadil.yml`: the reusable Bombadil UI check (static build, served locally). `bombadil-fixture/` + `bombadil-self-test.yml` prove it.
-- `suite.yml`, `suite-rules-self-test.yml`, `bombadil-self-test.yml`, `self-check.yml` and `release-tag.yml` (a `v*` tag must be a `git bolt tag`) are this repo's own CI.
+- `suite.yml`, `suite-rules-self-test.yml`, `bombadil-self-test.yml`, `self-check.yml` and `release-tag.yml` (a `v*` tag must be a `git bolt tag`; it then gets a GitHub Release from CHANGELOG.md) are this repo's own CI.
 - `.bolt/`: git-bolt's `policy`, `pins.lock` (digests of the third-party action pins) and `release-signers` (ADR-0013).
 - `.github/actions/pages-deploy/`: the demo deploy standard (staging from `dev`, production from a `v*` tag, or production from `dev` with `prod-from: dev`). `plan.py` decides where a run deploys and is unit-tested; change the table in the README with it.
 - `.github/actions/indexnow/`: a composite action (not a workflow) that sends a static site's pages to IndexNow after a deploy. Its inputs are a public API like the workflows', but `check_workflows.py` doesn't check them: keep new inputs optional by hand.
@@ -74,6 +74,9 @@ Rows a check enforces (workflow inputs, hygiene, pins, suite rules, ADRs, branch
 - **Before adding or widening a rule**, run it over every repo's `origin/dev`, and record the false positives in the PR.
 
 ## Releasing
+
+Every user-facing PR adds a line under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md). Before tagging, rename that section to
+`[1.MINOR.PATCH] - YYYY-MM-DD` on `dev`: the tag's GitHub Release takes its notes from it, and a tag can't be fixed afterwards.
 
 A backward-compatible release tags `v1.MINOR.PATCH` with `git bolt tag` (signed, [ADR-0013](docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md);
 immutable, what Dependabot bumps consumers' SHA pins to) and fast-forwards `v1` to it ([ADR-0011](docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)). Dry-run

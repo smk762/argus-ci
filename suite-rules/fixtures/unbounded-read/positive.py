@@ -2,8 +2,9 @@
 import tarfile
 import urllib.request
 import zipfile
+from typing import Annotated
 
-from fastapi import FastAPI, Request, UploadFile
+from fastapi import FastAPI, File, Request, UploadFile
 
 app = FastAPI()
 
@@ -34,3 +35,28 @@ def read_tar_member(archive_path: str, name: str) -> bytes:
     with tarfile.open(archive_path) as tf:
         with tf.extractfile(name) as fh:
             return fh.read()
+
+
+@app.post("/optional")
+async def optional_upload(file: UploadFile | None = None) -> int:
+    return len(await file.read()) if file else 0
+
+
+@app.post("/annotated")
+async def annotated_upload(file: Annotated[UploadFile, File()]) -> int:
+    return len(await file.read())
+
+
+def fetch_assigned(url: str) -> bytes:
+    resp = urllib.request.urlopen(url, timeout=10)
+    return resp.read()
+
+
+def zip_assigned(archive_path: str, name: str) -> bytes:
+    zf = zipfile.ZipFile(archive_path)
+    return zf.read(name)
+
+
+def tar_assigned(tf: tarfile.TarFile, name: str) -> bytes:
+    member = tf.extractfile(name)
+    return member.read()

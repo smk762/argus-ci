@@ -17,9 +17,12 @@ rules:
         - "test_*.py"
         - "*_test.py"
         - "conftest.py"
+    # Each focuses on the function's name: a decorated match would otherwise start at the decorator, where a waiver on the
+    # def line doesn't reach and a baseline entry would read `@property`.
     pattern-either:
       # The current UTC time. `_now` / `now` only with no parameters: `_now(cfg)` computes something else.
       - patterns:
+          - focus-metavariable: $F
           - pattern-either:
               - patterns:
                   - pattern-either:
@@ -62,6 +65,7 @@ rules:
                 ...
       # A [0, 1] clamp of one value: the copy cortex replaced answers 1.0 for NaN.
       - patterns:
+          - focus-metavariable: $F
           - pattern-either:
               - pattern: |
                   def $F($X, ...):
@@ -87,6 +91,7 @@ rules:
               regex: ^1(\.0)?$
       # A sha256 hex digest of bytes, text or a file, under a hashing name.
       - patterns:
+          - focus-metavariable: $F
           - pattern-either:
               - pattern: |
                   def $F(...):
@@ -120,6 +125,7 @@ rules:
                 ...
       # An atomic write (temp file, then rename over the target) or a directory fsync.
       - patterns:
+          - focus-metavariable: $F
           - pattern-either:
               - pattern: |
                   def $F(...):
@@ -159,6 +165,7 @@ rules:
       # A boolean env flag under another spelling than cortex-copy's exact `env_flag`. One parameter only: cortex's
       # env_flag has no default, so a copy that takes one isn't a drop-in replacement.
       - patterns:
+          - focus-metavariable: $F
           - pattern: |
               def $F($N):
                 ...

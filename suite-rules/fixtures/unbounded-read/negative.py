@@ -45,3 +45,12 @@ def read_zip_capped(archive_path: str, name: str) -> bytes:
 def read_tar_capped(archive_path: str, name: str) -> bytes:
     with tarfile.open(archive_path) as tf:
         return read_member(tf, name, max_bytes=1 << 20)
+
+
+async def optional_capped(file: UploadFile | None = None) -> bytes:
+    return await file.read(65536) if file else b""
+
+
+def fetch_assigned_bounded(url: str) -> bytes:
+    resp = urllib.request.urlopen(url, timeout=10)
+    return resp.read(65536)

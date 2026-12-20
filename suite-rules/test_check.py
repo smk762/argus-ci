@@ -1,4 +1,5 @@
 """Unit tests for the baseline and ratchet (stdlib unittest; the fixtures prove the rules)."""
+import ast
 import io
 import json
 import os
@@ -683,12 +684,46 @@ class CortexPrivateImport(unittest.TestCase):
         want = [n for n, line in enumerate(text.splitlines(), 1) if "argus_cortex" in line]
         self.assertEqual(sorted({h.line for h in self.scan({"app.py": text})}), want)
 
+    def test_each_private_name_in_a_list_over_several_lines_is_its_own_hit(self):
+        text = ("from argus_cortex.net import (\n    plaintext_credential_host,\n    _opener,\n"
+                "    _kept,  # nosemgrep: cortex-private-import until cortex 0.24\n    _new as new,\n)\n")
+        self.assertEqual([(h.line, h.text) for h in self.scan({"app.py": text})], [(3, "_opener,"), (5, "_new as new,")])
+
     def test_cortex_itself_and_a_reasoned_exemption_are_left_alone(self):
         line = "from argus_cortex.moderation._http import post_json"
         hits = self.scan({"src/argus_cortex/moderation/ocr.py": line + "\n",
                           "kept.py": line + "  # nosemgrep: cortex-private-import until cortex 0.24\n",
                           "app.py": line + "\n"})
         self.assertEqual([h.path for h in hits], ["app.py"])
+
+
+@unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+class CortexUtilCopyDecorated(unittest.TestCase):
+    def test_the_hit_and_its_waiver_are_on_the_def_line(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "cortex-util-copy")
+        method = "    @staticmethod\n    @lru_cache\n    def sha256_file(path):{}\n        return hashlib.sha256(path.read_bytes()).hexdigest()\n"
+        with tempfile.TemporaryDirectory() as d:
+            for name, waiver in (("app.py", ""), ("kept.py", "  # nosemgrep: cortex-util-copy its own chunk size")):
+                Path(d, name).write_text("import hashlib\nfrom functools import lru_cache\nclass A:\n" + method.format(waiver))
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual([(h.path, h.text) for h in hits], [("app.py", "def sha256_file(path):")])
+
+
+@unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+class EveryPositiveCase(unittest.TestCase):
+    """The positive fixture passes on one hit, so these hold each function in it."""
+
+    def test_each_function_in_the_positive_fixture_is_a_hit(self):
+        for rule_id in ("subprocess-timeout", "unbounded-read"):
+            rule = next(r for r in check.load_rules()[0] if r.id == rule_id)
+            text = (check.HERE / "fixtures" / rule_id / "positive.py").read_text()
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, "app.py").write_text(text)
+                lines = {h.line for h in check.run_semgrep([rule], Path(d), [])}
+            for fn in ast.parse(text).body:
+                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    with self.subTest(rule=rule_id, function=fn.name):
+                        self.assertTrue(lines & set(range(fn.lineno, fn.end_lineno + 1)))
 
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")

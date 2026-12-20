@@ -32,9 +32,12 @@ rules:
               - pattern: from $M import $X as $A
           - metavariable-regex:
               metavariable: $M
-              regex: ^argus_cortex(\.\w+)*$
+              regex: ^argus_cortex(\.(?!_)\w+)*$
           - metavariable-regex:
               metavariable: $X
               regex: ^_(?!_)\w+$
+          # The name, not the statement: in a list over several lines each private name is its own hit, so one added to
+          # a baselined import is still new
+          - focus-metavariable: $X
       - pattern: importlib.import_module("=~/^argus_cortex(\.\w+)*\._(?!_)\w+/")
       - pattern: __import__("=~/^argus_cortex(\.\w+)*\._(?!_)\w+/")

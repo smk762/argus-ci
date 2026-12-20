@@ -14,7 +14,7 @@ on:
       python-versions:
         description: "JSON array of Python versions for the test matrix."
         type: string
-        default: '["3.11", "3.12", "3.13"]'
+        default: '["3.12", "3.13"]'
       test-extras:
         description: 'Extras installed for tests, e.g. "dev" or "dev,server,cli".'
         type: string

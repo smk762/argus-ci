@@ -119,7 +119,7 @@ class PastMistakes(unittest.TestCase):
         fails = sorted(FIXTURES.glob("fail-*.Dockerfile"))
         passes = sorted(FIXTURES.glob("pass-*.Dockerfile"))
         self.assertEqual(len(fails), 10, [p.name for p in fails])
-        self.assertEqual(len(passes), 12, [p.name for p in passes])
+        self.assertEqual(len(passes), 13, [p.name for p in passes])
         for path in fails:
             found = problems_text(path.read_text(encoding="utf-8"), path.name)
             self.assertEqual(len(found), 1, (path.name, found))
@@ -152,14 +152,32 @@ class PastMistakes(unittest.TestCase):
             self.assertEqual(final_user(text)[0], "proof")
             self.assertIn("not created", problems_text(text, name)[0])
 
-    def test_the_username_has_to_be_useradds_last_operand(self):
-        text = (FIXTURES / "fail-name-not-last.Dockerfile").read_text(encoding="utf-8")
-        self.assertEqual(created_users("RUN useradd --uid 1000 proof --shell /bin/sh"), [])
-        self.assertIn("not created", problems_text(text, "D")[0])
-        self.assertEqual(created_users("RUN useradd -u 1000 proof"), [("proof", "1000")])
-        self.assertEqual(created_users("RUN useradd --uid=1000 proof"), [("proof", "1000")])
-        self.assertEqual(created_users("RUN useradd --uid 1000 proof"), [("proof", "1000")])
-        self.assertEqual(created_users("RUN useradd -u1000 proof"), [("proof", "1000")])
+    def test_options_count_on_either_side_of_the_username(self):
+        # #132: checked against shadow useradd (node:26-slim), Debian adduser and BusyBox adduser (node:22-alpine).
+        for command in (
+            "useradd --uid 1000 proof", "useradd --uid=1000 proof", "useradd -u 1000 proof", "useradd -u1000 proof",
+            "useradd -mu 1000 proof", "useradd --uid 1000 proof --shell /bin/sh", "useradd proof -m -u 1000",
+            "useradd --ui 1000 proof --she /bin/sh", "useradd --uid 1000 -- proof",
+            "adduser proof -D -u 1000 -s /bin/sh", "adduser -D --ui 1000 proof",
+            "adduser --system --uid 1000 proof --shell /bin/sh",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(created_users("RUN " + command), [("proof", "1000")])
+
+    def test_a_command_the_tool_refuses_or_that_names_another_user_creates_nothing(self):
+        for command in (
+            "useradd --u 1000 proof",  # --uid or --user-group: useradd refuses it
+            "useradd proof extra", "useradd --uid 1000 --comment proof", "useradd proof --shell",
+            "useradd -- proof --uid 1000", "adduser proof wheel",  # adds an existing user to a group
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(created_users("RUN " + command), [])
+        self.assertEqual(created_users("RUN useradd other --comment proof"), [("other", None)])
+
+    def test_uid_zero_after_the_username_or_abbreviated_is_root(self):
+        for command in ("useradd proof --uid 0", "useradd proof -ou0", "useradd --ui 0 proof"):
+            with self.subTest(command=command):
+                self.assertIn("uid 0", problems_text(f"FROM debian\nRUN {command}\nUSER proof\n", "D")[0])
 
     def test_a_builder_stage_useradd_does_not_create_the_final_user(self):
         text = (FIXTURES / "fail-builder-useradd.Dockerfile").read_text(encoding="utf-8")

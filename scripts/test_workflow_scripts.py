@@ -175,7 +175,7 @@ class ReleaseNotes(unittest.TestCase):
 
     def test_every_released_version_has_a_section(self):
         log = (self.ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
-        for version in ("1.0.0", "1.1.0", "1.2.0", "1.3.0"):
+        for version in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"):
             self.assertEqual(self.notes(log, f"v{version}")[0], 0, version)
 
 

@@ -210,6 +210,19 @@ severity = "LOW"
 message = "This is a local copy of a utility argus-cortex ships (timestamps.utc_now / utc_now_iso, numeric.clamp01, hashing.sha256_hex / sha256_file / sha256_cached, fs.write_atomic / fsync_dir, server.env_flag). Import it from argus_cortex instead."
 
 [[rules]]
+id = "cortex-private-import"
+class = "data_integrity"
+# A private module or name of argus_cortex (`moderation._http`, `_opener`) carries no promise: cortex may rename it in
+# a patch release, and its callers find out when they bump the pin. What several repos need belongs in cortex's public
+# API. Only argus_cortex is covered: it is the one package the suite shares as a library. The scan skips tests, like
+# every rule here, and it sees imports, not an attribute read off an imported module (`cortex_net._opener`). Its own
+# rule, so its hits may enter a baseline once. A convention: its hits are not findings.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "This imports a private module or name of argus_cortex, which a release may change without notice. Import a public name; if cortex has none, make it public in argus-cortex rather than copying it."
+
+[[rules]]
 id = "service-peer-label"
 class = "unhandled_error"
 # The suite's service directory (argus-cortex#212): argus-iris lists a container by its `argus.peer`

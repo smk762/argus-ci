@@ -1,0 +1,40 @@
+rules:
+  - id: cortex-private-import
+    languages: [python]
+    severity: WARNING
+    message: >-
+      This imports a private part of argus-cortex (a module or name that starts with one underscore), which a cortex
+      release may change or remove without notice. Import a public name instead. If cortex has none, make it public in
+      argus-cortex and import that, rather than copying the code here.
+    metadata:
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude:
+        - "argus_cortex/"
+        - "test_*.py"
+        - "*_test.py"
+        - "conftest.py"
+    # A private part is `_x`, never a dunder (`__version__`). The alias doesn't matter, only the name imported.
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: from $M import $X
+              - pattern: from $M import $X as $A
+              - pattern: from $M import *
+              - pattern: import $M
+              - pattern: import $M as $A
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^argus_cortex(\.\w+)*\._(?!_)\w+(\.\w+)*$
+      - patterns:
+          - pattern-either:
+              - pattern: from $M import $X
+              - pattern: from $M import $X as $A
+          - metavariable-regex:
+              metavariable: $M
+              regex: ^argus_cortex(\.\w+)*$
+          - metavariable-regex:
+              metavariable: $X
+              regex: ^_(?!_)\w+$
+      - pattern: importlib.import_module("=~/^argus_cortex(\.\w+)*\._(?!_)\w+/")
+      - pattern: __import__("=~/^argus_cortex(\.\w+)*\._(?!_)\w+/")

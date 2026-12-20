@@ -667,6 +667,31 @@ def _semgrep_available() -> bool:
 
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+class CortexPrivateImport(unittest.TestCase):
+    """The positive fixture passes on one hit, so this holds every import shape in it."""
+
+    def scan(self, files: dict[str, str]) -> list[check.Hit]:
+        rule = next(r for r in check.load_rules()[0] if r.id == "cortex-private-import")
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in files.items():
+                Path(d, name).parent.mkdir(parents=True, exist_ok=True)
+                Path(d, name).write_text(text)
+            return check.run_semgrep([rule], Path(d), [])
+
+    def test_every_import_in_the_positive_fixture_is_a_hit(self):
+        text = (check.HERE / "fixtures" / "cortex-private-import" / "positive.py").read_text()
+        want = [n for n, line in enumerate(text.splitlines(), 1) if "argus_cortex" in line]
+        self.assertEqual(sorted({h.line for h in self.scan({"app.py": text})}), want)
+
+    def test_cortex_itself_and_a_reasoned_exemption_are_left_alone(self):
+        line = "from argus_cortex.moderation._http import post_json"
+        hits = self.scan({"src/argus_cortex/moderation/ocr.py": line + "\n",
+                          "kept.py": line + "  # nosemgrep: cortex-private-import until cortex 0.24\n",
+                          "app.py": line + "\n"})
+        self.assertEqual([h.path for h in hits], ["app.py"])
+
+
+@unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
 class TaintFixtures(unittest.TestCase):
     """The taint rules against their fixtures: each positive file is one bypass the sanitizers must not clear."""
 

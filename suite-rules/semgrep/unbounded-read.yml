@@ -41,6 +41,20 @@ rules:
                 - UploadFile
                 - fastapi.UploadFile
                 - starlette.datastructures.UploadFile
+      # metavariable-type reads a bare UploadFile only, not `UploadFile | None` or `Annotated[UploadFile, File()]`.
+      # `def` here covers `async def` too; an `async def` pattern misses a decorated handler
+      - patterns:
+          - pattern: await $U.read()
+          - pattern-either:
+              - pattern-inside: |
+                  def $FUNC(..., $U: $TYPE, ...):
+                    ...
+              - pattern-inside: |
+                  def $FUNC(..., $U: $TYPE = $DEFAULT, ...):
+                    ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: (?s)(.*\W)?UploadFile\b.*
       # 3. Unbounded HTTP response body read from urlopen
       - pattern: urllib.request.urlopen(...).read()
       - pattern: urlopen(...).read()
@@ -59,6 +73,15 @@ rules:
               with $MOD.urlopen(...) as $RESP:
                 ...
           - pattern: $RESP.read()
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RESP = urllib.request.urlopen(...)
+                  ...
+              - pattern-inside: |
+                  $RESP = $MOD.urlopen(...)
+                  ...
+          - pattern: $RESP.read()
       # 4. Unbounded archive member read (ZipFile.read / TarFile.extractfile().read)
       - patterns:
           - pattern-inside: |
@@ -70,7 +93,17 @@ rules:
               with ZipFile(...) as $ZF:
                 ...
           - pattern: $ZF.read(...)
+      - patterns:
+          - pattern-inside: |
+              $ZF = zipfile.ZipFile(...)
+              ...
+          - pattern: $ZF.read(...)
       - pattern: $TF.extractfile(...).read()
+      - patterns:
+          - pattern-inside: |
+              $FH = $TF.extractfile(...)
+              ...
+          - pattern: $FH.read()
       - patterns:
           - pattern-inside: |
               with $TF.extractfile(...) as $FH:

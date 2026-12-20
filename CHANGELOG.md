@@ -14,10 +14,13 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-21
+
 ### Added
 
 - Suite rule `inter-path-join` (`path_traversal`): a path built from data and joined under a root in another function
-  of the same module, which `data-path-join` cannot see (#135).
+  of the same module, which `data-path-join` cannot see (#135). A resolved path checked against the root
+  (`is_relative_to`, `relative_to`, `root not in p.parents`) and `p.with_name(p.name + ".tmp")` are accepted.
 - Suite rule `unbounded-read` (`unbounded_resource`): a request body, upload, URL response or archive member read with
   no size cap (#136).
 - Suite rule `subprocess-timeout` (`missing_timeout`): a wait on a child process with no timeout (#138).
@@ -118,7 +121,8 @@ The first immutable release tag. Before it, callers could only follow the moving
 - A reusable workflow reads its scripts from the commit it was called at, so a caller can pin argus-ci by SHA
   ([ADR-0011](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
 
-[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.3.0...dev
+[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.4.0...dev
+[1.4.0]: https://github.com/smk762/argus-ci/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/smk762/argus-ci/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/smk762/argus-ci/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/smk762/argus-ci/compare/v1.0.0...v1.1.0

@@ -5,6 +5,8 @@ name: release-tag
 # This catches a release tagged with plain `git tag`. It reads the signers file from the tagged commit, so it proves
 # the tag is well formed, not who pushed it: a consumer's own `git bolt verify pins`, with its own copy of the
 # signers file, is the check a swapped commit cannot pass.
+# A tag that verifies then gets a GitHub Release, with its CHANGELOG.md section as the notes. The moving `v1` tag does
+# not match the trigger, so it never gets one.
 
 on:
   push:
@@ -41,3 +43,33 @@ jobs:
         run: |
           git config gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/release-signers"
           git bolt verify tag "$TAG" --tree-only
+
+  github-release:
+    needs: signed
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the Release; no other job can write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The same extraction as argus-pkg-template's release.yml.
+      - name: Take the release notes from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v head="## [${version}]" 'index($0, head) == 1 {found = 1; next} found && /^## \[/ {exit} found' \
+            CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          if ! grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"; then
+            echo "::error::CHANGELOG.md has no section for ${version}"
+            exit 1
+          fi
+      - name: Create or update the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" >/dev/null 2>&1; then # a re-run, or a Release made by hand
+            gh release edit "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          fi

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_image_latest import main, problems, tag_triggered  # noqa: E402
+from check_image_latest import _dash_only, main, problems, tag_triggered  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "image-latest"
 ROOT = Path(__file__).resolve().parent.parent
@@ -135,6 +135,34 @@ class ImageLatest(unittest.TestCase):
 
     def test_this_repo_has_nothing_to_flag(self):
         self.assertEqual(main(["check", str(ROOT)]), 0)
+
+    def test_inline_on_requires_real_tags_key(self):
+        for non_tag in (
+            "on: {push: {tags-ignore: ['v*']}}\n",
+            "on: {push: {branches: [release-tags]}}\n",
+        ):
+            self.assertFalse(tag_triggered(non_tag), non_tag)
+            text = _tags("            type=raw,value=latest\n", on=non_tag)
+            self.assertEqual(problems(text, "w.yml"), [], non_tag)
+        for is_tag in (
+            "on: {push: {tags: ['v*']}}\n",
+            "on: {push: {branches: [main], tags: ['v*']}}\n",
+            "on: {push: {'tags': ['v*']}}\n",
+            'on: {push: {"tags": ["v*"]}}\n',
+        ):
+            self.assertTrue(tag_triggered(is_tag), is_tag)
+
+    def test_string_false_comparison_is_not_dash_only_guard(self):
+        for enable in (
+            "${{ contains(github.ref_name, '-') == 'false' }}",
+            '${{ contains(github.ref_name, "-") == "false" }}',
+        ):
+            self.assertFalse(_dash_only(enable), enable)
+            text = _tags(f"            type=raw,value=latest,enable={enable}\n")
+            found = problems(text, "w.yml")
+            self.assertEqual(len(found), 1, enable)
+            self.assertIn("not sure", found[0], enable)
+            self.assertNotIn("dash check", found[0], enable)
 
     def test_a_missing_path_fails(self):
         self.assertEqual(main(["check", str(FIXTURES / "no-such.yml")]), 2)

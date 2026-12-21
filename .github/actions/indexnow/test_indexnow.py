@@ -87,7 +87,7 @@ class Submit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "urls.txt"
             f.write_text("\n".join(f"https://ex.com/p{i}" for i in range(n_urls)) + "\n")
-            with mock.patch.object(indexnow.urllib.request, "urlopen", urlopen), \
+            with mock.patch.object(indexnow._OPENER, "open", urlopen), \
                  mock.patch.object(indexnow.time, "sleep", lambda s: None):
                 return indexnow.submit("https://ex.com", "k" * 8, f), posts
 
@@ -118,24 +118,83 @@ class Submit(unittest.TestCase):
 
         def boom(req, timeout):
             raise ConnectionResetError(104, "reset")
-        with mock.patch.object(indexnow.urllib.request, "urlopen", boom):
+        with mock.patch.object(indexnow._OPENER, "open", boom):
             self.assertIsNone(indexnow._get("https://ex.com/k.txt"))
 
     def test_post_refuses_an_endpoint_that_is_not_http(self):
         from unittest import mock
         for endpoint in ("file:///etc/passwd", "ftp://ex.com/indexnow", "data:,x", ""):
             with self.subTest(endpoint), mock.patch.object(indexnow, "ENDPOINT", endpoint), \
-                 mock.patch.object(indexnow.urllib.request, "urlopen", return_value=_Resp(200)) as urlopen:
+                 mock.patch.object(indexnow._OPENER, "open", return_value=_Resp(200)) as opener_open:
                 self.assertFalse(indexnow._post("https://ex.com", "k" * 8, "https://ex.com/k.txt", ["https://ex.com/"]))
-                urlopen.assert_not_called()
+                opener_open.assert_not_called()
+
+    def test_get_caps_response_size(self):
+        import http.server
+        import threading
+
+        bodies = {
+            "/big.txt": b"k" * 8 + b" " * 8192 + b"junk",
+            "/ok.txt": b"abcdefgh\n",
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = bodies[self.path]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.assertIsNone(indexnow._get(f"http://127.0.0.1:{port}/big.txt"))
+            self.assertEqual(indexnow._get(f"http://127.0.0.1:{port}/ok.txt"), "abcdefgh\n")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_post_refuses_non_http_redirect(self):
+        import http.server
+        import threading
+        from unittest import mock
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header("Location", "ftp://127.0.0.1:1/secret")
+                self.end_headers()
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.object(indexnow, "ENDPOINT", f"http://127.0.0.1:{port}/indexnow"), \
+                 mock.patch.object(indexnow.urllib.request.FTPHandler, "ftp_open",
+                                   side_effect=AssertionError("ftp_open must not be called")) as ftp_open:
+                self.assertFalse(indexnow._post("https://ex.com", "k" * 8, "https://ex.com/k.txt", ["https://ex.com/"]))
+                ftp_open.assert_not_called()
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class _Resp:
     def __init__(self, status, body=b""):
         self.status, self.body = status, body
 
-    def read(self):
-        return self.body
+    def read(self, n=-1):
+        return self.body if n < 0 else self.body[:n]
 
     def __enter__(self):
         return self

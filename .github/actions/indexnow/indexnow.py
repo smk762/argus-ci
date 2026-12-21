@@ -27,6 +27,7 @@ from urllib.parse import urljoin, urlsplit
 
 ENDPOINT = "https://api.indexnow.org/indexnow"
 MAX_URLS = 10_000  # IndexNow's per-request limit: submit sends batches of this size
+MAX_KEY_BYTES = 4096  # IndexNow keys are 8-128 ASCII chars; caps oversized responses or SPA fallbacks
 # urlopen does not wrap every failure: a dropped connection while reading the status line is an http.client error or
 # an OSError (ConnectionResetError, RemoteDisconnected). Any of them is "not sent", never a crashed step.
 NET_ERRORS = (OSError, http.client.HTTPException)
@@ -86,13 +87,40 @@ def urls(root: Path, site: str) -> list[str]:
     return sorted(found)
 
 
+class _HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme.lower() not in ("http", "https"):
+            raise urllib.error.URLError(f"refusing redirect to non-http(s) scheme: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_http_opener() -> urllib.request.OpenerDirector:
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        _HttpOnlyRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.HTTPDefaultErrorHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+_OPENER = _build_http_opener()
+
+
 def _get(url: str) -> str | None:
     # urlopen also opens file: and ftp:. IndexNow only ever fetches http(s).
     if urlsplit(url).scheme not in ("http", "https"):
         return None
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "argus-ci-indexnow"}), timeout=15) as r:
-            return r.read().decode("utf-8", "replace")
+        with _OPENER.open(urllib.request.Request(url, headers={"User-Agent": "argus-ci-indexnow"}), timeout=15) as r:
+            data = r.read(MAX_KEY_BYTES + 1)
+            if len(data) > MAX_KEY_BYTES:
+                return None
+            return data.decode("utf-8", "replace")
     except NET_ERRORS:  # URLError and TimeoutError are OSErrors
         return None
 
@@ -134,7 +162,7 @@ def _post(site: str, key: str, key_url: str, batch: list[str]) -> bool:
     req = urllib.request.Request(ENDPOINT, data=body, method="POST",
                                  headers={"Content-Type": "application/json; charset=utf-8"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with _OPENER.open(req, timeout=30) as r:
             status = r.status
     except urllib.error.HTTPError as e:
         status = e.code

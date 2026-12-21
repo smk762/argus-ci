@@ -359,9 +359,10 @@ class Generate(unittest.TestCase):
         import re
         raising, predicate = re.compile(_generate.RAISING_VALIDATOR), re.compile(_generate.PREDICATE)
         for name in ("re.match", "fnmatch", "log_check", "shallow_copy", "checksum", "subprocess.check_output",
-                     "require", "ensure_dir", "safely_log"):
+                     "require", "ensure_dir", "safely_log",
+                     "argus_cortex.fs.safe_join", "safe_name", "safe_join", "safe_path"):
             self.assertFalse(raising.match(name) or predicate.match(name), name)
-        for name in ("validate_name", "argus_cortex.fs.safe_join", "safe_name", "get_or_404", "ensure_within_root"):
+        for name in ("validate_name", "get_or_404", "ensure_within_root"):
             self.assertTrue(raising.match(name), name)
         for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root"):
             self.assertTrue(predicate.match(name), name)
@@ -754,6 +755,59 @@ class TaintFixtures(unittest.TestCase):
             Path(d, "app.py").write_text(code)
             hits = check.run_semgrep([rule], Path(d), [])
         self.assertEqual(sorted(h.line for h in hits), [11, 12, 13, 14, 15, 16])
+
+    def test_url_rule_does_not_trust_name_only_safe_join_or_safe_name(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-url-outbound")
+        code = (
+            "import requests\nfrom fastapi import FastAPI\n\napp = FastAPI()\nBASE = 'https://ex.com'\n\n\n"
+            "@app.get('/a')\ndef a(url: str):\n    safe_join(BASE, url)\n    requests.get(url)\n\n"
+            "@app.get('/b')\ndef b(url: str):\n    safe_name(url)\n    requests.get(url)\n\n"
+            "@app.get('/c')\ndef c(url: str):\n    safe_path(url)\n    requests.get(url)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [11, 16, 21])
+
+    def test_hardlink_to_and_symlink_to_taint_receiver(self):
+        code = (
+            "import json\nfrom pathlib import Path\nfrom fastapi import FastAPI\n\n"
+            "app = FastAPI()\nROOT = Path('/srv')\nSAFE_TARGET = Path('/srv/ok')\n\n\n"
+            "@app.post('/l')\ndef link(name: str):\n"
+            "    p = ROOT / name\n    p.hardlink_to(SAFE_TARGET)\n    p.symlink_to(SAFE_TARGET)\n\n"
+            "def data_link(text: str):\n"
+            "    p = ROOT / json.loads(text)['name']\n    p.hardlink_to(SAFE_TARGET)\n    p.symlink_to(SAFE_TARGET)\n"
+        )
+        rules = {r.id: r for r in check.load_rules()[0]}
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            req_hits = check.run_semgrep([rules["request-path-to-fs"]], Path(d), [])
+            data_hits = check.run_semgrep([rules["data-path-join"]], Path(d), [])
+        self.assertEqual(sorted(h.line for h in req_hits), [13, 14])
+        self.assertEqual(sorted(h.line for h in data_hits), [18, 19])
+
+    def test_allowlist_body_cancelled_by_other_rebindings(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "from pathlib import Path\nfrom fastapi import FastAPI\n\n"
+            "app = FastAPI()\nALLOWED = {'a', 'b'}\nROOT = Path('/srv')\n\n"
+            "@app.get('/aug')\ndef aug(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        name += other\n        open(ROOT / name)\n\n"
+            "@app.get('/t1')\ndef t1(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        name, _ = (other, '')\n        open(ROOT / name)\n\n"
+            "@app.get('/t2')\ndef t2(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        _, name = ('', other)\n        open(ROOT / name)\n\n"
+            "@app.get('/for')\ndef fl(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        for name in [other]:\n            open(ROOT / name)\n\n"
+            "@app.get('/with')\ndef wm(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        with other as name:\n            open(ROOT / name)\n\n"
+            "@app.get('/wal')\ndef wal(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        if (name := other):\n            open(ROOT / name)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [12, 18, 24, 30, 36, 42])
 
     def test_only_argus_cortex_fs_clears_a_data_path(self):
         # The same call clears the value when it is cortex's and nothing when it is a local function of that name.

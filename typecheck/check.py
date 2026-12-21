@@ -31,6 +31,8 @@ from pathlib import Path
 MYPY = "2.4.1"
 BASELINE = ".typecheck-baseline.txt"
 DEFAULT_PATHS = ["src/"]
+MYPY_TIMEOUT = 600
+GIT_TIMEOUT = 60
 
 
 def normalize(path: str) -> str:
@@ -73,8 +75,8 @@ def run_mypy(root: Path, paths: list[str]) -> tuple[int, str]:
             "--no-color-output", *paths]
     try:
         done = subprocess.run(argv, cwd=root, capture_output=True, text=True, encoding="utf-8",
-                              errors="replace", check=False)
-    except OSError as exc:
+                              errors="replace", check=False, timeout=MYPY_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"cannot run mypy: {exc}") from exc
     # Checked first: `python -m mypy` with no mypy exits 1, the same code as "type errors found".
     if "No module named mypy" in done.stderr:
@@ -92,8 +94,13 @@ def judge(errors: dict[str, list[str]], baseline: set[str]) -> tuple[list[str], 
 
 
 def lint(root: Path, paths: list[str]) -> int:
+    resolved_root = root.resolve()
     for p in paths:
-        if not (root / p).exists():
+        target = (resolved_root / p).resolve()
+        if not target.is_relative_to(resolved_root):
+            print(f"error: {p} escapes {root}; set typecheck-paths within the repository", file=sys.stderr)
+            return 2
+        if not target.exists():
             print(f"error: {p} does not exist under {root}; set typecheck-paths", file=sys.stderr)
             return 2
     base_file = root / BASELINE
@@ -130,11 +137,11 @@ def file_at(root: Path, ref: str, path: str) -> str | None:
     """
     _ref(ref)
     show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", check=False)
+                          encoding="utf-8", errors="replace", check=False, timeout=GIT_TIMEOUT)
     if show.returncode == 0:
         return show.stdout
     resolved = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-                              capture_output=True, check=False)
+                              capture_output=True, check=False, timeout=GIT_TIMEOUT)
     if resolved.returncode != 0:
         raise ValueError(f"cannot resolve {ref!r} in {root}")
     return None

@@ -112,6 +112,18 @@ class Scan(unittest.TestCase):
     def test_a_nested_agents_file_is_not_the_stub(self):
         self.assertEqual(_repo({"docs/AGENTS.md": "not the root stub\n"}), [])
 
+    def test_scan_does_not_read_stub_symlink_escaping_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            outside = parent / "outside.md"
+            outside.write_text("# nosemgrep: agent-instruction-owners bypass\n", encoding="utf-8")
+            root = parent / "repo"
+            root.mkdir()
+            (root / "AGENTS.md").symlink_to(outside)
+            hits = codeowners_stubs.scan(root, [], (), "agent-instruction-owners")
+            self.assertEqual(len(hits), 1, hits)
+            self.assertEqual(hits[0][0], "AGENTS.md")
+
 
 if __name__ == "__main__":
     unittest.main()

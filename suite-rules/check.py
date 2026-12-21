@@ -111,9 +111,16 @@ def _cmd(env: str, default: str) -> list[str]:
     return shlex.split(os.environ.get(env) or default)
 
 
+TOOL_TIMEOUT = 600
+
+
 def _line(root: Path, rel: str, n: int) -> str:
     try:
-        lines = (root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+        resolved_root = root.resolve()
+        target = (resolved_root / rel).resolve()
+        if not target.is_relative_to(resolved_root):
+            return ""
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return ""
     return " ".join(lines[n - 1].split()) if 0 < n <= len(lines) else ""
@@ -131,7 +138,8 @@ def run_ruff(rules: list[Rule], root: Path, paths: list[str], *, exclude: tuple[
            "--select", ",".join(sorted(by_code))]
     if exclude:
         cmd += ["--extend-exclude", ",".join(exclude)]
-    r = subprocess.run([*cmd, *_targets(root, paths)], cwd=root, capture_output=True, text=True, check=False)
+    r = subprocess.run([*cmd, *_targets(root, paths)], cwd=root, capture_output=True, text=True, check=False,
+                       timeout=TOOL_TIMEOUT)
     if r.returncode != 0:
         raise RuntimeError(f"ruff failed: {r.stderr.strip()[:500]}")
     hits = []
@@ -166,7 +174,8 @@ def run_semgrep(rules: list[Rule], root: Path, paths: list[str], *, exclude: tup
         cmd += ["--config", str(r.semgrep_config)]
     for e in exclude:
         cmd += ["--exclude", e]
-    r = subprocess.run([*cmd, *_targets(root, paths)], cwd=root, capture_output=True, text=True, check=False)
+    r = subprocess.run([*cmd, *_targets(root, paths)], cwd=root, capture_output=True, text=True, check=False,
+                       timeout=TOOL_TIMEOUT)
     # Without --error semgrep exits 0 whatever it finds, and a crash (a Python traceback) exits 1 with no JSON,
     # so an exit code alone can't tell "no hits" from "never ran": a run counts only with its JSON report.
     try:

@@ -193,6 +193,38 @@ class Workflow(unittest.TestCase):
         self.assertEqual(step["env"]["COV_FAIL_UNDER"], "${{ inputs.cov-fail-under }}")
         self.assertIn('if [ "$COV_FAIL_UNDER" != 0 ]', step["run"])
 
+    def test_lint_refuses_path_escaping_root(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            root = parent / "repo"
+            sibling = parent / "sibling"
+            root.mkdir()
+            sibling.mkdir()
+            with mock.patch.object(check, "run_mypy") as run_mypy:
+                self.assertEqual(check.lint(root, ["../sibling"]), 2)
+                self.assertEqual(check.lint(root, [str(sibling)]), 2)
+                run_mypy.assert_not_called()
+
+    def test_run_mypy_passes_timeout(self):
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seen = []
+
+            def fake_run(argv, **kwargs):
+                seen.append(kwargs.get("timeout"))
+                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 0)
+
+            with mock.patch.object(check.subprocess, "run", fake_run):
+                with self.assertRaises(ValueError):
+                    check.run_mypy(Path(tmp), ["src/"])
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], (int, float))
+        self.assertGreater(seen[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -886,5 +886,31 @@ class ServiceDirectory(unittest.TestCase):
         self.assertEqual(self.hits({"engines/widget/server.py": guard}), [])
 
 
+class PathAndTimeout(unittest.TestCase):
+    def test_line_refuses_path_escaping_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            outside = parent / "outside.txt"
+            outside.write_text("SECRET\n", encoding="utf-8")
+            root = parent / "repo"
+            root.mkdir()
+            (root / "link.py").symlink_to(outside)
+            self.assertEqual(check._line(root, "../outside.txt", 1), "")
+            self.assertEqual(check._line(root, "link.py", 1), "")
+
+    def test_run_ruff_passes_timeout(self):
+        import subprocess
+        from unittest import mock
+
+        rule = next(r for r in check.load_rules()[0] if r.tool == "ruff")
+        fake = subprocess.CompletedProcess([], 0, "[]", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, "run", return_value=fake) as run_mock:
+                check.run_ruff([rule], Path(tmp), [])
+        timeout = run_mock.call_args.kwargs.get("timeout")
+        self.assertIsInstance(timeout, (int, float))
+        self.assertGreater(timeout, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

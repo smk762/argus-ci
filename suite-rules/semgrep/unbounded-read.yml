@@ -1,0 +1,111 @@
+rules:
+  - id: unbounded-read
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Outside data (a request body, upload, HTTP response, or archive member) is read into memory
+      with no byte cap. Use argus_cortex.limits (read_body / BodyCap, read_upload, read_response,
+      read_member) or argus_cortex.net.fetch, or pass an explicit size cap to .read(n). If a route
+      is already wrapped in argus_cortex.server.BodyCap or bounded by design, mark the line with a
+      reasoned `# nosemgrep: unbounded-read`.
+    metadata:
+      class: unbounded_resource
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude:
+        - "tests/"
+        - "test_*.py"
+        - "*_test.py"
+        - "conftest.py"
+        - "src/argus_cortex/limits.py"
+    pattern-either:
+      # 1. Unbounded request body in a route handler
+      - patterns:
+          - pattern-inside: |
+              @$APP.$METHOD(...)
+              async def $FUNC(...):
+                ...
+          - metavariable-regex:
+              metavariable: $METHOD
+              regex: ^(post|put|patch|delete|api_route|route)$
+          - pattern: await $REQ.body()
+          - metavariable-regex:
+              metavariable: $REQ
+              regex: ^(request|req)$
+      # 2. Unbounded UploadFile.read() with no size cap
+      - patterns:
+          - pattern: await $U.read()
+          - metavariable-type:
+              metavariable: $U
+              types:
+                - UploadFile
+                - fastapi.UploadFile
+                - starlette.datastructures.UploadFile
+      # metavariable-type reads a bare UploadFile only, not `UploadFile | None` or `Annotated[UploadFile, File()]`.
+      # `def` here covers `async def` too; an `async def` pattern misses a decorated handler
+      - patterns:
+          - pattern: await $U.read()
+          - pattern-either:
+              - pattern-inside: |
+                  def $FUNC(..., $U: $TYPE, ...):
+                    ...
+              - pattern-inside: |
+                  def $FUNC(..., $U: $TYPE = $DEFAULT, ...):
+                    ...
+          - metavariable-regex:
+              metavariable: $TYPE
+              regex: (?s)(.*\W)?UploadFile\b.*
+      # 3. Unbounded HTTP response body read from urlopen
+      - pattern: urllib.request.urlopen(...).read()
+      - pattern: urlopen(...).read()
+      - patterns:
+          - pattern-inside: |
+              with urllib.request.urlopen(...) as $RESP:
+                ...
+          - pattern: $RESP.read()
+      - patterns:
+          - pattern-inside: |
+              with urlopen(...) as $RESP:
+                ...
+          - pattern: $RESP.read()
+      - patterns:
+          - pattern-inside: |
+              with $MOD.urlopen(...) as $RESP:
+                ...
+          - pattern: $RESP.read()
+      - patterns:
+          - pattern-either:
+              - pattern-inside: |
+                  $RESP = urllib.request.urlopen(...)
+                  ...
+              - pattern-inside: |
+                  $RESP = $MOD.urlopen(...)
+                  ...
+          - pattern: $RESP.read()
+      # 4. Unbounded archive member read (ZipFile.read / TarFile.extractfile().read)
+      - patterns:
+          - pattern-inside: |
+              with zipfile.ZipFile(...) as $ZF:
+                ...
+          - pattern: $ZF.read(...)
+      - patterns:
+          - pattern-inside: |
+              with ZipFile(...) as $ZF:
+                ...
+          - pattern: $ZF.read(...)
+      - patterns:
+          - pattern-inside: |
+              $ZF = zipfile.ZipFile(...)
+              ...
+          - pattern: $ZF.read(...)
+      - pattern: $TF.extractfile(...).read()
+      - patterns:
+          - pattern-inside: |
+              $FH = $TF.extractfile(...)
+              ...
+          - pattern: $FH.read()
+      - patterns:
+          - pattern-inside: |
+              with $TF.extractfile(...) as $FH:
+                ...
+          - pattern: $FH.read()

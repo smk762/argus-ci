@@ -43,7 +43,7 @@ jobs:
 
 | Input             | Default              | Notes                                                        |
 | ----------------- | -------------------- | ------------------------------------------------------------ |
-| `python-versions` | `["3.11", "3.12"]`   | JSON array for the test matrix.                              |
+| `python-versions` | `["3.12", "3.13"]`   | JSON array for the test matrix.                              |
 | `test-extras`     | `dev`                | Extras installed before pytest, e.g. `dev,server,cli`.       |
 | `ruff-version`    | `""`                 | Pin ruff via `uvx` (e.g. `0.15.16`); empty = latest.         |
 | `lint-paths`      | `src/ tests/`        | Paths passed to `ruff check` / `ruff format --check`.        |
@@ -103,9 +103,9 @@ The final stage fails when its user is unset, `root` or `0` (`1000:1000` passes,
 `FROM` and `USER` are case-insensitive, and a `USER` in a builder stage does not cross an external
 `FROM`. Continuations join across LF and CRLF, and a comment or blank line inside one does not end
 it. A named user (`USER proof`, not a numeric uid) must be created by `useradd` or `adduser` in the
-final stage or a stage it `FROM`s, with the username as that command's only operand, so
-`useradd --uid 1000 proof --shell /bin/sh` does not count. `--uid 1000`, `--uid=1000` and `-u 1000`
-all set the uid; any uid other than 0 counts, including `--system` with no uid. `USER node` on the
+final stage or a stage it `FROM`s, with the username as that command's only operand. Options count on
+either side of it, so `useradd --uid 1000 proof --shell /bin/sh` creates `proof`. `--uid 1000`,
+`--uid=1000` and `-u 1000` all set the uid; any uid other than 0 counts, including `--system` with no uid. `USER node` on the
 official `node` image and `postgres` on the official `postgres` image need no `useradd`. A numeric
 `USER` needs none. `FROM postgres` with no `USER` is credited, because that library image already
 runs as `postgres`; `FROM node` with no `USER` is not. `USER`'s value is read as Docker reads it:
@@ -218,7 +218,7 @@ To regenerate the reference locally, run `uv run python -m typer argus_curator.c
 | `cli-name`       | `""`          | Command name shown in the reference. Required with `cli-module`.           |
 | `cli-output`     | `docs/cli.md` | Committed path of the reference.                                           |
 | `install-extras` | `""`          | Extras needed to import the CLI, e.g. `cli`.                               |
-| `python-version` | `3.12`        | Python used to import the CLI.                                             |
+| `python-version` | `3.13`        | Python used to import the CLI.                                             |
 | `allow-pattern`  | `""`          | Regex. A finding on a line matching it is ignored (for false positives).   |
 
 Secret: `denylist` (optional). It holds newline-separated private terms, matched case-insensitively. It is
@@ -258,6 +258,7 @@ jobs:
 | `specification`     | `bombadil/spec.ts`     | Bombadil spec, relative to `working-directory`.                                 |
 | `time-limit`        | `3m`                   | How long Bombadil explores. Keep it well under `timeout-minutes`.               |
 | `bombadil-version`  | `0.7.10`               | Version the action runs; match the devDependency.                               |
+| `instrument-javascript` | `files,inline`     | JavaScript Bombadil instruments. Instrumenting inline scripts changes their bytes, so a page with a hash-based CSP blocks them and never hydrates: use `files` for one. |
 | `exit-on-violation` | `true`                 | Stop at the first violation (a PR gate); `false` keeps exploring (a long run).  |
 | `continue-on-error` | `false`                | Report a violation (summary, trace, `violations` output) with the job still green, while a new spec beds in. |
 | `timeout-minutes`   | `20`                   | Job timeout.                                                                    |
@@ -456,6 +457,11 @@ auditor doesn't count their hits as findings:
   that calls `argus_cortex`, a clamp to another range, a keyed digest and a flag with a default are left alone. A copy
   that differs from cortex on purpose stays, with `# nosemgrep: cortex-util-copy <reason>` on its `def` line. Its own
   rule, so its hits may enter a baseline once (ai-code-auditor#771).
+- `cortex-private-import`: no import of a private module or name of `argus_cortex` (`argus_cortex.moderation._http`,
+  `from argus_cortex.net import _opener`), at the top of a file or inside a function. Import a public name; if cortex
+  has none, make it public there rather than copying it. A public name under a private alias
+  (`render_schema as _render_schema`) and dunders (`__version__`) are fine. It doesn't see an attribute read off an
+  imported module. Its own rule, so its hits may enter a baseline once.
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
   `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,
@@ -716,6 +722,9 @@ From `v1.3.0` on, every release tag is made with [git-bolt](https://github.com/s
 (`git bolt tag v1.MINOR.PATCH <sha>`): it is SSH-signed by the key in [`.bolt/release-signers`](.bolt/release-signers)
 and carries BLAKE3 digests (`Bolt-Tree:`, `Bolt-Commit:`) of the commit it names. A SHA-1 collision that slips past
 Git's detector cannot match them. `release-tag.yml` fails a release tag that is not made this way.
+
+Once the tag verifies, `release-tag.yml` creates its [GitHub Release](https://github.com/smk762/argus-ci/releases),
+with that version's section of [CHANGELOG.md](CHANGELOG.md) as the notes. It fails when the section is missing.
 
 To check your argus-ci pin (and your third-party pins) in your own CI:
 

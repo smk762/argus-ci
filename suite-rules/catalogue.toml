@@ -9,8 +9,8 @@
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
 # To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
-# compose-loopback, dockerfile-user-copy, agent-instruction-owners and entrypoints-on-top) on that
-# line, with the reason in the comment.
+# compose-loopback, dockerfile-user-copy, agent-instruction-owners, entrypoints-on-top and
+# inter-path-join) on that line, with the reason in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.
@@ -31,6 +31,17 @@ tool = "ruff"
 codes = ["S113"]
 severity = "MEDIUM"
 message = "An HTTP call without a timeout can hang its worker forever. Pass timeout=..."
+
+[[rules]]
+id = "subprocess-timeout"
+class = "missing_timeout"
+tool = "semgrep"
+# ai-code-auditor#1146: S113 covers HTTP calls only, and none of the class's open findings was one. This covers the
+# other half: subprocess.run and its siblings, and Popen's communicate() and wait(), with no timeout. A wait meant to
+# last as long as the child takes a reasoned `# nosemgrep: subprocess-timeout`. LOW: about 80 hits across the suite at
+# adoption, most in scripts a person runs; a service or nightly job that can stall is the real cost.
+severity = "LOW"
+message = "A child process is waited on with no timeout, so one that hangs hangs its caller forever. Pass timeout=..., and wait with a timeout after a kill too."
 
 [[rules]]
 id = "silent-except"
@@ -77,6 +88,23 @@ severity = "MEDIUM"
 message = "A value read from data (JSON, YAML, a database row, a response body, a process's output, a file's text) is joined under a root and reaches the filesystem unchecked. Join it with argus_cortex.fs.safe_join(root, value), or check a single id with safe_name: both raise PathRefused for a value that leaves the root."
 
 [[rules]]
+id = "inter-path-join"
+class = "path_traversal"
+tool = "inter-path-join"
+# ai-code-auditor#791: data-path-join is single-function only and reached 2/58 path-traversal packs in ai-code-auditor,
+# because most vulnerable joins receive the path or identifier as a function parameter (file_path, rel, pack_id,
+# session, repo, changed, tests) or split the join and the filesystem call across two helpers in the same module.
+# This stdlib AST check tracks data-originating parameters, dict/attr fields and parsed data across comprehensions and
+# intra-module helpers (passthrough helpers, sink helpers, path-builder helpers). It skips test files and scripts/
+# (matching data-path-join), recognises argus_cortex.fs (safe_join / safe_name / safe_basename / is_within), basename
+# extraction, rejecting validation guards (fullmatch/match, '/'/'..' checks, allow-lists), ALL_CAPS constants and
+# os.walk entry names. Evaluated on ai-code-auditor#780's oracle (12/12 pre-#780 unchecked joins flagged, 0/12 post-#780
+# fixed sites flagged; 31/45 non-test Python path_traversal packs reached) and across all 24 other suite repos (61 hits
+# total). Silence one deliberate line with `# nosemgrep: inter-path-join <reason>`.
+severity = "MEDIUM"
+message = "A path or identifier passed from outside (parameter, dict/attribute field, or helper return) is joined under a root and reaches the filesystem unchecked. Join it with argus_cortex.fs.safe_join(root, value), or validate a single segment with argus_cortex.fs.safe_name."
+
+[[rules]]
 id = "request-url-outbound"
 class = "ssrf"
 tool = "semgrep"
@@ -118,6 +146,18 @@ tool = "semgrep"
 # nosemgrep. The ones that grow with use (jobs, uploads, generated items) are the real cost.
 severity = "LOW"
 message = "A route handler lists or walks a directory on every request, so its cost grows with the data and concurrent requests queue behind it. Keep an index updated on write (or cached by mtime) and look items up by key."
+
+[[rules]]
+id = "unbounded-read"
+class = "unbounded_resource"
+tool = "semgrep"
+# ai-code-auditor#771: the helper-shaped part of unbounded_resource. Outside data read whole into memory without a
+# byte cap (await request.body() in a route handler, await upload.read() on an UploadFile, urlopen(...).read(),
+# ZipFile.read(...) and TarFile.extractfile(...).read()). Moves callers onto argus_cortex.limits (read_body /
+# server.BodyCap, read_upload, read_response, read_member) or argus_cortex.net.fetch. A handler already behind BodyCap
+# or an operator-bounded stream takes a reasoned `# nosemgrep: unbounded-read`.
+severity = "MEDIUM"
+message = "Outside data (a request body, upload, HTTP response, or archive member) is read into memory without a size cap. Use argus_cortex.limits (read_body / server.BodyCap, read_upload, read_response, read_member) or argus_cortex.net.fetch."
 
 [[rules]]
 id = "sibling-checkout-read"
@@ -168,6 +208,19 @@ kind = "convention"
 tool = "semgrep"
 severity = "LOW"
 message = "This is a local copy of a utility argus-cortex ships (timestamps.utc_now / utc_now_iso, numeric.clamp01, hashing.sha256_hex / sha256_file / sha256_cached, fs.write_atomic / fsync_dir, server.env_flag). Import it from argus_cortex instead."
+
+[[rules]]
+id = "cortex-private-import"
+class = "data_integrity"
+# A private module or name of argus_cortex (`moderation._http`, `_opener`) carries no promise: cortex may rename it in
+# a patch release, and its callers find out when they bump the pin. What several repos need belongs in cortex's public
+# API. Only argus_cortex is covered: it is the one package the suite shares as a library. The scan skips tests, like
+# every rule here, and it sees imports, not an attribute read off an imported module (`cortex_net._opener`). Its own
+# rule, so its hits may enter a baseline once. A convention: its hits are not findings.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "This imports a private module or name of argus_cortex, which a release may change without notice. Import a public name; if cortex has none, make it public in argus-cortex rather than copying it."
 
 [[rules]]
 id = "service-peer-label"
@@ -272,7 +325,7 @@ class = "fail_open"
 kind = "convention"
 tool = "dockerfile-copy"
 severity = "LOW"
-message = "This test reimplements the Dockerfile USER / useradd parser, or asserts a useradd/adduser shape (a uid, a gid, a home) the shared check does not cover. Use argus-ci scripts/check_dockerfile_user.py (the suite-check dockerfile-user job) for the parser: it reads only the final stage, joins CRLF continuations, drops comments, and accepts useradd/adduser with the username as the last operand. Delete that parser. A uid, gid or home check that stays local takes `# nosemgrep: dockerfile-user-copy <reason>` on its def line."
+message = "This test reimplements the Dockerfile USER / useradd parser, or asserts a useradd/adduser shape (a uid, a gid, a home) the shared check does not cover. Use argus-ci scripts/check_dockerfile_user.py (the suite-check dockerfile-user job) for the parser: it reads only the final stage, joins CRLF continuations, drops comments, and reads useradd/adduser options on either side of the username. Delete that parser. A uid, gid or home check that stays local takes `# nosemgrep: dockerfile-user-copy <reason>` on its def line."
 
 [[rules]]
 id = "agent-instruction-owners"

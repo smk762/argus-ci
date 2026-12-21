@@ -35,6 +35,7 @@ from pathlib import Path
 
 RELEASE_BASE = "main"
 RELEASE_HEAD = "dev"
+GIT_TIMEOUT = 60
 
 _SHALLOW = (
     "history is shallow, so a missing parent link invents commits that look main-only "
@@ -52,7 +53,7 @@ def check_pr_base(base: str, head: str) -> str | None:
 
 def _git(repo: str, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", check=False)
+                          errors="replace", check=False, timeout=GIT_TIMEOUT)
 
 
 def _ref(ref: str) -> None:

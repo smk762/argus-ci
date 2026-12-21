@@ -338,6 +338,22 @@ class Git(unittest.TestCase):
         self.assertIn("src/pkg/caf\\udce9.py: removes public module", out.getvalue())
         out.getvalue().encode("utf-8")  # no lone surrogate reaches stdout
 
+    def test_git_changes_passes_timeout_and_exits_on_timeout(self):
+        from unittest import mock
+
+        seen = []
+
+        def fake_run(cmd, **kwargs):
+            seen.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 0)
+
+        with mock.patch.object(decisions.subprocess, "run", fake_run):
+            with self.assertRaises(SystemExit):
+                decisions.git_changes(Path(self.tmp), "HEAD~1", "HEAD")
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], (int, float))
+        self.assertGreater(seen[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

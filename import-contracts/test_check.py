@@ -172,6 +172,27 @@ class NoBase(unittest.TestCase):
         self.assertEqual(code, 0, out + err)
         self.assertIn("KEPT", out)
 
+    def test_lint_passes_timeout_and_handles_timeout_expired(self):
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / ".importlinter").write_text("[importlinter]\nroot_package = x\n")
+            seen = []
+
+            def fake_run(argv, **kwargs):
+                seen.append(kwargs.get("timeout"))
+                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 0)
+
+            with mock.patch.object(check, "_lint_argv", return_value=["lint-imports", "cfg"]), \
+                 mock.patch.object(check.subprocess, "run", fake_run):
+                code = check.lint(root)
+        self.assertEqual(code, 2)
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], (int, float))
+        self.assertGreater(seen[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

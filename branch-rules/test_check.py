@@ -252,6 +252,15 @@ class Shallow(unittest.TestCase):
         self.assertEqual(run("main-tree", "--repo", str(shallow), "--dev", "origin/dev",
                              "--main", "origin/main")[0], 0)
 
+    def test_git_passes_timeout(self):
+        from unittest import mock
+
+        with mock.patch.object(check.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")) as run_mock:
+            check._git(".", "status")
+        timeout = run_mock.call_args.kwargs.get("timeout")
+        self.assertIsInstance(timeout, (int, float))
+        self.assertGreater(timeout, 0)
+
     def test_shallow_clone_still_catches_a_branch_cut_from_main(self):
         repo = self.full()
         commit(repo, "b.txt", "2")

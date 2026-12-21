@@ -172,6 +172,22 @@ class Immutable(unittest.TestCase):
                             "-q", "--allow-empty", "-m", "empty"], check=True)
             self.assertEqual(run("immutable", "--base", "HEAD", "--root", tmp)[0], 0)
 
+    def test_read_ref_passes_timeout(self):
+        from unittest import mock
+
+        seen = []
+
+        def fake_run(cmd, **kwargs):
+            seen.append(kwargs.get("timeout"))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(check.subprocess, "run", fake_run):
+            check.read_ref(Path("."), "HEAD")
+        self.assertTrue(seen)
+        for t in seen:
+            self.assertIsInstance(t, (int, float))
+            self.assertGreater(t, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

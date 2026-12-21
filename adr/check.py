@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ADR_DIR = "docs/adr"
+GIT_TIMEOUT = 60
 INDEX = "README.md"
 TEMPLATE = "0000-template.md"
 STATUSES = ("proposed", "accepted", "superseded", "deprecated")
@@ -291,7 +292,8 @@ def read_tree(root: Path) -> dict[str, str]:
 
 def read_ref(root: Path, ref: str) -> dict[str, str]:
     def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True,
+                              timeout=GIT_TIMEOUT).stdout
 
     # -z: names come unquoted (`café.md`, not `"caf\303\251.md"`) and may hold any byte but NUL.
     entries = git("ls-tree", "-z", f"{ref}:{ADR_DIR}").split("\0") if _has_dir(root, ref) else []
@@ -305,7 +307,7 @@ def read_ref(root: Path, ref: str) -> dict[str, str]:
 
 def _has_dir(root: Path, ref: str) -> bool:
     return subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{ref}:{ADR_DIR}"],
-                          capture_output=True).returncode == 0
+                          capture_output=True, timeout=GIT_TIMEOUT).returncode == 0
 
 
 def _escape_data(s: str) -> str:

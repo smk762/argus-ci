@@ -93,7 +93,7 @@ def _indent(text: str, n: int) -> str:
     return "\n".join(" " * n + line for line in text.splitlines())
 
 
-def _not_after_assignment(anchors: list[str]) -> str:
+def _not_after_assignment(anchors: list[str], extra_assigned: tuple[str, ...] = ()) -> str:
     """A `pattern-not-inside` for the code from an assignment to $X on, where one of `anchors` puts that assignment
     after the check.
 
@@ -101,8 +101,9 @@ def _not_after_assignment(anchors: list[str]) -> str:
     check's block that holds the assignment (an `if`, a loop, ...), so a loop that assigns is cleared from its top: it
     runs again with the new value.
     """
+    assigned = (*_ASSIGNED, *(f"{r}\n..." for r in extra_assigned))
     return ("          - pattern-not-inside:\n              patterns:\n                - pattern-either:\n"
-            + "\n".join(f"                    - pattern-inside: |\n{_indent(r, 24)}" for r in _ASSIGNED)
+            + "\n".join(f"                    - pattern-inside: |\n{_indent(r, 24)}" for r in assigned)
             + "\n                - pattern-either:\n"
             + "\n".join(f"                    - pattern-inside: |\n{_indent(a, 24)}" for a in anchors))
 
@@ -152,6 +153,48 @@ ALLOWLIST_NAME = r"^(?:(?:.*\.)?[A-Z][A-Z0-9_]*|(?:.*\.)?\w*(?i:allow|permit)\w*
 _LITERALS = ("{$K: $V, ...}", "{$E, ...}", "[$E, ...]", "($E, ...)")
 
 
+# Rebinding forms inside an allow-list body beyond plain `$X = $V`.
+_EXTRA_REBIND_STMTS = (
+    "$X += $V",
+    "$X, ... = $V",
+    "..., $X = $V",
+    "for $X in $V:\n    ...",
+    "async for $X in $V:\n    ...",
+    "if ($X := $V):\n    ...",
+    "while ($X := $V):\n    ...",
+    "$Y = ($X := $V)",
+    "$F(..., ($X := $V), ...)",
+)
+
+# `with ... as $X` / `except ... as $X` cannot share `$X` with `if $X in $C:` in Semgrep's
+# pattern-inside, so they are matched with `$Z` and compared via metavariable-comparison.
+_AS_REBINDS = (
+    "with $V as $Z:\n    ...",
+    "async with $V as $Z:\n    ...",
+    "try:\n    ...\nexcept $E as $Z:\n    ...",
+)
+
+
+def _not_after_as_rebind(forms: tuple[str, ...]) -> str:
+    inners = []
+    for r in _AS_REBINDS:
+        pat = f"{r}\n..."
+        inners.append(f"                    - pattern-inside: |\n{_indent(pat, 24)}")
+    anchors = []
+    for form in forms:
+        for r in _AS_REBINDS:
+            pat = f"{form}\n    ...\n{_indent(r, 4)}"
+            anchors.append(f"                    - pattern-inside: |\n{_indent(pat, 24)}")
+    return (
+        "          - pattern-not-inside:\n              patterns:\n                - pattern-either:\n"
+        + "\n".join(inners) + "\n"
+        + "                - pattern-either:\n"
+        + "\n".join(anchors) + "\n"
+        + "                - metavariable-comparison:\n"
+        + "                    comparison: str($X) == str($Z)"
+    )
+
+
 def _in_allowlist_body() -> str:
     """The body of `if X in ALLOWED` when that check dominates and the if has no else, and the container is an
     allow-list (ALLOWLIST_NAME, or a local literal): one block for each kind.
@@ -174,8 +217,14 @@ def _in_allowlist_body() -> str:
         for form in forms:
             lines.append("          - pattern-not-inside: |\n"
                          f"              {form}\n                  ...\n              else:\n                  ...")
-        # `X = other` in the body is a value the check never saw.
-        lines.append(_not_after_assignment([f"{form}\n    ...\n    $X = $V\n    ..." for form in forms]))
+        # Any rebinding of `X` in the body is a value the check never saw.
+        anchors = []
+        for form in forms:
+            for r in ("$X = $V", *_EXTRA_REBIND_STMTS):
+                tail = "" if r.endswith("...") else "\n    ..."
+                anchors.append(f"{form}\n    ...\n{_indent(r, 4)}{tail}")
+        lines.append(_not_after_assignment(anchors, extra_assigned=_EXTRA_REBIND_STMTS))
+        lines.append(_not_after_as_rebind(forms))
         return [*lines, container, "          - pattern: $X"]
 
     named = ("          - metavariable-regex:\n              metavariable: $C\n"
@@ -198,7 +247,7 @@ def _in_allowlist_body() -> str:
 # request-url-outbound's validators: callee names, anchored on the function's own name (the last dotted part).
 # Validators that raise on a bad value clear it by side effect; predicates only count inside a rejecting guard.
 # The path rules don't trust names: they take argus_cortex.fs's functions only (_CORTEX_VALIDATORS).
-RAISING_VALIDATOR = r"^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|safe_join|safe_name|safe_path|resolve_under\w*|\w+_or_404)$"
+RAISING_VALIDATOR = r"^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|resolve_under\w*|\w+_or_404)$"
 PREDICATE = r"^(.*\.)?(is_\w*(safe|valid|allowed|permitted|within|under_root)\w*|\w+_is_(safe|valid|allowed)|allowed_\w+|\w+_(allowed|permitted))$"
 
 # Werkzeug's safe_join (and Flask's re-export) returns None for a path that leaves the root; it never raises.
@@ -406,7 +455,7 @@ PROPAGATORS = r"""    pattern-propagators:
 
 # Path methods that touch the filesystem.
 _PATH_METHODS = ("open", "read_text", "read_bytes", "write_text", "write_bytes", "unlink", "rmdir", "mkdir", "rename",
-                 "replace", "touch", "symlink_to", "iterdir", "glob", "rglob")
+                 "replace", "touch", "symlink_to", "hardlink_to", "iterdir", "glob", "rglob")
 
 
 def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, extra: tuple[str, ...] = (),
@@ -438,8 +487,10 @@ def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, ex
                   - metavariable-regex:
                       metavariable: $M
                       regex: ^(""" + "|".join(methods) + """)$
-              # The destination of a move or a link: `src.rename(root / X)` writes wherever X points. One argument, as
-              # Path.rename / replace / hardlink_to take, so `s.replace(old, new)` on a string is not one.
+              # Receiver-side link creation (symlink_to / hardlink_to) is in _PATH_METHODS above. Here $P is the
+              # destination of a move (src.rename(dst) / replace) or the target of a link (link.symlink_to(target) /
+              # hardlink_to), which exposes whatever file $P names. One argument for rename/replace/hardlink_to so
+              # `s.replace(old, new)` on a string is not one.
               - patterns:
                   - pattern: $R.$M($P)
                   - metavariable-regex:

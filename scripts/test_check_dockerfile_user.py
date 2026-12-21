@@ -255,6 +255,58 @@ class PastMistakes(unittest.TestCase):
         joined = [line for _, line in _logical(text) if line.upper().startswith("RUN")]
         self.assertEqual(joined[1], "RUN a    && b")
 
+    def test_lone_cr_is_not_a_line_break(self):
+        text = "FROM python:3.12-slim\nRUN true \rUSER app\n"
+        self.assertIsNone(final_user(text)[0])
+        found = problems_text(text, "D")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("no USER after its FROM", found[0])
+        self.assertEqual(problems_text("FROM python:3.12-slim\r\nUSER 1000\r\n", "D"), [])
+
+    def test_heredoc_bodies_are_not_parsed_as_instructions(self):
+        for text in (
+            "FROM python:3.12-slim\nRUN <<EOF\nUSER app\nEOF\n",
+            "FROM python:3.12-slim\nCOPY <<'EOF' /etc/conf\nUSER 1000\nEOF\n",
+            "FROM python:3.12-slim\nRUN <<-EOF\n\tUSER 1000\n\tEOF\n",
+            "FROM python:3.12-slim\nCOPY <<A <<B /dst/\nUSER 1000\nA\nUSER 1001\nB\n",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(final_user(text)[0])
+                found = problems_text(text, "D")
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("no USER after its FROM", found[0])
+        for text in (
+            'FROM python:3.12-slim\nRUN echo "<<EOF"\nUSER 1000\n',
+            "FROM python:3.12-slim\nRUN grep x <<<EOF\nUSER 1000\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(problems_text(text, "D"), [])
+
+    def test_multi_name_arg_is_not_legacy_env(self):
+        text = "ARG UID=1000\nARG GID=1000\nFROM python:3.12-slim\nARG UID GID\nUSER ${UID}:${GID}\n"
+        self.assertEqual(final_user(text)[0], "1000:1000")
+        self.assertEqual(problems_text(text, "D"), [])
+        missing = problems_text("FROM python:3.12-slim\nARG UID GID\nUSER $UID\n", "D")
+        self.assertEqual(len(missing), 1, missing)
+        self.assertIn("$UID", missing[0])
+        self.assertNotIn("GID", missing[0])
+
+    def test_from_image_expands_global_args(self):
+        self.assertEqual(problems_text("ARG BASE=postgres:16-bookworm\nFROM ${BASE}\n", "D"), [])
+        parent_stage = (
+            "ARG STAGE=runtime\n"
+            "FROM python:3.12-slim AS runtime\n"
+            "RUN useradd -u 1000 app\n"
+            "USER app\n"
+            "FROM $STAGE AS final\n"
+        )
+        self.assertEqual(final_user(parent_stage)[0], "app")
+        self.assertEqual(problems_text(parent_stage, "D"), [])
+        unresolved = problems_text("ARG BASE\nFROM $BASE\n", "D")
+        self.assertEqual(len(unresolved), 1, unresolved)
+        self.assertIn("$BASE", unresolved[0])
+        self.assertEqual(problems_text("ARG BASE\nFROM $BASE\nUSER 1000\n", "D"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

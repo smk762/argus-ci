@@ -157,13 +157,13 @@ def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
     return "".join(out), unresolved
 
 
-def _assignments(rest: str) -> list[tuple[str, str | None]]:
+def _assignments(rest: str, *, legacy: bool = False) -> list[tuple[str, str | None]]:
     """``ARG``/``ENV`` operands as ``(name, raw value or None)``: ``A=1 B="x y"``, ``A``, or ``ENV A 1``."""
     try:
         words = shlex.split(rest, posix=False)
     except ValueError:
         words = rest.split()
-    if words and "=" not in words[0] and len(words) > 1:
+    if legacy and words and "=" not in words[0] and len(words) > 1:
         return [(words[0], " ".join(words[1:]))]  # the legacy `ENV NAME value` form
     out: list[tuple[str, str | None]] = []
     for w in words:
@@ -208,16 +208,83 @@ def _code(line: str) -> str:
     return "".join(out).rstrip()
 
 
+_HEREDOC_QUOTED = re.compile(r"""\s*(?:'([^'\s]+)'|"([^"\s]+)")""")
+_HEREDOC_WORD = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_<])")
+
+
+def _heredoc_openers(inst: str) -> list[tuple[str, bool]]:
+    """``(delimiter, strip_tabs)`` for BuildKit heredocs opened by a ``RUN`` or ``COPY`` instruction."""
+    parts = inst.split(None, 1)
+    if len(parts) < 2 or parts[0].upper() not in ("RUN", "COPY"):
+        return []
+    body = parts[1]
+    out: list[tuple[str, bool]] = []
+    quote: str | None = None
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(body):
+            i += 2
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if body.startswith("<<", i):
+            prev = body[i - 1] if i > 0 else " "
+            if (
+                prev != "<"
+                and not (prev.isalnum() or prev == "_")
+                and (i + 2 >= len(body) or body[i + 2] != "<")
+            ):
+                j = i + 2
+                strip_tabs = False
+                if j < len(body) and body[j] == "-":
+                    strip_tabs = True
+                    j += 1
+                qm = _HEREDOC_QUOTED.match(body, j)
+                if qm is not None:
+                    out.append((qm.group(1) or qm.group(2), strip_tabs))
+                    i = qm.end()
+                    continue
+                wm = _HEREDOC_WORD.match(body, j)
+                if wm is not None:
+                    out.append((wm.group(1), strip_tabs))
+                    i = wm.end()
+                    continue
+        i += 1
+    return out
+
+
 def _logical(text: str) -> list[tuple[int, str]]:
     """Instructions with ``\\`` continuations joined, each with its first line number.
 
     Docker splits on ``\\n`` and strips a trailing ``\\r``, so a continuation is joined across LF
-    and CRLF. Comment and blank lines inside a continuation are dropped and do not end it.
+    and CRLF while a lone ``\\r`` mid-line stays in the instruction. Comment and blank lines inside
+    a continuation are dropped and do not end it. BuildKit heredoc bodies are skipped up to their
+    matching terminator.
     """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
     out: list[tuple[int, str]] = []
     buf, start = "", 0
+    heredocs: list[tuple[str, bool]] = []
     for n, raw in enumerate(text.split("\n"), 1):
+        if raw.endswith("\r"):
+            raw = raw[:-1]
+        if heredocs:
+            delim, strip_tabs = heredocs[0]
+            if (raw.lstrip("\t") if strip_tabs else raw) == delim:
+                heredocs.pop(0)
+            continue
         if not buf:
             start = n
         code = _code(raw)
@@ -226,7 +293,9 @@ def _logical(text: str) -> list[tuple[int, str]]:
         if code.endswith("\\"):
             buf += code[:-1] + " "
             continue
-        out.append((start, (buf + code).strip()))
+        inst = (buf + code).strip()
+        out.append((start, inst))
+        heredocs.extend(_heredoc_openers(inst))
         buf = ""
     if buf:
         out.append((start, buf.strip()))
@@ -247,10 +316,14 @@ def _stages(text: str) -> tuple[list[_Stage], tuple[str, int] | None]:
         op = parts[0].upper()
         if op in ("ARG", "ENV") and len(parts) >= 2:
             rest = line.split(None, 1)[1]
-            for name, raw in _assignments(rest):
+            for name, raw in _assignments(rest, legacy=(op == "ENV")):
                 if current is None:
                     if op == "ARG":
-                        global_args[name] = None if raw is None else _expand(raw, global_args)[0]
+                        if raw is None:
+                            global_args[name] = None
+                        else:
+                            value, missing = _expand(raw, global_args)
+                            global_args[name] = None if missing else value
                     continue
                 if raw is None:
                     # A bare ARG in a stage takes the global ARG's default, if there is one.
@@ -272,9 +345,14 @@ def _stages(text: str) -> tuple[list[_Stage], tuple[str, int] | None]:
             if not rest:
                 current = _Stage(None, "", None, n, None)
                 continue
-            image, name = rest[0], None
+            raw_image, name = rest[0], None
             if len(rest) >= 3 and rest[1].upper() == "AS":
                 name = rest[2].lower()  # stage names are case-insensitive: `AS Builder` is `FROM builder`
+            image, missing = _expand(raw_image, global_args)
+            if missing:
+                current = _Stage(name, raw_image, None, n, None)
+                current.unresolved = missing
+                continue
             parent = named.get(image.lower())
             if parent is not None:
                 user: str | None = stages[parent].user
@@ -551,6 +629,9 @@ def problems_text(text: str, path: str) -> list[str]:
     if stages:
         user, line = stages[-1].user, stages[-1].line
         if stages[-1].unresolved:
+            if user is None:
+                return [f"{path}:{line}: final stage FROM {stages[-1].image} uses ${stages[-1].unresolved}, "
+                        f"which has no default in this file (a build arg can be anything, including root)"]
             return [f"{path}:{line}: final stage USER {user} uses ${stages[-1].unresolved}, which has no default "
                     f"in this file (a build arg can be anything, including root)"]
     elif loose:

@@ -215,8 +215,13 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
             except ValueError:
                 unreadable = True
     hits: list[tuple[str, int, str]] = []
+    resolved_root = root.resolve()
     for rel, match in present:
-        stub = _read(root / rel)
+        target = (resolved_root / rel).resolve()
+        if target.is_relative_to(resolved_root):
+            stub = _read(target)
+        else:
+            stub = None
         stub_lines = stub[1] if stub else []
         if unreadable:
             if _selected(rel, paths) and not _silenced(stub_lines, rule_id, 1):

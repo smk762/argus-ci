@@ -42,6 +42,7 @@ from pathlib import Path
 # The expression argus-pkg-template's release workflow enables, whitespace aside.
 _ACCEPTED = re.compile(r"^\$\{\{\s*needs\.release-tag\.outputs\.final\s*==\s*'true'\s*\}\}$")
 _ON_KEY = re.compile(r"""^(['"]?)on\1\s*:(.*)$""")
+_INLINE_TAGS_KEY = re.compile(r"""[{,]\s*(['"]?)tags\1\s*:""")
 _TAGS_KEY = re.compile(r"^tags\s*:")
 _TYPE_RAW = re.compile(r"\btype\s*=\s*raw\b", re.IGNORECASE)
 _FIX = (
@@ -82,7 +83,7 @@ def tag_triggered(text: str) -> bool:
             if match is None:
                 continue
             in_on = True
-            if "tags" in match.group(2):
+            if _INLINE_TAGS_KEY.search(match.group(2)):
                 return True
             continue
         if indent <= 0:
@@ -164,7 +165,7 @@ def _dash_only(enable: str) -> bool:
     # opposite of the old guard, so it stays "not sure" rather than this match.
     patterns = (
         rf"^!{contains}$",
-        rf"^{contains}(==false|!=true|=='false'|==\"false\")$",
+        rf"^{contains}(?:==false|!=true)$",
         rf"^(?:false==|true!=){contains}$",
         rf"^!\({contains}\)$",
     )

@@ -1,7 +1,6 @@
 """Properties of .github/actions/indexnow/indexnow.py, with `html.parser` as the second implementation of `noindex`."""
 from __future__ import annotations
 
-import html
 import re
 import sys
 import unittest
@@ -50,14 +49,26 @@ extra_value = st.text(st.characters(codec="utf-8", categories=["L", "N", "P", "S
                       max_size=10)
 
 
+def _encode(value: str, *, entity: bool, quote: str) -> str:
+    out: list[str] = []
+    for c in value:
+        if c == "&":
+            out.append("&amp;")
+        elif c == quote:
+            out.append("&quot;" if quote == '"' else "&#x27;")
+        elif entity and c.isalpha():
+            out.append(f"&#{ord(c)};")
+        else:
+            out.append(c)
+    return "".join(out)
+
+
 def attribute(name: str, value: str, quoting: str, entity: bool) -> str:
-    if entity:
-        value = "".join(f"&#{ord(c)};" if c.isalpha() else c for c in value)
-    if quoting == "" and value and not re.search(r"""[\s"'=<>`&]""", value):
+    if not entity and quoting == "" and value and not re.search(r"""[\s"'=<>`&]""", value):
         return f"{name}={value}"
     if quoting == "'" and "'" not in value:
-        return f"{name}='{value}'"
-    return f'{name}="{html.escape(value, quote=True)}"'
+        return f"{name}='{_encode(value, entity=entity, quote=quoting)}'"
+    return f'{name}="{_encode(value, entity=entity, quote=chr(34))}"'
 
 
 @st.composite
@@ -69,7 +80,8 @@ def meta_tags(draw) -> str:
     attrs = draw(st.permutations(attrs))
     parts = [attribute(n, v, draw(st.sampled_from(['"', "'", ""])), draw(st.booleans())) for n, v in attrs]
     sep = draw(st.sampled_from([" ", "  ", "\n", "\t"]))
-    return f"<{draw(st.sampled_from(['meta', 'META', 'Meta']))} {sep.join(parts)}{draw(st.sampled_from(['', ' /', '/']))}>"
+    close = draw(st.sampled_from(["", " /"]) if parts[-1][-1] not in ('"', "'") else st.sampled_from(["", " /", "/"]))
+    return f"<{draw(st.sampled_from(['meta', 'META', 'Meta']))} {sep.join(parts)}{close}>"
 
 
 class Noindex(unittest.TestCase):
@@ -101,6 +113,40 @@ class PageUrl(unittest.TestCase):
         else:
             self.assertEqual(path, "/" + str(rel)[: -len(".html")])
             self.assertFalse(path.endswith((".html", "/")))
+
+
+class _Attrs(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.attrs: dict[str, str] = {}
+
+    def handle_starttag(self, tag, attrs):  # noqa: ANN001 - HTMLParser's signature
+        self.attrs = {k: v or "" for k, v in attrs}
+
+    handle_startendtag = handle_starttag
+
+
+def _parse_attrs(tag: str) -> dict[str, str]:
+    p = _Attrs()
+    p.feed(tag)
+    p.close()
+    return p.attrs
+
+
+class Generator(unittest.TestCase):
+    def test_double_quoted_entity_encoded_attribute_round_trips(self) -> None:
+        rendered = attribute("content", "noindex", '"', entity=True)
+        self.assertEqual(_parse_attrs(f"<meta {rendered}>").get("content"), "noindex", rendered)
+
+    def test_single_quoted_ampersand_round_trips(self) -> None:
+        raw = "&amp;&#65;&lt"
+        rendered = attribute("data-x", raw, "'", entity=False)
+        self.assertEqual(_parse_attrs(f"<meta {rendered}>").get("data-x"), raw, rendered)
+
+    @given(meta_tags())
+    def test_meta_tags_never_glues_slash_to_unquoted_last_attribute(self, tag: str) -> None:
+        if tag.endswith("/>"):
+            self.assertIn(tag[-3], ('"', "'", " ", "\t", "\n"), tag)
 
 
 if __name__ == "__main__":

@@ -39,6 +39,7 @@ from pathlib import Path
 import yaml
 
 WORKFLOWS = Path(".github/workflows")
+GIT_TIMEOUT = 60
 
 
 def _call(doc: object) -> dict | None:
@@ -62,10 +63,11 @@ def _at(base: str, path: Path) -> dict | None:
     if path.is_absolute():
         raise ValueError(f"{path}: give the path relative to the repository root")
     spec = f"{base}:{path.as_posix()}"
-    r = subprocess.run(["git", "show", spec], capture_output=True, text=True)
+    r = subprocess.run(["git", "show", spec], capture_output=True, text=True, timeout=GIT_TIMEOUT)
     if r.returncode == 0:
         return _call(yaml.safe_load(r.stdout))
-    listed = subprocess.run(["git", "ls-tree", "--name-only", base, "--", path.as_posix()], capture_output=True, text=True)
+    listed = subprocess.run(["git", "ls-tree", "--name-only", base, "--", path.as_posix()],
+                            capture_output=True, text=True, timeout=GIT_TIMEOUT)
     if listed.returncode == 0 and not listed.stdout.strip():
         return None  # absent at base: a new workflow
     raise RuntimeError(f"git show {spec} failed: {(r.stderr or listed.stderr).strip()}")
@@ -203,11 +205,12 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] == "--pins":
         return _pins(Path(argv[1] if len(argv) > 1 else "."))
     base = argv[0] if argv else "v1"
-    if subprocess.run(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True).returncode:
+    if subprocess.run(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"],
+                      capture_output=True, timeout=GIT_TIMEOUT).returncode:
         print(f"::error::{base} is not fetched; check out with fetch-depth: 0 (tags included)")
         return 2
     listed = subprocess.run(["git", "ls-tree", "--name-only", f"{base}:{WORKFLOWS.as_posix()}"],
-                            capture_output=True, text=True).stdout.split()
+                            capture_output=True, text=True, timeout=GIT_TIMEOUT).stdout.split()
     errors, warnings = [], []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))

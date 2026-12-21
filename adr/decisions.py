@@ -43,6 +43,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 ADR_FILE = re.compile(r"^docs/adr/\d{4}-[a-z0-9-]+\.md$")
+GIT_TIMEOUT = 60
 CITES = re.compile(r"\bADR-\d{4}\b")
 NO_ADR = re.compile(r"^[ \t]*no-adr:[ \t]*(\S.*)$", re.MULTILINE)  # [ \t]: an empty reason never borrows the next line
 
@@ -555,7 +556,10 @@ def _with_rule_docs(changes: list[Change], read: Callable[[str], str | None]) ->
 
 def git_changes(root: Path, base: str, head: str) -> list[Change]:
     def git(*args: str, ok: bool = False) -> bytes | None:
-        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+        try:
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=GIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise SystemExit(f"git {' '.join(args)}: timed out after {GIT_TIMEOUT}s") from None
         if r.returncode and not ok:
             raise SystemExit(f"git {' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
         return r.stdout if r.returncode == 0 else None

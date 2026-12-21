@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_workflows  # noqa: E402
 from check_workflows import _call, compare, hygiene, main, pin_errors, templated_runs, unpinned  # noqa: E402
 
 import yaml  # noqa: E402
@@ -168,3 +169,14 @@ class Ownership(unittest.TestCase):
         self.assertIn("DARKROOM", peers.split("|"))
         rx = re.compile(rf"\b([A-Z][A-Z0-9]*_)*({peers})_URL\b")
         self.assertEqual([str(p.relative_to(self.ROOT)) for p in self.files() if rx.search(p.read_text())], [])
+
+    def test_at_passes_timeout(self):
+        import subprocess
+        from unittest import mock
+
+        fake = subprocess.CompletedProcess([], 0, "on: push\n", "")
+        with mock.patch.object(check_workflows.subprocess, "run", return_value=fake) as run_mock:
+            check_workflows._at("v1", Path(".github/workflows/ci.yml"))
+        timeout = run_mock.call_args.kwargs.get("timeout")
+        self.assertIsInstance(timeout, (int, float))
+        self.assertGreater(timeout, 0)

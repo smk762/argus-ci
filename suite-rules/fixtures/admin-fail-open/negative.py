@@ -30,6 +30,28 @@ def require_token(authorization: str | None) -> None:
         raise PermissionError("bad token")
 
 
+# Closed when unset unless a named opt-out says otherwise (argus-echo's clone routes).
+def clone_caller(authorization: str | None, tokens: list[tuple[str, str]]) -> str | None:
+    if not tokens:
+        if _clone_insecure():  # noqa: F821 - shape only
+            print("insecure clone call")
+            return None
+        raise PermissionError("CLONE_TOKENS is not configured, so this route is closed")
+    for name, token in tokens:
+        if check_bearer(authorization, token):
+            return name
+    raise PermissionError("bad token")
+
+
+def clone_gate(authorization: str | None, token: str) -> None:
+    if not token:
+        if _clone_insecure():  # noqa: F821 - shape only
+            return
+        raise PermissionError("CLONE_TOKEN is not configured, so this route is closed")
+    if not check_bearer(authorization, token):
+        raise PermissionError("bad token")
+
+
 def verify_signature(body: bytes, header: str | None, secret: str) -> bool:
     if not secret:
         return False

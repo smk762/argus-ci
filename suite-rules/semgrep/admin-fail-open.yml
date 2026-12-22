@@ -56,14 +56,39 @@ rules:
                     ...
                     <... enforce_role(...) ...>
           - pattern-either:
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          if not $T:
+                            ...
+                            return
+                      - pattern: |
+                          if not $T:
+                            ...
+                            return $X
+                  # Closed unless a named opt-out says otherwise: the branch is `if opt_out():` first, then a raise.
+                  # Nothing may come before the opt-out, where another return would go unseen. Whether the opt-out
+                  # checks the bind is not checked here.
+                  - pattern-not: |
+                      if not $T:
+                        if $OPT_OUT():
+                          ...
+                          return
+                        raise ...
+                  - pattern-not: |
+                      if not $T:
+                        if $OPT_OUT():
+                          ...
+                          return $X
+                        raise ...
+              # The patterns above also match an opt-out with an else, which may hold a return of its own.
               - pattern: |
                   if not $T:
-                    ...
-                    return
-              - pattern: |
-                  if not $T:
-                    ...
-                    return $X
+                    if $OPT_OUT():
+                      ...
+                    else:
+                      ...
+                    raise ...
           # Returning False or raising is the closed answer (a verify function's "no secret, nothing verifies").
           - pattern-not: |
               if not $T:

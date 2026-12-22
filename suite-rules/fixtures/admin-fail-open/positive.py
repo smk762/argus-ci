@@ -32,6 +32,38 @@ def check_caller(authorization: str | None, *, required: bool) -> None:
         raise PermissionError("bad token")
 
 
+# An opt-out that a raise follows is left alone, but only when it is the whole way through.
+def open_before_the_opt_out(authorization: str | None, token: str, path: str) -> None:
+    if not token:
+        if path.startswith("/public"):
+            return
+        if _insecure():  # noqa: F821 - shape only
+            return
+        raise PermissionError("closed")
+    if not hmac.compare_digest((authorization or "").encode(), token.encode()):
+        raise PermissionError("bad token")
+
+
+def open_after_the_opt_out(authorization: str | None, token: str) -> None:
+    if not token:
+        if _insecure():  # noqa: F821 - shape only
+            print("insecure")
+        return
+    if not hmac.compare_digest((authorization or "").encode(), token.encode()):
+        raise PermissionError("bad token")
+
+
+def open_in_the_else(authorization: str | None, token: str) -> None:
+    if not token:
+        if _insecure():  # noqa: F821 - shape only
+            return
+        else:
+            return
+        raise PermissionError("never reached")
+    if not hmac.compare_digest((authorization or "").encode(), token.encode()):
+        raise PermissionError("bad token")
+
+
 # The credential is checked only when a token is configured; with none, the request passes.
 class Server:
     def __init__(self, token: str) -> None:

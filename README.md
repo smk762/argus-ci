@@ -374,8 +374,8 @@ is published on loopback). Outside `argus_cortex/`, it flags:
   deprecated name), except inside a declared `Setting(...)`;
 - a `if not <token>:` branch that returns (anything but `False`) in a function that then compares a credential
   (`compare_digest`, `check_bearer`, `enforce_role`), unless the branch is only an `if opt_out():` that returns and then
-  a `raise` (argus-echo's clone routes: closed by default). The rule trusts that opt-out by its shape: it does not check
-  that the function is limited to loopback, so a reviewer must;
+  a `raise` (argus-echo's clone routes: closed by default). The opt-out is a call with no arguments to a function whose
+  name holds `insecure` or `opt_out`. The rule does not check that the function is limited to loopback, so a reviewer must;
 - a credential check under `if <token>:` with no `else`, unless that branch returns bare when the check passes
   (then falling through is the refusal).
 

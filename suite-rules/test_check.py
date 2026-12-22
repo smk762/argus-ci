@@ -737,7 +737,8 @@ class ExclusionScan(unittest.TestCase):
             lines = {h.line for h in check.run_semgrep([rule], Path(d), [])}
         found = {f.name for f in ast.walk(ast.parse(text)) if isinstance(f, ast.FunctionDef)
                  and any(f.lineno <= n <= f.end_lineno for n in lines)}
-        for name in ("check_caller", "open_before_the_opt_out", "open_after_the_opt_out", "open_in_the_else"):
+        for name in ("check_caller", "open_before_the_opt_out", "open_after_the_opt_out", "open_in_the_else",
+                     "open_on_a_call_that_is_no_opt_out", "open_on_a_method_of_an_opt_out_object"):
             self.assertIn(name, found)
 
 

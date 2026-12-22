@@ -24,7 +24,8 @@ the Release page does not resolve relative ones.
 - Suite rule `entrypoints-on-top`: an `ignore_imports` line for a submodule (`widget.lib -> widget.cli.fmt`) no longer
   ignores an import of its package (`widget.cli`).
 - Suite rule `admin-fail-open` leaves alone an `if not <token>:` branch that holds only an `if opt_out():` that returns
-  and then a `raise`: it is closed by default. The rule does not check what the opt-out function allows.
+  and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
+  does not check what it allows.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
 
 ### Fixed

@@ -52,6 +52,15 @@ def clone_gate(authorization: str | None, token: str) -> None:
         raise PermissionError("bad token")
 
 
+def settings_gate(authorization: str | None, token: str, settings) -> None:
+    if not token:
+        if settings.admin_opt_out():
+            return
+        raise PermissionError("closed")
+    if not check_bearer(authorization, token):
+        raise PermissionError("bad token")
+
+
 def verify_signature(body: bytes, header: str | None, secret: str) -> bool:
     if not secret:
         return False

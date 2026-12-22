@@ -81,6 +81,25 @@ rules:
                           ...
                           return $X
                         raise ...
+              # That exemption is for a function named as an opt-out (insecure, opt_out). Any other call that lets the
+              # request through is a hit: a pattern-not can't test the name, so the shape is matched again here.
+              - patterns:
+                  - pattern-either:
+                      - pattern: |
+                          if not $T:
+                            if $CALL():
+                              ...
+                              return
+                            raise ...
+                      - pattern: |
+                          if not $T:
+                            if $CALL():
+                              ...
+                              return $X
+                            raise ...
+                  - metavariable-regex:
+                      metavariable: $CALL
+                      regex: (?is)^(?!.*(insecure|opt_?out)\w*$)
               # The patterns above also match an opt-out with an else, which may hold a return of its own.
               - pattern: |
                   if not $T:

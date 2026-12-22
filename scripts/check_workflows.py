@@ -201,6 +201,16 @@ def _pins(target: Path) -> int:
     return 1 if errors else 0
 
 
+def _listed(base: str) -> list[str]:
+    """The file names in `.github/workflows` at *base*. A RuntimeError when git can't list them: an empty list would
+    skip the compatibility check for every workflow."""
+    r = subprocess.run(["git", "ls-tree", "-z", "--name-only", f"{base}:{WORKFLOWS.as_posix()}"],
+                       capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    if r.returncode:
+        raise RuntimeError(f"cannot list {WORKFLOWS.as_posix()} at {base}: {r.stderr.strip()}")
+    return sorted(name for name in r.stdout.split("\0") if name)
+
+
 def main(argv: list[str]) -> int:
     if argv and argv[0] == "--pins":
         return _pins(Path(argv[1] if len(argv) > 1 else "."))
@@ -209,8 +219,11 @@ def main(argv: list[str]) -> int:
                       capture_output=True, timeout=GIT_TIMEOUT).returncode:
         print(f"::error::{base} is not fetched; check out with fetch-depth: 0 (tags included)")
         return 2
-    listed = subprocess.run(["git", "ls-tree", "--name-only", f"{base}:{WORKFLOWS.as_posix()}"],
-                            capture_output=True, text=True, timeout=GIT_TIMEOUT).stdout.split()
+    try:
+        listed = _listed(base)
+    except RuntimeError as exc:
+        print(f"::error::{exc}")
+        return 2
     errors, warnings = [], []
     for path in sorted(WORKFLOWS.glob("*.y*ml")):
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -218,7 +231,7 @@ def main(argv: list[str]) -> int:
     for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
         doc = yaml.safe_load(path.read_text(encoding="utf-8"))
         errors += unpinned(path.as_posix(), doc) + templated_runs(path.as_posix(), doc)
-    for fname in sorted(listed):
+    for fname in listed:
         path = WORKFLOWS / fname
         try:
             old = _at(base, path)

@@ -211,6 +211,29 @@ def _entry_import(pkg: Package, rel: PurePosixPath, node: ast.AST) -> str | None
     return None
 
 
+def _imports(pkg: Package, rel: PurePosixPath, node: ast.Import | ast.ImportFrom) -> list[str]:
+    """Every entry-point module the statement imports, named as import-linter names it.
+
+    ``from widget.cli import sub`` imports ``widget.cli.sub`` when that is a module, else ``widget.cli``.
+    """
+    if isinstance(node, ast.Import):
+        names = [alias.name.split(".") for alias in node.names]
+    else:
+        if node.level:
+            inner = _relative_parts(rel, node.level, node.module or "")
+            base = None if inner is None else [pkg.name, *inner]
+        else:
+            base = (node.module or "").split(".")
+        if base is None or base[0] != pkg.name:
+            return []
+        names = []
+        for alias in node.names:
+            path = pkg.root.joinpath(*base[1:], alias.name)
+            is_module = path.with_name(alias.name + ".py").is_file() or path.is_dir()
+            names.append([*base, alias.name] if is_module else base)
+    return [".".join(n) for n in names if len(n) >= 2 and n[0] == pkg.name and n[1] in pkg.entry_stems]
+
+
 def _ignored(importer: str, imported: str, ignores: list[tuple[str, str]]) -> bool:
     """An ``ignore_imports`` line covers this direct import, the way a contract baseline does.
 
@@ -218,7 +241,7 @@ def _ignored(importer: str, imported: str, ignores: list[tuple[str, str]]) -> bo
     """
     for left, right in ignores:
         importer_hit = importer == left or importer.startswith(left + ".")
-        imported_hit = imported == right or imported.startswith(right + ".") or right.startswith(imported + ".")
+        imported_hit = imported == right or imported.startswith(right + ".")
         if importer_hit and imported_hit:
             return True
     return False
@@ -435,7 +458,7 @@ def _import_hits(pkg: Package, root: Path, exclude: tuple[str, ...], ignores: li
                             break
                 elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0 and node.module.startswith(pkg.name + "."):
                     target = node.module
-                if _ignored(importer, target, ignores):
+                if all(_ignored(importer, name, ignores) for name in _imports(pkg, pure, node) or [target]):
                     continue
                 by_line.setdefault(node.lineno, target)
             for line, target in sorted(by_line.items()):

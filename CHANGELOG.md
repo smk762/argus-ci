@@ -14,6 +14,21 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Changed
+
+- Suite rule `token-compare` sees a secret compared with a `.type` or `.kind` attribute, or with a field of an object
+  named `token` (`provided == token.value`). Only lexer and enum constants are still left alone: `token.OP`,
+  and `Token.COMMA`, `TOKEN_COMMA` or `AuthMethod.BEARER` compared with a `.type` or `.kind`.
+- Suite rule `urllib-scheme-allowlist` no longer takes `scheme not in (...)` for a check when the literal collection
+  holds anything but `http` and `https`.
+- Suite rule `entrypoints-on-top`: an `ignore_imports` line for a submodule (`widget.lib -> widget.cli.fmt`) no longer
+  ignores an import of its package (`widget.cli`).
+- The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
+
+### Fixed
+
+- `python-ci.yml`'s type check fails when mypy exits 1 without naming a type error, instead of passing.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added

@@ -203,13 +203,16 @@ def _pins(target: Path) -> int:
 
 
 def _listed(base: str) -> list[str]:
-    """The file names in `.github/workflows` at *base*. A RuntimeError when git can't list them: an empty list would
-    skip the compatibility check for every workflow."""
+    """The file names in `.github/workflows` at *base*. A RuntimeError when git can't list them or lists none: an
+    empty list would skip the compatibility check for every workflow."""
     r = subprocess.run(["git", "ls-tree", "-z", "--name-only", f"{base}:{WORKFLOWS.as_posix()}"],
                        capture_output=True, text=True, timeout=GIT_TIMEOUT)
     if r.returncode:
         raise RuntimeError(f"cannot list {WORKFLOWS.as_posix()} at {base}: {r.stderr.strip()}")
-    return sorted(name for name in r.stdout.split("\0") if name)
+    names = sorted(name for name in r.stdout.split("\0") if name)
+    if not names:  # git exits 0 for an empty tree (a missing directory is the nonzero exit above)
+        raise RuntimeError(f"cannot list {WORKFLOWS.as_posix()} at {base}: it holds no files there")
+    return names
 
 
 def main(argv: list[str]) -> int:

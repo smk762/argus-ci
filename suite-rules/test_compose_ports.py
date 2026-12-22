@@ -28,6 +28,18 @@ class Loader(unittest.TestCase):
         loaded = compose_ports.load_compose(text)
         self.assertEqual(loaded["services"]["api"]["ports"], ["0.0.0.0:1:1"])
 
+    def test_quoted_scalars_under_compose_tags_stay_strings(self):
+        text = 'a: !override "22"\nb: !override "8080:80"\nc: !reset ""\nd: !override 22\n'
+        loaded = compose_ports.load_compose(text)
+        self.assertEqual(loaded["a"], "22")
+        self.assertIsInstance(loaded["a"], str)
+        self.assertEqual(loaded["b"], "8080:80")
+        self.assertIsInstance(loaded["b"], str)
+        self.assertEqual(loaded["c"], "")
+        self.assertIsInstance(loaded["c"], str)
+        self.assertEqual(loaded["d"], 22)
+        self.assertIsInstance(loaded["d"], int)
+
 
 class Interpolation(unittest.TestCase):
     def test_an_unset_variable_uses_its_default(self):
@@ -91,6 +103,13 @@ class Scan(unittest.TestCase):
         bad = "services:\n  api:\n    ports:\n      - 8107\n"
         self.assertEqual(self.hits({"compose.yaml": good}), [])
         self.assertIn("ephemeral", self.hits({"compose.yaml": bad})[0][1])
+
+    def test_reversed_port_ranges_are_rejected(self):
+        self.assertIsNone(compose_ports.parse_short("127.0.0.1:8080-8000:80"))
+        self.assertEqual(compose_ports.parse_short("127.0.0.1:8000-8080:80"), ("127.0.0.1", "8000-8080", "80"))
+        hits = self.hits({"compose.yaml": 'services:\n  api:\n    ports:\n      - "127.0.0.1:8080-8000:80"\n'})
+        self.assertEqual(len(hits), 1)
+        self.assertIn("unreadable", hits[0][1])
 
     def test_symlinked_compose_files_and_dirs_outside_root_are_skipped(self):
         with tempfile.TemporaryDirectory() as tmp:

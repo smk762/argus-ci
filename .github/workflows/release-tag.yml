@@ -33,16 +33,17 @@ jobs:
           echo "$GIT_BOLT_SHA256  $RUNNER_TEMP/git-bolt" | sha256sum -c -
           chmod +x "$RUNNER_TEMP/git-bolt"
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Fetch the tag object itself
+      # Bolt-Commit covers the commit's history, so the checkout's one-commit clone is not enough to check it.
+      - name: Fetch the tag object and the history it names
         env:
           TAG: ${{ github.ref_name }}
-        run: git fetch --no-tags --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
+        run: git fetch --no-tags --unshallow origin "+refs/tags/$TAG:refs/tags/$TAG"
       - name: git bolt verify tag
         env:
           TAG: ${{ github.ref_name }}
         run: |
           git config gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/release-signers"
-          git bolt verify tag "$TAG" --tree-only
+          git bolt verify tag "$TAG"
 
   github-release:
     needs: signed

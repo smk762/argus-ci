@@ -76,16 +76,20 @@ class Hygiene(unittest.TestCase):
             "      - run: echo\n"
             "  b:\n    uses: other/repo/.github/workflows/x.yml@main\n"
             "  c:\n    uses: smk762/argus-ci/.github/workflows/suite-check.yml@v1\n"
+            "  d:\n    uses: smk762/argus-ci/.github/workflows/suite-check.yml@main\n"
+            "  e:\n    uses: smk762/argus-ci/.github/workflows/suite-check.yml@feature-branch\n"
         )
         found = unpinned("w", wf)
-        self.assertEqual(len(found), 4)
+        self.assertEqual(len(found), 6)
         text = " ".join(found)
         self.assertIn("actions/setup-node@v7", text)
         self.assertIn("actions/checkout@11d5960", text)
         self.assertIn("docker://alpine:3", text)
         self.assertNotIn(digest, text)
         self.assertIn("other/repo", text)
-        self.assertNotIn("argus-ci", text)
+        self.assertIn("suite-check.yml@main", text)
+        self.assertIn("suite-check.yml@feature-branch", text)
+        self.assertNotIn("@v1", text)
         self.assertNotIn("./.github", text)
         composite = yaml.safe_load("runs:\n  using: composite\n  steps:\n    - uses: actions/cache/save@v4\n")
         self.assertEqual(len(unpinned("action.yml", composite)), 1)
@@ -121,6 +125,40 @@ class PythonCi(unittest.TestCase):
         # The input reaches the script through env, so the step script itself is never templated.
         self.assertEqual(step["env"]["POST_TEST"], "${{ inputs.post-test }}")
         self.assertNotIn("${{", step["run"])
+
+
+class DocsCheck(unittest.TestCase):
+    def test_allow_pattern_applies_per_finding_and_never_skips_denylist(self):
+        import os
+        import subprocess
+        import sys
+        import tempfile
+        import textwrap
+
+        wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/docs-check.yml").read_text())
+        step = next(s for s in wf["jobs"]["hygiene"]["steps"] if s.get("name") == "Scan published docs")
+        run_src = step["run"]
+        script = textwrap.dedent(run_src.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            lst = Path(tmp, "docs.lst")
+            lst.write_bytes(b"README.md\0")
+            Path(tmp, "README.md").write_text("example secretword 192.168.1.5\n", encoding="utf-8")
+            env = {**os.environ, "ALLOW": "example", "DENYLIST": "secretword"}
+            res = subprocess.run([sys.executable, "-c", script, str(lst)], cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("private term: (denylisted)", res.stdout)
+            self.assertIn("private or link-local IP: 192.168.1.5", res.stdout)
+
+            Path(tmp, "README.md").write_text("doc 192.168.1.5\n", encoding="utf-8")
+            env_ok = {**os.environ, "ALLOW": r"192\.168\.1\.5", "DENYLIST": "secretword"}
+            res_ok = subprocess.run([sys.executable, "-c", script, str(lst)], cwd=tmp, env=env_ok, capture_output=True, text=True)
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+
+            Path(tmp, "README.md").write_text("doc secretword\n", encoding="utf-8")
+            env_deny = {**os.environ, "ALLOW": "secretword", "DENYLIST": "secretword"}
+            res_deny = subprocess.run([sys.executable, "-c", script, str(lst)], cwd=tmp, env=env_deny, capture_output=True, text=True)
+            self.assertEqual(res_deny.returncode, 1)
+            self.assertIn("private term: (denylisted)", res_deny.stdout)
 
 
 class ScriptInjection(unittest.TestCase):

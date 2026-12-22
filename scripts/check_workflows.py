@@ -136,6 +136,7 @@ def templated_runs(name: str, doc: object) -> list[str]:
 
 _SHA = re.compile(r"@[0-9a-f]{40}$")
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+_ARGUS_CI_TAG = re.compile(r"@v[1-9]\d*$")
 
 
 def _movable(ref: str) -> str | None:
@@ -146,7 +147,7 @@ def _movable(ref: str) -> str | None:
         if _DIGEST.search(ref):
             return None
         return f"`{ref}` is not pinned to an image digest (`docker://image@sha256:<64 hex>`)"
-    if ref.startswith("smk762/argus-ci/"):
+    if ref.startswith("smk762/argus-ci/") and _ARGUS_CI_TAG.search(ref):
         return None  # consumers pin @v1; the scripts follow that tag (ADR-0011)
     if _SHA.search(ref):
         return None

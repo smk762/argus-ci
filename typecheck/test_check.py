@@ -66,8 +66,17 @@ class Parse(unittest.TestCase):
         self.assertEqual(sorted(check.errors_by_file(out)), ["src/pkg/a.py", "src/pkg/b.py"])
 
     def test_an_error_with_no_file_fails_closed(self):
-        with self.assertRaisesRegex(ValueError, "did not check"):
-            check.errors_by_file("error: Duplicate module named 'pkg'\n")
+        for bad in (
+            "error: Duplicate module named 'pkg'\n",
+            "mypy: error: Unrecognized option --bogus\n",
+            "pyproject.toml: error: Invalid config\n",
+            "usage: mypy [-h] ...\n",
+            "Daemon crashed\n",
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "did not check"):
+                check.errors_by_file(bad)
+        self.assertEqual(check.errors_by_file("Success: no issues found in 1 source file\n"), {})
+        self.assertEqual(check.errors_by_file("src/pkg/a.py:3: warning: Unused ignore\n"), {})
 
     def test_judge(self):
         new, stale = check.judge({"a.py": ["a.py:1: error: x"], "b.py": ["b.py:1: error: y"]}, {"b.py", "c.py"})

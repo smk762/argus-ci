@@ -60,8 +60,10 @@ def _strip_comment(raw: str) -> str:
                 escaped = True  # `''` inside a single-quoted scalar is a quote, not its end
             elif ch == quote:
                 quote = ""
-        elif ch in "'\"" and (not raw[:i].strip() or raw[:i].rstrip()[-1] in "[,"):
-            quote = ch
+        elif ch in "'\"":
+            before = raw[:i].rstrip()
+            if not before or before[-1] in "[," or (before[-1] == ":" and i > len(before)):
+                quote = ch
         elif ch == "#" and i and raw[i - 1].isspace():
             return raw[:i]
     return raw

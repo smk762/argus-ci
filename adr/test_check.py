@@ -83,6 +83,11 @@ class Lint(unittest.TestCase):
         adr, _ = check.parse("docs/adr/0001-x.md", "---\ntitle: 'Don''t vendor #12'  # why\n---\n# 0001. X\n")
         self.assertEqual(adr.meta["title"], "Don't vendor #12")
 
+    def test_quoted_mapping_values_preserve_hash_before_comment(self):
+        self.assertEqual(check._strip_comment('title: "Supersede #12"  # comment'), 'title: "Supersede #12"  ')
+        self.assertEqual(check._strip_comment("title: 'Supersede #12'  # comment"), "title: 'Supersede #12'  ")
+        self.assertEqual(check._strip_comment("note: Don't # comment"), "note: Don't ")
+
     def test_only_one_matching_quote_pair_is_removed(self):
         self.assertEqual(check._scalar('"Drop \'legacy\'"'), "Drop 'legacy'")
         self.assertEqual(check._scalar('"say \\"hi\\" in C:\\\\tmp"'), 'say "hi" in C:\\tmp')

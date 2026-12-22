@@ -421,6 +421,129 @@ class OracleTest(unittest.TestCase):
         self.assertEqual([h[0] for h in hits], ["app.py"])
         self.assertIn("::warning::inter-path-join: 'generated.py'", err.getvalue())
 
+    def test_scan_deduplicates_symlinked_python_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            real = Path(d, "app.py")
+            real.write_text("def f(root, name):\n    return (root / name).read_text()\n")
+            Path(d, "alias.py").symlink_to(real)
+            hits = ipj.scan(Path(d), [], (), "inter-path-join")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][0], "app.py")
+
+    def test_match_and_trystar_bodies_are_analyzed(self):
+        match_src = (
+            "def f(root, name, kind):\n"
+            "    match kind:\n"
+            "        case 'a':\n"
+            "            return (root / name).read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(match_src))
+        trystar_src = (
+            "def f(root, name):\n"
+            "    try:\n"
+            "        pass\n"
+            "    except* ValueError:\n"
+            "        return (root / name).read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(trystar_src))
+
+    def test_augassign_tracks_path_joins(self):
+        div_src = (
+            "def f(root, name):\n"
+            "    p = root\n"
+            "    p /= name\n"
+            "    return p.read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(div_src))
+        add_src = (
+            "def f(root, name):\n"
+            "    rel = 'prefix'\n"
+            "    rel += name\n"
+            "    return (root / rel).read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(add_src))
+
+    def test_clean_reassignment_clears_stale_join_state(self):
+        src = (
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    p = root / 'fixed.txt'\n"
+            "    return p.read_text()\n"
+        )
+        self.assertEqual(ipj.analyze_source(src), [])
+
+    def test_retaint_inside_if_branch_persists_after_merge(self):
+        src = (
+            "def f(root, name, filename, cond):\n"
+            "    p = safe_join(root, name)\n"
+            "    if cond:\n"
+            "        p = root / filename\n"
+            "    return p.read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+
+    def test_dictcomp_return_builder_is_tracked(self):
+        src = (
+            "def _build(root, files):\n"
+            "    return {k: root / k for k in files}\n"
+            "def use(root, files):\n"
+            "    return _build(root, files)\n"
+        )
+        fn = next(n for n in __import__("ast").parse(src).body if n.name == "_build")
+        res = ipj._return_joined(fn.body[0].value, {"files"}, set(), {}, {}, set())
+        self.assertIsNotNone(res)
+
+    def test_comprehension_target_over_clean_iterable_shadows_taint(self):
+        builder_src = (
+            "def _build(root, name):\n"
+            "    return [root / name for name in ('a', 'b')]\n"
+        )
+        fn = __import__("ast").parse(builder_src).body[0]
+        self.assertIsNone(ipj._return_joined(fn.body[0].value, {"name"}, set(), {}, {}, set()))
+        sink_src = (
+            "def f(root, name):\n"
+            "    return [(root / name).read_text() for name in ('a', 'b')]\n"
+        )
+        self.assertEqual(ipj.analyze_source(sink_src), [])
+
+    def test_comprehension_filter_respects_polarity_and_target(self):
+        negated_src = (
+            "def f(root, paths):\n"
+            "    return [(root / p).read_text() for p in paths if not is_within(root, p)]\n"
+        )
+        self.assertTrue(ipj.analyze_source(negated_src))
+        other_target_src = (
+            "def f(root, paths, files):\n"
+            "    return [(root / p / f).read_text() for p in paths for f in files if is_within(root, p)]\n"
+        )
+        self.assertTrue(ipj.analyze_source(other_target_src))
+        safe_src = (
+            "def f(root, paths):\n"
+            "    return [(root / p).read_text() for p in paths if is_within(root, p)]\n"
+        )
+        self.assertEqual(ipj.analyze_source(safe_src), [])
+
+    def test_sink_helper_requires_dominating_validation_before_sink(self):
+        after_src = (
+            "def _read(path):\n"
+            "    data = path.read_text()\n"
+            "    safe_name(path)\n"
+            "    return data\n"
+            "def caller(root, name):\n"
+            "    return _read(root / name)\n"
+        )
+        self.assertTrue(ipj.analyze_source(after_src))
+        branch_src = (
+            "def _read(path, flag):\n"
+            "    if flag:\n"
+            "        if not is_within(path):\n"
+            "            raise ValueError\n"
+            "    return path.read_text()\n"
+            "def caller(root, name, flag):\n"
+            "    return _read(root / name, flag)\n"
+        )
+        self.assertTrue(ipj.analyze_source(branch_src))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -184,7 +184,7 @@ class Immutable(unittest.TestCase):
 
         def fake_run(cmd, **kwargs):
             seen.append(kwargs.get("timeout"))
-            return subprocess.CompletedProcess(cmd, 0, "", "")
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
 
         with mock.patch.object(check.subprocess, "run", fake_run):
             check.read_ref(Path("."), "HEAD")
@@ -192,6 +192,17 @@ class Immutable(unittest.TestCase):
         for t in seen:
             self.assertIsInstance(t, (int, float))
             self.assertGreater(t, 0)
+
+    def test_read_ref_handles_non_utf8_blob(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            adr_dir = Path(tmp) / "docs" / "adr"
+            adr_dir.mkdir(parents=True)
+            (adr_dir / "0001-bin.md").write_bytes(b"ok \xff\xfe end\n")
+            for args in (["init", "-q"], ["add", "."],
+                         ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]):
+                subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True)
+            got = check.read_ref(Path(tmp), "HEAD")
+            self.assertEqual(got, {"docs/adr/0001-bin.md": "ok \ufffd\ufffd end\n"})
 
 
 if __name__ == "__main__":

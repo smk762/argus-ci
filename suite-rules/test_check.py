@@ -965,6 +965,16 @@ class PathAndTimeout(unittest.TestCase):
         self.assertIsInstance(timeout, (int, float))
         self.assertGreater(timeout, 0)
 
+    def test_fixtures_refuses_rule_id_escaping_fixtures_root(self):
+        for bad_id in ("../escape", "/tmp/evil"):
+            rule = check.Rule(
+                id=bad_id, cls="test", tool="ruff", severity="MEDIUM", message="desc", codes=("E",), kind="guard"
+            )
+            res = check.fixtures([rule])
+            self.assertEqual(len(res), 1)
+            self.assertFalse(res[0]["ok"])
+            self.assertIn("outside fixtures root", res[0]["note"])
+
 
 if __name__ == "__main__":
     unittest.main()

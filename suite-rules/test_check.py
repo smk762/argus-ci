@@ -675,13 +675,21 @@ class RuleExclusions(unittest.TestCase):
 
     def test_only_a_capitalised_member_of_a_token_module_is_a_lexer_constant(self):
         module, member = self.regex("token-compare", "$M"), self.regex("token-compare", "$C")
-        for name in ("token", "tokenize", "Token", "lexer.Token"):
+        for name in ("token", "tokenize"):
             self.assertTrue(module.match(name), name)
-        for name in ("settings", "self", "access_token", "tokenizer"):
+        for name in ("settings", "self", "access_token", "tokenizer", "Token", "tokens", "settings.tokens"):
             self.assertFalse(module.match(name), name)
         self.assertTrue(member.match("COMMENT"))
         for name in ("value", "secret", "_raw"):
             self.assertFalse(member.match(name), name)
+
+    def test_a_type_or_kind_is_compared_with_a_token_or_enum_constant(self):
+        rx = self.regex("token-compare", "$L")
+        for name in ("Token.COMMA", "lexer.Token.COMMA", "tokens.OP", "Token.Comment.Single", "TOKEN_COMMA",
+                     "lexer.TOKEN_COMMA", "AuthMethod.BEARER", "models.Credential.API_KEY"):
+            self.assertTrue(rx.match(name), name)
+        for name in ("api_token", "token.value", "API_TOKEN", "settings.API_TOKEN", "client_secret", "Settings.api_token"):
+            self.assertFalse(rx.match(name), name)
 
     def test_only_http_and_https_are_a_scheme_allowlist(self):
         rx = self.regex("urllib-scheme-allowlist", "$SCHEMES")
@@ -709,6 +717,7 @@ class ExclusionScan(unittest.TestCase):
 
     def test_every_function_in_the_new_positive_fixtures_is_a_hit(self):
         self.assertEqual(self.hits("token-compare", "positive_type_and_token_fields.py"), 4)
+        self.assertEqual(self.hits("token-compare", "positive_token_constants.py"), 4)
         self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_scheme_denylist.py"), 3)
 
 

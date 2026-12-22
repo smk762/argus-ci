@@ -17,7 +17,8 @@ the Release page does not resolve relative ones.
 ### Changed
 
 - Suite rule `token-compare` sees a secret compared with a `.type` or `.kind` attribute, or with a field of an object
-  named `token` (`provided == token.value`). Only lexer constants such as `token.OP` are still left alone.
+  named `token` (`provided == token.value`). Only lexer and enum constants are still left alone: `token.OP`,
+  and `Token.COMMA`, `TOKEN_COMMA` or `AuthMethod.BEARER` compared with a `.type` or `.kind`.
 - Suite rule `urllib-scheme-allowlist` no longer takes `scheme not in (...)` for a check when the literal collection
   holds anything but `http` and `https`.
 - Suite rule `entrypoints-on-top`: an `ignore_imports` line for a submodule (`widget.lib -> widget.cli.fmt`) no longer

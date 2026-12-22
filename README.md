@@ -219,7 +219,7 @@ To regenerate the reference locally, run `uv run python -m typer argus_curator.c
 | `cli-output`     | `docs/cli.md` | Committed path of the reference.                                           |
 | `install-extras` | `""`          | Extras needed to import the CLI, e.g. `cli`.                               |
 | `python-version` | `3.13`        | Python used to import the CLI.                                             |
-| `allow-pattern`  | `""`          | Regex. A finding on a line matching it is ignored (for false positives).   |
+| `allow-pattern`  | `""`          | Regex. A finding whose matched text matches it is ignored (for false positives). A `denylist` hit never is. |
 
 Secret: `denylist` (optional). It holds newline-separated private terms, matched case-insensitively. It is
 never committed. A secret is not passed to pull requests from forks, so the denylist is skipped there.

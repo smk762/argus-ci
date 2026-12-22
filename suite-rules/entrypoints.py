@@ -41,7 +41,7 @@ _SKIP = {"__pycache__", ".git"}
 
 
 def _silence(rule_id: str) -> re.Pattern[str]:
-    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}\b")
+    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}(?![\w.-])")
 
 
 def _silenced(lines: list[str], rule_id: str, *numbers: int) -> bool:
@@ -467,6 +467,10 @@ def _root_names(parser: configparser.ConfigParser | None) -> list[str]:
     return names
 
 
+def _module_exists(pkg: Package, name: str) -> bool:
+    return name in pkg.entries or name in pkg.public or name in pkg.private
+
+
 def _ghost_entry_problems(pkg: Package, parser: configparser.ConfigParser) -> list[str]:
     """A contract that names cli/server/__main__ before the file exists. import-linter errors on it.
 
@@ -480,7 +484,7 @@ def _ghost_entry_problems(pkg: Package, parser: configparser.ConfigParser) -> li
     if kind == "forbidden":
         for name in _items(parser.get(CONTRACT, "forbidden_modules", fallback="")):
             stem = name.split(".")[-1]
-            if stem in ENTRY_NAMES and name not in pkg.entries and name not in pkg.public and name not in pkg.private:
+            if stem in ENTRY_NAMES and not _module_exists(pkg, name):
                 ghosts.append(name)
     elif kind == "layers":
         containers = _items(parser.get(CONTRACT, "containers", fallback=""))
@@ -497,7 +501,7 @@ def _ghost_entry_problems(pkg: Package, parser: configparser.ConfigParser) -> li
                     continue
                 resolved = _resolve(container, name)
                 stem = resolved.split(".")[-1]
-                if stem in ENTRY_NAMES and resolved not in pkg.entries:
+                if stem in ENTRY_NAMES and not _module_exists(pkg, resolved):
                     ghosts.append(resolved)
     if not ghosts:
         return []
@@ -513,11 +517,11 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
     packages = _packages(root, _root_names(parser))
     interesting = {name: pkg for name, pkg in packages.items() if pkg.entries}
     has_contract = parser is not None and parser.has_section(CONTRACT)
-    if not interesting and not has_contract:
+    if not broken and not interesting and not has_contract:
         return []
     hits: list[tuple[str, int, str]] = []
     if broken:
-        hits.extend(_broken_config(root, paths, rule_id, interesting))
+        hits.extend(_broken_config(root, paths, rule_id))
         for pkg in interesting.values():
             for rel, line, detail in _import_hits(pkg, root, exclude, [], rule_id):
                 if _selected(rel, paths):
@@ -542,10 +546,7 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
     return hits
 
 
-def _broken_config(root: Path, paths: list[str], rule_id: str,
-                   packages: dict[str, Package]) -> list[tuple[str, int, str]]:
-    if not packages:
-        return []
+def _broken_config(root: Path, paths: list[str], rule_id: str) -> list[tuple[str, int, str]]:
     rel = ".importlinter"
     if not _selected(rel, paths):
         return []

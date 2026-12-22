@@ -204,6 +204,14 @@ class Imports(unittest.TestCase):
             "widget/cli.py": "",
             ".importlinter": _contract("widget.lib", "widget.cli"),
         }), [])
+        hits = _repo({
+            "widget/__init__.py": "",
+            "widget/lib.py": "import widget.cli\n",
+            "widget/cli.py": "",
+            ".importlinter": _contract("widget.lib", "widget.cli"),
+        })
+        self.assertEqual(len(hits), 1)
+        self.assertTrue(hits[0][0].endswith("widget/lib.py"), hits)
 
     def test_importing_a_name_called_server_is_not_the_module(self):
         self.assertEqual(_repo({
@@ -213,6 +221,40 @@ class Imports(unittest.TestCase):
             "src/widget/cli.py": "",
             ".importlinter": _contract("widget.lib\n            widget.helpers", "widget.cli"),
         }), [])
+
+    def test_broken_importlinter_in_flat_layout_is_reported(self):
+        hits = _repo({
+            "widget/__init__.py": "",
+            "widget/lib.py": "VALUE = 1\n",
+            "widget/cli.py": "",
+            ".importlinter": "[not-closed\n",
+        })
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][0], ".importlinter")
+
+    def test_layers_ghost_check_accepts_public_and_private_modules(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg_root = Path(d, "widget")
+            pkg_root.mkdir()
+            (pkg_root / "__init__.py").write_text("")
+            pkg = entrypoints.Package("widget", pkg_root)
+            pkg.public.add("widget.cli")
+            parser = entrypoints._parser(
+                "[importlinter:contract:entrypoints-on-top]\n"
+                "name = entry points on top\n"
+                "type = layers\n"
+                "containers =\n"
+                "    widget\n"
+                "layers =\n"
+                "    cli\n"
+            )
+            self.assertEqual(entrypoints._ghost_entry_problems(pkg, parser), [])
+
+    def test_silence_comment_does_not_match_rule_id_prefix(self):
+        for comment in ("# nosemgrep: entrypoints-on-top-extra", "# noqa: entrypoints-on-top.v2"):
+            with self.subTest(comment):
+                self.assertFalse(entrypoints._silenced([comment], "entrypoints-on-top", 1))
+        self.assertTrue(entrypoints._silenced(["# nosemgrep: entrypoints-on-top"], "entrypoints-on-top", 1))
 
 
 if __name__ == "__main__":

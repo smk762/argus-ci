@@ -604,18 +604,22 @@ def git_changes(root: Path, base: str, head: str) -> list[Change]:
 
 
 def dir_changes(base: Path, head: Path) -> list[Change]:
-    def files(d: Path) -> dict[str, str]:
+    def files(d: Path) -> dict[str, bytes]:
         # A symlink is its target's name, as git stores it: reading through one would read outside the checkout.
-        out = {}
+        out: dict[str, bytes] = {}
         for dirpath, dirnames, filenames in os.walk(d):  # os.walk doesn't descend into a symlinked directory
             for name in filenames + [n for n in dirnames if os.path.islink(os.path.join(dirpath, n))]:
                 p = Path(dirpath, name)
-                out[p.relative_to(d).as_posix()] = (os.readlink(p) if p.is_symlink()
-                                                    else p.read_text(encoding="utf-8", errors="replace"))
+                out[p.relative_to(d).as_posix()] = (os.fsencode(os.readlink(p)) if p.is_symlink()
+                                                    else p.read_bytes())
         return out
 
+    def decode(raw: bytes | None) -> str | None:
+        return None if raw is None else raw.decode("utf-8", errors="replace")
+
     a, b = files(base), files(head)
-    return _with_rule_docs([(p, a.get(p), b.get(p)) for p in sorted(set(a) | set(b)) if a.get(p) != b.get(p)], b.get)
+    changes = [(p, decode(a.get(p)), decode(b.get(p))) for p in sorted(set(a) | set(b)) if a.get(p) != b.get(p)]
+    return _with_rule_docs(changes, lambda doc: decode(b.get(doc)))
 
 
 def main(argv: list[str] | None = None) -> int:

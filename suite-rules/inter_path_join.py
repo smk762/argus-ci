@@ -717,22 +717,57 @@ def _fn_uses_param_as_fs_sink(
 
 
 def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    """Parameters *fn* can return unsanitized.
+
+    Guard state flows out of nested blocks: a name counts as guarded after a block only when every path
+    that falls through it leaves the name guarded.
+    """
     param_names = {a.arg for a in _all_args(fn)}
     out: set[str] = set()
     try_types = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
-    def _walk(stmts: list[ast.stmt], guarded: set[str], resolved: set[str]) -> None:
+    def _reassigned(stmts: list[ast.stmt]) -> tuple[set[str], set[str]]:
+        """Names an assignment anywhere in *stmts* leaves unguarded, and names one leaves unresolved."""
+        unguarded: set[str] = set()
+        unresolved: set[str] = set()
+        for stmt in stmts:
+            if isinstance(stmt, defs):
+                continue
+            for n in _walk_no_nested_defs(stmt):
+                if not isinstance(n, (ast.Assign, ast.AnnAssign)) or n.value is None:
+                    continue
+                targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+                tnames = [t.id for t in targets if isinstance(t, ast.Name)]
+                val = n.value
+                if not (isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute) and val.func.attr == "resolve"):
+                    unresolved.update(tnames)
+                if not _is_direct_raising_sanitizer(val):
+                    unguarded.update(tnames)
+        return unguarded, unresolved
+
+    def _merge(*states: tuple[set[str], set[str]] | None) -> tuple[set[str], set[str]] | None:
+        """What holds on every path that falls through; None when none does."""
+        live = [s for s in states if s is not None]
+        if not live:
+            return None
+        return set.intersection(*(s[0] for s in live)), set.intersection(*(s[1] for s in live))
+
+    def _walk(stmts: list[ast.stmt], guarded: set[str], resolved: set[str]) -> tuple[set[str], set[str]] | None:
+        """Walk *stmts*; return the (guarded, resolved) state after them, or None when they return or raise."""
         guarded = set(guarded)
         resolved = set(resolved)
         for stmt in stmts:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if isinstance(stmt, defs):
                 continue
             if isinstance(stmt, ast.Return):
                 val = stmt.value
                 if val is not None and not _is_direct_raising_sanitizer(val):
                     if isinstance(val, ast.Name) and val.id in param_names and val.id not in guarded:
                         out.add(val.id)
-                continue
+                return None
+            if isinstance(stmt, ast.Raise):
+                return None
             if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
                 val = stmt.value
                 if val is not None:
@@ -755,29 +790,60 @@ def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
                 continue
             if isinstance(stmt, ast.If):
                 pos = _vars_validated_by_positive_cond(stmt.test, resolved)
-                _walk(stmt.body, guarded | pos, resolved)
-                if stmt.orelse:
-                    _walk(stmt.orelse, guarded, resolved)
+                body_end = _walk(stmt.body, guarded | pos, resolved)
+                rejected: set[str] = set()
                 if _body_exits(stmt.body):
-                    guarded |= _vars_validated_by_rejecting_if(stmt.test, resolved)
+                    # `continue`/`break` leave the body too: the loop's own merge covers where they land.
+                    body_end = None
+                    rejected = _vars_validated_by_rejecting_if(stmt.test, resolved)
+                merged = _merge(body_end, _walk(stmt.orelse, guarded | rejected, resolved))
+                if merged is None:
+                    return None
+                guarded, resolved = merged
                 continue
             if isinstance(stmt, try_types):
-                _walk(stmt.body, guarded, resolved)
+                handler_bodies = [s for h in stmt.handlers for s in h.body]
+                # The body can raise after any statement, so a handler sees only what holds throughout it.
+                unguarded, unresolved = _reassigned(stmt.body)
+                body_end = _walk(stmt.body, guarded, resolved)
+                ends = [_walk(stmt.orelse, *body_end) if body_end is not None else None]
                 for h in stmt.handlers:
-                    _walk(h.body, guarded, resolved)
-                _walk(stmt.orelse, guarded, resolved)
-                _walk(stmt.finalbody, guarded, resolved)
+                    ends.append(_walk(h.body, guarded - unguarded, resolved - unresolved))
+                # `finally` also runs on the way out of a return or a raise: check its returns for that path.
+                unguarded, unresolved = _reassigned(stmt.body + handler_bodies + stmt.orelse)
+                _walk(stmt.finalbody, guarded - unguarded, resolved - unresolved)
+                merged = _merge(*ends)
+                if merged is None:
+                    return None
+                merged = _walk(stmt.finalbody, *merged)
+                if merged is None:
+                    return None
+                guarded, resolved = merged
                 continue
             if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
-                for case in stmt.cases:
-                    _walk(case.body, guarded, resolved)
+                # No case may match, so the state before the match is one of the paths.
+                merged = _merge((guarded, resolved), *(_walk(case.body, guarded, resolved) for case in stmt.cases))
+                assert merged is not None
+                guarded, resolved = merged
                 continue
             if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                # The body may run zero times, or again after a `continue`, and a `break` leaves it midway:
+                # a guard added inside does not outlive the loop, and an unguarded reassignment anywhere
+                # inside holds from its first statement on.
+                unguarded, unresolved = _reassigned(stmt.body + stmt.orelse)
+                guarded -= unguarded
+                resolved -= unresolved
                 _walk(stmt.body, guarded, resolved)
-                _walk(stmt.orelse, guarded, resolved)
+                merged = _merge((guarded, resolved), _walk(stmt.orelse, guarded, resolved))
+                assert merged is not None
+                guarded, resolved = merged
                 continue
             if isinstance(stmt, (ast.With, ast.AsyncWith)):
-                _walk(stmt.body, guarded, resolved)
+                unguarded, unresolved = _reassigned(stmt.body)
+                body_end = _walk(stmt.body, guarded, resolved)
+                # A context manager may swallow the body's raise, so the code after it stays reachable.
+                guarded, resolved = body_end if body_end is not None else (guarded - unguarded, resolved - unresolved)
+        return guarded, resolved
 
     _walk(fn.body, set(), set())
     return out

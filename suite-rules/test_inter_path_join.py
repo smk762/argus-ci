@@ -461,6 +461,67 @@ class OracleTest(unittest.TestCase):
         fn = __import__("ast").parse(src).body[0]
         self.assertEqual(ipj._fn_passthru_params(fn), {0})
 
+    @staticmethod
+    def _passthru(body: str) -> set[int]:
+        src = "def pick(p, flag, raw, items):\n" + "".join(f"    {line}\n" for line in body.splitlines())
+        return ipj._fn_passthru_params(__import__("ast").parse(src).body[0])
+
+    def test_an_unguarded_reassignment_in_a_nested_block_outlives_the_block(self):
+        cases = {
+            "if": "safe_name(p)\nif flag:\n    p = raw\nreturn p",
+            "else": "safe_name(p)\nif flag:\n    pass\nelse:\n    p = raw\nreturn p",
+            "else of a rejecting if": "if not is_safe_name(p):\n    raise ValueError\nelse:\n    p = raw\nreturn p",
+            "try": "safe_name(p)\ntry:\n    p = raw\nexcept OSError:\n    pass\nreturn p",
+            "except": "safe_name(p)\ntry:\n    flag()\nexcept OSError:\n    p = raw\nreturn p",
+            "finally": "safe_name(p)\ntry:\n    flag()\nfinally:\n    p = raw\nreturn p",
+            "for": "safe_name(p)\nfor i in items:\n    p = raw\nreturn p",
+            "while": "safe_name(p)\nwhile flag:\n    p = raw\nreturn p",
+            "with": "safe_name(p)\nwith flag:\n    p = raw\nreturn p",
+            "match": "safe_name(p)\nmatch flag:\n    case 1:\n        p = raw\nreturn p",
+            "nested": "safe_name(p)\nif flag:\n    for i in items:\n        with i:\n            p = raw\nreturn p",
+        }
+        for name, body in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self._passthru(body), {0})
+
+    def test_a_guard_in_a_nested_block_counts_only_when_every_path_has_it(self):
+        guarded = {
+            "try, handler raises": "try:\n    p = safe_basename(p)\nexcept ValueError:\n    raise\nreturn p",
+            "with": "with flag:\n    p = safe_name(p)\nreturn p",
+            "both branches": "if flag:\n    p = safe_name(p)\nelse:\n    safe_basename(p)\nreturn p",
+            "else raises": "if flag:\n    p = safe_name(p)\nelse:\n    raise ValueError\nreturn p",
+            "finally": "try:\n    flag()\nfinally:\n    p = safe_name(p)\nreturn p",
+        }
+        for name, body in guarded.items():
+            with self.subTest(name):
+                self.assertEqual(self._passthru(body), set())
+        unguarded = {
+            "one branch": "if flag:\n    p = safe_name(p)\nreturn p",
+            "try, handler falls through": "try:\n    p = safe_basename(p)\nexcept ValueError:\n    pass\nreturn p",
+            "loop may not run": "for i in items:\n    p = safe_name(p)\nreturn p",
+            "a later iteration": "safe_name(p)\nfor i in items:\n    if i:\n        return p\n    p = raw",
+            "break before the guard": "safe_name(p)\nwhile flag:\n    p = raw\n    if raw:\n        break\n    p = safe_name(p)\nreturn p",
+            "a case that does not guard": "match flag:\n    case 1:\n        p = safe_name(p)\n    case _:\n        pass\nreturn p",
+            "positive check does not outlive its body": "if is_safe_name(p):\n    flag()\nreturn p",
+            "return in finally": "safe_name(p)\ntry:\n    p = raw\n    p = safe_name(p)\nfinally:\n    return p",
+        }
+        for name, body in unguarded.items():
+            with self.subTest(name):
+                self.assertEqual(self._passthru(body), {0})
+
+    def test_a_helper_that_unguards_its_parameter_in_a_branch_taints_the_callers_join(self):
+        helper = (
+            "def pick(name, raw):\n"
+            "    safe_name(name)\n"
+            "    if raw:\n"
+            "        name = raw + name\n"
+            "    return name\n"
+        )
+        caller = "def f(root, filename):\n    open(root / pick(filename, None))\n"
+        self.assertEqual([h.line for h in ipj.analyze_source(helper + caller)], [7])
+        kept = helper.replace("        name = raw + name\n", "        name = safe_name(raw)\n")
+        self.assertEqual(ipj.analyze_source(kept + caller), [])
+
     def test_pass4_only_flags_the_class_method_actually_used_in_a_sink(self):
         src = (
             "class A:\n"

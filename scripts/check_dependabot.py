@@ -52,8 +52,13 @@ def _scan(line: str, depth: int) -> tuple[str, int]:
 
     Only inside a flow collection (a ``[`` or ``{`` where a node starts) do ``[``, ``{`` and ``,`` open a quote.
     """
+    code, depth, _ = _scan_state(line, depth)
+    return code, depth
+
+
+def _scan_state(line: str, depth: int, quote: str | None = None) -> tuple[str, int, str | None]:
+    """Like ``_scan``, also carrying an open single/double quote across lines."""
     out: list[str] = []
-    quote: str | None = None
     i = 0
     while i < len(line):
         ch = line[i]
@@ -78,7 +83,7 @@ def _scan(line: str, depth: int) -> tuple[str, int]:
             break
         out.append(ch)
         i += 1
-    return "".join(out).rstrip(), depth
+    return "".join(out).rstrip(), depth, quote
 
 
 def _is_item(text: str) -> bool:
@@ -92,9 +97,11 @@ def _entries(text: str) -> list[tuple[int, list[tuple[int, int, str]]]]:
     start: int | None = None
     base = 0
     depth = 0  # a flow collection can go on over several lines
+    quote: str | None = None
     for i, raw in enumerate(lines):
-        code, depth = _scan(raw.expandtabs(2), depth)
-        if not code.strip():
+        prev_quote, prev_depth = quote, depth
+        code, depth, quote = _scan_state(raw.expandtabs(2), depth, quote)
+        if prev_quote is not None or prev_depth > 0 or not code.strip():
             continue
         indent = len(code) - len(code.lstrip(" "))
         if code.strip() == "updates:" or code.strip().startswith("updates:"):
@@ -104,7 +111,11 @@ def _entries(text: str) -> list[tuple[int, list[tuple[int, int, str]]]]:
         return []
     body: list[tuple[int, int | None, str]] = []
     for i in range(start + 1, len(lines)):
-        code, depth = _scan(lines[i].expandtabs(2), depth)
+        prev_quote, prev_depth = quote, depth
+        code, depth, quote = _scan_state(lines[i].expandtabs(2), depth, quote)
+        if prev_quote is not None or prev_depth > 0:
+            body.append((i + 1, None, ""))
+            continue
         if not code.strip():
             body.append((i + 1, None, ""))
             continue

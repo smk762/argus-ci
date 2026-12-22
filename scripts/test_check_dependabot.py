@@ -143,6 +143,23 @@ updates:
         self.assertEqual(depth, 1)
         self.assertEqual(_scan("  'b # c',\t'd # e'] # note", depth), ("  'b # c',\t'd # e']", 0))
 
+    def test_multiline_quoted_scalars_do_not_break_updates_parsing(self):
+        text = (
+            "updates:\n"
+            '  - package-ecosystem: pip\n'
+            '    commit-message:\n'
+            '      prefix: "chore\n'
+            'note # not a comment"\n'
+            '    cooldown:\n'
+            '      default-days: 7\n'
+            '  - package-ecosystem: npm\n'
+            '    schedule:\n'
+            '      interval: weekly\n'
+        )
+        found = problems(text)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("npm", found[0])
+
 
 if __name__ == "__main__":
     unittest.main()

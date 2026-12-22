@@ -97,7 +97,18 @@ class Yaml(unittest.TestCase):
         self.assertEqual(decisions._strip_comment('title: "use \\"x\\" # not a comment"'),
                          'title: "use \\"x\\" # not a comment"')
         self.assertEqual(decisions._strip_comment("note: Don't vendor  # ports: [9]"), "note: Don't vendor")
-        self.assertNotIn(("note",), {p for p, _ in items})
+        self.assertNotIn(("ports",), {p for p, _ in items})
+        self.assertNotIn("9", {i for _, i in items})
+
+    def test_prose_dash_before_apostrophe_does_not_open_quote(self):
+        self.assertEqual(
+            decisions._strip_comment("title: Rework parser - 'tis simpler # comment"),
+            "title: Rework parser - 'tis simpler",
+        )
+        self.assertEqual(
+            decisions._strip_comment("  - 'a # b' # comment"),
+            "  - 'a # b'",
+        )
 
     def test_a_doubled_single_quote_does_not_end_the_scalar(self):
         self.assertEqual(decisions._strip_comment("    command: 'echo it''s # done'  # c"),

@@ -61,15 +61,22 @@ _KEY = re.compile(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s"'#:]|:(?=\S))(?
 
 def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
     """Whether a quote (or a flow collection's bracket) at s[i] starts a value: after `key: `, `- `, `[`, `{`, or a
-    `,` inside a flow collection (*in_flow*); not mid-word as the apostrophe in `Don't`. A `[` or `{` opens a flow
-    collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing."""
+    `,` inside a flow collection (*in_flow*); not mid-word as the apostrophe in `Don't` or after a prose dash. A `[`
+    or `{` opens a flow collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing."""
     while True:
         before = s[:i].rstrip()
         if not before:
             return True
-        if before[-1] not in "[{":
-            return (before[-1] == "," and in_flow) or (before[-1] in ":-" and i > len(before))
-        i = len(before) - 1  # the bracket: is it where a value starts?
+        if before[-1] in "[{":
+            i = len(before) - 1  # the bracket: is it where a value starts?
+            continue
+        if before[-1] == "-" and i > len(before):
+            prefix = before[:-1].rstrip()
+            if not prefix or (prefix[-1] == "-" and len(before) - 1 > len(prefix)):
+                i = len(before) - 1
+                continue
+            return False
+        return (before[-1] == "," and in_flow) or (before[-1] == ":" and i > len(before))
 
 
 def _strip_comment(s: str) -> str:

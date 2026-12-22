@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
 import re
 import subprocess
 import sys
@@ -291,17 +292,20 @@ def read_tree(root: Path) -> dict[str, str]:
 
 
 def read_ref(root: Path, ref: str) -> dict[str, str]:
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True,
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
                               timeout=GIT_TIMEOUT).stdout
 
     # -z: names come unquoted (`café.md`, not `"caf\303\251.md"`) and may hold any byte but NUL.
-    entries = git("ls-tree", "-z", f"{ref}:{ADR_DIR}").split("\0") if _has_dir(root, ref) else []
+    entries = git("ls-tree", "-z", f"{ref}:{ADR_DIR}").split(b"\0") if _has_dir(root, ref) else []
     files = {}
     for entry in entries:
-        info, _, name = entry.partition("\t")
-        if name and info.split()[1] == "blob":  # a subdirectory is a tree, not an ADR
-            files[f"{ADR_DIR}/{name}"] = git("cat-file", "blob", info.split()[2])
+        info, _, raw_name = entry.partition(b"\t")
+        parts = info.split()
+        if raw_name and len(parts) >= 3 and parts[1] == b"blob":  # a subdirectory is a tree, not an ADR
+            name = os.fsdecode(raw_name)
+            oid = parts[2].decode("ascii")
+            files[f"{ADR_DIR}/{name}"] = git("cat-file", "blob", oid).decode("utf-8", errors="replace")
     return files
 
 

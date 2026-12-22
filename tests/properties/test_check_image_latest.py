@@ -46,8 +46,9 @@ class Judge(unittest.TestCase):
 
     @given(st.one_of(st.none(), enables), st.booleans())
     def test_passes_exactly_when_accepted_or_false(self, enable: str | None, on_tags: bool) -> None:
-        if on_tags and il._judge(enable, on_tags) is None:
-            self.assertTrue(il._accepted(enable) or il._constant(enable) is False, enable)
+        if on_tags:
+            expected = bool(enable) and (il._accepted(enable) or il._constant(enable) is False)
+            self.assertEqual(il._judge(enable, on_tags) is None, expected, enable)
 
     @given(ws, ws, ws, ws, ws, ws, st.sampled_from(["", "  - ", '  - "', "  - '"]))
     @example(" ", " ", " ", " ", " ", " ", '  - "')  # a YAML-quoted list item: its closing quote is not the guard's

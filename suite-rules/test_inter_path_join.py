@@ -484,6 +484,142 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(hits[0][0], "bad.py")
         self.assertIn("cannot read file", hits[0][2])
 
+    def test_multi_step_div_recurses_into_wrapped_and_call_joins(self):
+        for expr in (
+            "Path(root / name) / 'x'",
+            "str(root / name) / 'x'",
+            "root.joinpath(name) / 'x'",
+            "os.path.join(root, name) / 'x'",
+            "Path(root, name) / 'x'",
+        ):
+            with self.subTest(expr=expr):
+                src = (
+                    "import os\nfrom pathlib import Path\n"
+                    f"def f(root, name):\n    open({expr})\n"
+                )
+                self.assertEqual([h.line for h in ipj.analyze_source(src)], [4])
+
+    def test_comprehension_target_shadows_outer_tainted_name(self):
+        silent_const = (
+            "CONSTANT_DIRS = ('a', 'b')\n"
+            "def f(root, name):\n"
+            "    return [open(root / name) for name in CONSTANT_DIRS]\n"
+        )
+        silent_lit = (
+            "def f(root, name):\n"
+            "    return [open(root / name) for name in ('a', 'b')]\n"
+        )
+        still_fires = (
+            "def f(root, name):\n"
+            "    return [open(root / name) for _ in ('a',)]\n"
+        )
+        self.assertEqual(ipj.analyze_source(silent_const), [])
+        self.assertEqual(ipj.analyze_source(silent_lit), [])
+        self.assertEqual([h.line for h in ipj.analyze_source(still_fires)], [2])
+
+    def test_passthru_function_tracks_keyword_arguments(self):
+        src_kw = (
+            "def pick(base, name):\n"
+            "    return name\n"
+            "def f(root, filename):\n"
+            "    open(root / pick(root, name=filename))\n"
+        )
+        src_kwonly = (
+            "def pick_kw(*, name):\n"
+            "    return name\n"
+            "def f(root, filename):\n"
+            "    open(root / pick_kw(name=filename))\n"
+        )
+        src_posonly = (
+            "def pick_pos(name, /):\n"
+            "    return name\n"
+            "def f(root, filename):\n"
+            "    open(root / pick_pos('fixed', name=filename))\n"
+        )
+        self.assertEqual([h.line for h in ipj.analyze_source(src_kw)], [4])
+        self.assertEqual([h.line for h in ipj.analyze_source(src_kwonly)], [4])
+        self.assertEqual(ipj.analyze_source(src_posonly), [])
+
+    def test_taint_propagates_through_pathlib_div_operator(self):
+        src_div = (
+            "from pathlib import Path\n"
+            "def f(root, req):\n"
+            "    open(root / (Path('sub') / req['path']))\n"
+        )
+        src_join = (
+            "import os\nfrom pathlib import Path\n"
+            "def f(root, req):\n"
+            "    open(os.path.join(root, Path('sub') / req['path']))\n"
+        )
+        src_numeric = (
+            "def f(root, size):\n"
+            "    open(root / str(size / 1024))\n"
+        )
+        self.assertEqual([h.line for h in ipj.analyze_source(src_div)], [3])
+        self.assertEqual([h.line for h in ipj.analyze_source(src_join)], [4])
+        self.assertEqual(ipj.analyze_source(src_numeric), [])
+
+    def test_startswith_dot_requires_full_separator_check_not_is_absolute(self):
+        bad = (
+            "from pathlib import Path\n"
+            "def f(root, name):\n"
+            "    if Path(name).is_absolute() or name.startswith('.'):\n"
+            "        raise ValueError\n"
+            "    return (root / name).read_text()\n"
+        )
+        ok_sep = (
+            "def f(root, name):\n"
+            "    if '/' in name or name.startswith('.'):\n"
+            "        raise ValueError\n"
+            "    return (root / name).read_text()\n"
+        )
+        ok_abs_dotdot = (
+            "from pathlib import Path\n"
+            "def f(root, name):\n"
+            "    if Path(name).is_absolute() or '..' in Path(name).parts:\n"
+            "        raise ValueError\n"
+            "    return (root / name).read_text()\n"
+        )
+        self.assertEqual([h.line for h in ipj.analyze_source(bad)], [5])
+        self.assertEqual(ipj.analyze_source(ok_sep), [])
+        self.assertEqual(ipj.analyze_source(ok_abs_dotdot), [])
+
+    def test_dict_unpacking_is_not_treated_as_constant_iterable(self):
+        for expr in ("{**name}", "{**name, 'k': 1}"):
+            with self.subTest(expr=expr):
+                src = (
+                    "def f(root, name):\n"
+                    f"    for filename in {expr}:\n"
+                    "        open(root / filename)\n"
+                )
+                self.assertEqual([h.line for h in ipj.analyze_source(src)], [3])
+
+    def test_dict_values_and_items_check_non_constant_values(self):
+        bad_values = (
+            "def f(root, name):\n"
+            "    for v in {'a': name}.values():\n"
+            "        open(root / v)\n"
+        )
+        bad_items = (
+            "def f(root, name):\n"
+            "    for k, v in {'a': name}.items():\n"
+            "        open(root / v)\n"
+        )
+        ok_keys = (
+            "def f(root, name):\n"
+            "    for k in {'a': name}:\n"
+            "        open(root / k)\n"
+        )
+        ok_const = (
+            "def f(root, name):\n"
+            "    for v in {'a': 'fixed'}.values():\n"
+            "        open(root / v)\n"
+        )
+        self.assertEqual([h.line for h in ipj.analyze_source(bad_values)], [3])
+        self.assertEqual([h.line for h in ipj.analyze_source(bad_items)], [3])
+        self.assertEqual(ipj.analyze_source(ok_keys), [])
+        self.assertEqual(ipj.analyze_source(ok_const), [])
+
 
 if __name__ == "__main__":
     unittest.main()

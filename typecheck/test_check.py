@@ -172,6 +172,63 @@ class Ratchet(unittest.TestCase):
             self.assertEqual(run("ratchet", "--root", tmp, "--base", "origin/nope")[0], 2)
             self.assertEqual(run("ratchet", "--root", tmp, "--base=--output=x")[0], 2)
 
+    def test_a_base_baseline_git_cannot_read_is_an_error_not_first_adoption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp, "src/pkg/a.py\n")
+            blob = subprocess.run(["git", "-C", tmp, "rev-parse", f"dev:{check.BASELINE}"], check=True,
+                                  capture_output=True, text=True, env=GIT_ENV).stdout.strip()
+            (root / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+            (root / check.BASELINE).write_text("src/pkg/a.py\nsrc/pkg/c.py\n", encoding="utf-8")
+            code, out, err = run("ratchet", "--root", tmp, "--base", "dev")
+            self.assertEqual(code, 2, out + err)
+            self.assertNotIn("first adoption", out)
+            self.assertIn(f"cannot read {check.BASELINE}", err)
+
+    def test_a_base_baseline_that_is_a_symlink_is_an_error(self):
+        # `git show` prints a link's target: the base would "list" whatever path the link names.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tree(Path(tmp), CLEAN)
+            git(root, "init", "-q", "-b", "dev")
+            (root / check.BASELINE).symlink_to("src/pkg/a.py")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "base")
+            (root / check.BASELINE).unlink()
+            (root / check.BASELINE).write_text("src/pkg/a.py\n", encoding="utf-8")
+            code, _, err = run("ratchet", "--root", tmp, "--base", "dev")
+            self.assertEqual(code, 2)
+            self.assertIn("not a regular file", err)
+
+    def test_a_base_baseline_that_is_a_directory_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tree(Path(tmp), {**CLEAN, f"{check.BASELINE}/x": "src/pkg/a.py\n"})
+            git(root, "init", "-q", "-b", "dev")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "base")
+            code, _, err = run("ratchet", "--root", tmp, "--base", "dev")
+            self.assertEqual(code, 2)
+            self.assertIn("not a regular file", err)
+
+    def test_a_base_baseline_that_is_not_utf8_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tree(Path(tmp), CLEAN)
+            git(root, "init", "-q", "-b", "dev")
+            (root / check.BASELINE).write_bytes(b"src/pkg/\xff.py\n")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "base")
+            (root / check.BASELINE).write_text("src/pkg/a.py\n", encoding="utf-8")
+            code, _, err = run("ratchet", "--root", tmp, "--base", "dev")
+            self.assertEqual(code, 2)
+            self.assertIn("not UTF-8", err)
+
+    def test_a_git_that_times_out_or_is_missing_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, "")
+            for exc in (subprocess.TimeoutExpired(["git"], check.GIT_TIMEOUT), FileNotFoundError("git")):
+                with mock.patch.object(check.subprocess, "run", side_effect=exc):
+                    code, _, err = run("ratchet", "--root", tmp, "--base", "dev")
+                self.assertEqual(code, 2)
+                self.assertIn("cannot run git", err)
+
     def test_check_fails_on_a_grown_baseline_even_when_lint_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.repo(tmp, "")

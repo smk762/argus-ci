@@ -9,8 +9,9 @@ that now passes (or no longer exists) must leave it, so the list only shrinks. T
 one repo-relative path per line, as mypy prints it; ``#`` starts a comment.
 
 ``ratchet`` compares the baseline with the base branch: the head's entries must be a subset.
-No baseline on the base is first adoption, and the entries may start there. Same rule as the
-suite-rules baseline and import-contracts' ignore_imports.
+No baseline on the base is first adoption, and the entries may start there. A base whose baseline
+is there but cannot be read is an error, not first adoption. Same rule as the suite-rules baseline
+and import-contracts' ignore_imports.
 
   check.py pin                                   the mypy requirement, for the workflow's install
   check.py lint    [--root DIR] [paths ...]      default path: src/
@@ -140,22 +141,40 @@ def _ref(ref: str) -> None:
         raise ValueError(f"ref {ref!r} is not a revision")
 
 
-def file_at(root: Path, ref: str, path: str) -> str | None:
-    """The file at ``ref``, or None when ``ref`` exists and the file does not.
+def _git(root: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
+    try:
+        return subprocess.run(["git", "-C", str(root), *args], capture_output=True, check=False, timeout=GIT_TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ValueError(f"cannot run git: {exc}") from exc
 
-    A ref that does not resolve is an error: skipping the ratchet would let the baseline grow
-    whenever the fetch failed.
+
+def file_at(root: Path, ref: str, path: str) -> str | None:
+    """The file at ``ref``, or None when ``ref`` exists and its tree has no such file.
+
+    None is first adoption, so only the tree's own listing may say it. Everything else is an
+    error: a ref that does not resolve, a listing git cannot give, an entry that is not a regular
+    file, a blob git cannot read, text that is not UTF-8. Skipping the ratchet for any of them
+    would let the baseline grow whenever the fetch or the base's file was broken.
     """
     _ref(ref)
-    show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", check=False, timeout=GIT_TIMEOUT)
-    if show.returncode == 0:
-        return show.stdout
-    resolved = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-                              capture_output=True, check=False, timeout=GIT_TIMEOUT)
-    if resolved.returncode != 0:
+    if _git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
         raise ValueError(f"cannot resolve {ref!r} in {root}")
-    return None
+    listed = _git(root, "ls-tree", "-z", "--full-tree", ref, "--", path)
+    if listed.returncode != 0:
+        raise ValueError(f"cannot list {path} at {ref!r}: {listed.stderr.decode('utf-8', 'replace').strip()}")
+    entries = [entry for entry in listed.stdout.split(b"\0") if entry]
+    if not entries:
+        return None
+    mode, kind = entries[0].split(None, 2)[:2]
+    if len(entries) != 1 or kind != b"blob" or mode == b"120000":
+        raise ValueError(f"{path} at {ref!r} is not a regular file")
+    show = _git(root, "show", f"{ref}:{path}")
+    if show.returncode != 0:
+        raise ValueError(f"cannot read {path} at {ref!r}: {show.stderr.decode('utf-8', 'replace').strip()}")
+    try:
+        return show.stdout.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{path} at {ref!r} is not UTF-8: {exc}") from exc
 
 
 def ratchet(root: Path, base: str) -> int:

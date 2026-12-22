@@ -367,6 +367,14 @@ class Generate(unittest.TestCase):
         for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root"):
             self.assertTrue(predicate.match(name), name)
 
+    def test_allowlist_name_rejects_denylist_containers(self):
+        import re
+        rx = re.compile(_generate.ALLOWLIST_NAME)
+        for bad in ("DISALLOWED", "DENY_ALLOW_LIST", "BLOCKED", "FORBIDDEN_HOSTS", "disallowed_hosts", "unpermitted"):
+            self.assertIsNone(rx.match(bad), bad)
+        for good in ("ALLOWED", "ALLOWED_HOSTS", "allowed_hosts", "permitted", "settings.ALLOWED_HOSTS"):
+            self.assertIsNotNone(rx.match(good), good)
+
     def test_no_sanitizer_clears_a_value_without_a_check(self):
         san = _generate.SANITIZERS
         # A bare resolve(), an unguarded membership test or a bare commonpath() checks nothing.
@@ -964,6 +972,49 @@ class PathAndTimeout(unittest.TestCase):
         timeout = run_mock.call_args.kwargs.get("timeout")
         self.assertIsInstance(timeout, (int, float))
         self.assertGreater(timeout, 0)
+
+
+class Batch3Semgrep(unittest.TestCase):
+    def test_cortex_util_copy_ignores_unrelated_cortex_calls(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "cortex-util-copy")
+        code = (
+            "import argus_cortex\n"
+            "from datetime import datetime, timezone\n\n"
+            "def utc_now():\n"
+            "    argus_cortex.other()\n"
+            "    return datetime.now(timezone.utc)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual([h.line for h in hits], [4])
+
+    def test_url_validator_does_not_clear_taint_when_result_is_captured_or_branched(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-url-outbound")
+        code = (
+            "import requests\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n"
+            "@app.get('/a')\ndef captured(url: str):\n    ok = validate_url(url)\n    requests.get(url)\n\n"
+            "@app.get('/b')\ndef branched(url: str):\n    if validate_url(url):\n        pass\n    requests.get(url)\n\n"
+            "@app.get('/c')\ndef standalone(url: str):\n    validate_url(url)\n    requests.get(url)\n\n"
+            "@app.get('/d')\ndef returned(url: str):\n    requests.get(validate_url(url))\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [9, 15])
+
+    def test_disallowed_container_does_not_sanitize_path_body(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "from pathlib import Path\nfrom fastapi import FastAPI\n\n"
+            "app = FastAPI()\nROOT = Path('/srv')\nDISALLOWED = {'secret'}\nALLOWED = {'ok'}\n\n"
+            "@app.get('/bad')\ndef bad(name: str):\n    if name in DISALLOWED:\n        return open(ROOT / name).read()\n\n"
+            "@app.get('/good')\ndef good(name: str):\n    if name in ALLOWED:\n        return open(ROOT / name).read()\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual([h.line for h in hits], [12])
 
 
 if __name__ == "__main__":

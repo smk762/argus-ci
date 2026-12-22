@@ -169,6 +169,8 @@ def _module_name(pkg: str, rel: PurePosixPath) -> str:
 
 def _relative_parts(rel: PurePosixPath, level: int, module: str) -> list[str] | None:
     """The package-relative parts a relative import names, or None when it escapes the package."""
+    if level <= 0:
+        return None
     dirs = list(rel.parent.parts)
     up = level - 1
     if up > len(dirs):

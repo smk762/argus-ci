@@ -279,6 +279,13 @@ class Imports(unittest.TestCase):
                 self.assertFalse(entrypoints._silenced([comment], "entrypoints-on-top", 1))
         self.assertTrue(entrypoints._silenced(["# nosemgrep: entrypoints-on-top"], "entrypoints-on-top", 1))
 
+    def test_relative_parts_returns_none_for_non_positive_level(self):
+        from pathlib import PurePosixPath
+
+        self.assertIsNone(entrypoints._relative_parts(PurePosixPath("sub/mod.py"), 0, "other"))
+        self.assertIsNone(entrypoints._relative_parts(PurePosixPath("sub/mod.py"), -1, "other"))
+        self.assertEqual(entrypoints._relative_parts(PurePosixPath("sub/mod.py"), 1, "other"), ["sub", "other"])
+
 
 if __name__ == "__main__":
     unittest.main()

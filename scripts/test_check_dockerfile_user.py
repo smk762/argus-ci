@@ -323,6 +323,32 @@ class PastMistakes(unittest.TestCase):
         self.assertIn("$BASE", unresolved[0])
         self.assertEqual(problems_text("ARG BASE\nFROM $BASE\nUSER 1000\n", "D"), [])
 
+    def test_strip_run_flags_handles_tab_and_newline_separators(self):
+        from check_dockerfile_user import _strip_run_flags
+
+        for sep in ("\t", "\n"):
+            with self.subTest(sep=repr(sep)):
+                self.assertEqual(
+                    _strip_run_flags(f"--mount=type=cache,target=/root{sep}useradd -u 1000 app"),
+                    "useradd -u 1000 app",
+                )
+        df = "FROM python:3.12-slim\nRUN --mount=type=cache,target=/root\tuseradd -u 1000 app\nUSER app\n"
+        self.assertEqual(problems_text(df, "D"), [])
+
+    def test_exec_form_shell_c_splits_chained_useradd_commands(self):
+        df_sh = (
+            "FROM python:3.12-slim\n"
+            'RUN ["sh", "-c", "useradd -u 1000 app && useradd -u 1001 other"]\n'
+            "USER app\n"
+        )
+        df_bash = (
+            "FROM python:3.12-slim\n"
+            'RUN ["/bin/bash", "-lc", "apt-get update && useradd app"]\n'
+            "USER app\n"
+        )
+        self.assertEqual(problems_text(df_sh, "D"), [])
+        self.assertEqual(problems_text(df_bash, "D"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

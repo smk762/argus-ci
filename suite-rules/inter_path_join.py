@@ -112,7 +112,7 @@ class Finding:
 
 def _silence_re(rule_id: str) -> re.Pattern[str]:
     """Require explicitly naming *rule_id* (matches entrypoints.py / codeowners_stubs.py)."""
-    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*(?:[\w.-]+\s*,\s*)*{re.escape(rule_id)}\b")
+    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*(?:[\w.-]+\s*,\s*)*{re.escape(rule_id)}(?![\w.-])")
 
 
 def _silenced(lines: list[str], rule_id: str, lineno: int) -> bool:
@@ -399,7 +399,7 @@ def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozense
                 target = right.value if isinstance(right, ast.Attribute) and right.attr == "parts" else right
                 target = _unwrap_path(target)
                 if isinstance(target, ast.Name):
-                    if left.value in {"/", "\\"}:
+                    if left.value == "/":
                         sep_checked.add(target.id)
                     elif left.value == "..":
                         dotdot_checked.add(target.id)
@@ -570,6 +570,9 @@ def _join_tainted_rhs(
                 a0 = _unwrap_path(node.args[0])
                 if isinstance(a0, ast.Name) and a0.id in joined_vars and a0.id not in sanitized:
                     return joined_vars[a0.id]
+                inner = _join_tainted_rhs(node.args[0], tainted, sanitized, joined_vars, passthru_fns, walk_vars)
+                if inner:
+                    return inner
         elif cname in {"joinpath", "with_name"}:
             for arg in node.args:
                 if cname == "with_name" and isinstance(node.func, ast.Attribute):
@@ -581,6 +584,9 @@ def _join_tainted_rhs(
                 ru = _unwrap_path(node.func.value)
                 if isinstance(ru, ast.Name) and ru.id in joined_vars and ru.id not in sanitized:
                     return joined_vars[ru.id]
+                inner = _join_tainted_rhs(node.func.value, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
+                if inner:
+                    return inner
         elif cname == "Path" and len(node.args) >= 2:
             for arg in node.args[1:]:
                 rhs = _expr_tainted(arg, tainted, sanitized, passthru_fns, walk_vars)
@@ -589,6 +595,9 @@ def _join_tainted_rhs(
             a0 = _unwrap_path(node.args[0])
             if isinstance(a0, ast.Name) and a0.id in joined_vars and a0.id not in sanitized:
                 return joined_vars[a0.id]
+            inner = _join_tainted_rhs(node.args[0], tainted, sanitized, joined_vars, passthru_fns, walk_vars)
+            if inner:
+                return inner
     return None
 
 
@@ -659,18 +668,68 @@ def _fn_uses_param_as_fs_sink(
 def _fn_passthru_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[int]:
     pargs = _positional_args(fn)
     by_name = {a.arg: i for i, a in enumerate(pargs)}
-    nodes = _walk_no_nested_defs(fn)
-    guarded: set[str] = set()
-    for n in nodes:
-        if isinstance(n, ast.If) and _body_exits(n.body):
-            guarded |= _vars_validated_by_rejecting_if(n.test)
     out: set[int] = set()
-    for node in nodes:
-        if isinstance(node, ast.Return) and node.value is not None:
-            if _is_direct_raising_sanitizer(node.value):
+    try_types = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
+
+    def _walk(stmts: list[ast.stmt], guarded: set[str], resolved: set[str]) -> None:
+        guarded = set(guarded)
+        resolved = set(resolved)
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
-            if isinstance(node.value, ast.Name) and node.value.id in by_name and node.value.id not in guarded:
-                out.add(by_name[node.value.id])
+            if isinstance(stmt, ast.Return):
+                val = stmt.value
+                if val is not None and not _is_direct_raising_sanitizer(val):
+                    if isinstance(val, ast.Name) and val.id in by_name and val.id not in guarded:
+                        out.add(by_name[val.id])
+                continue
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                val = stmt.value
+                if val is not None:
+                    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                    tnames = [t.id for t in targets if isinstance(t, ast.Name)]
+                    if isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute) and val.func.attr == "resolve":
+                        resolved.update(tnames)
+                    else:
+                        resolved.difference_update(tnames)
+                    if _is_direct_raising_sanitizer(val):
+                        guarded.update(tnames)
+                    else:
+                        guarded.difference_update(tnames)
+                continue
+            if isinstance(stmt, ast.Expr):
+                if isinstance(stmt.value, ast.Call) and _call_name(stmt.value) in {"safe_name", "safe_basename"}:
+                    for a in stmt.value.args[:1]:
+                        if isinstance(a, ast.Name):
+                            guarded.add(a.id)
+                continue
+            if isinstance(stmt, ast.If):
+                pos = _vars_validated_by_positive_cond(stmt.test, resolved)
+                _walk(stmt.body, guarded | pos, resolved)
+                if stmt.orelse:
+                    _walk(stmt.orelse, guarded, resolved)
+                if _body_exits(stmt.body):
+                    guarded |= _vars_validated_by_rejecting_if(stmt.test, resolved)
+                continue
+            if isinstance(stmt, try_types):
+                _walk(stmt.body, guarded, resolved)
+                for h in stmt.handlers:
+                    _walk(h.body, guarded, resolved)
+                _walk(stmt.orelse, guarded, resolved)
+                _walk(stmt.finalbody, guarded, resolved)
+                continue
+            if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+                for case in stmt.cases:
+                    _walk(case.body, guarded, resolved)
+                continue
+            if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                _walk(stmt.body, guarded, resolved)
+                _walk(stmt.orelse, guarded, resolved)
+                continue
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                _walk(stmt.body, guarded, resolved)
+
+    _walk(fn.body, set(), set())
     return out
 
 
@@ -717,6 +776,19 @@ def _return_joined(
     return None
 
 
+def _builder_key(call: ast.Call, current_class: str | None) -> tuple[str | None, str]:
+    if isinstance(call.func, ast.Name):
+        return (None, call.func.id)
+    if isinstance(call.func, ast.Attribute):
+        if isinstance(call.func.value, ast.Name):
+            if call.func.value.id in {"self", "cls"}:
+                return (current_class, call.func.attr)
+            if call.func.value.id[:1].isupper():
+                return (call.func.value.id, call.func.attr)
+        return ("*", call.func.attr)
+    return ("*", _call_name(call))
+
+
 class _FnAnalyzer:
     """Statement-order, single-pass analyzer for one function (never descends into nested defs)."""
 
@@ -728,22 +800,24 @@ class _FnAnalyzer:
         path_builders: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int, set[str]]]],
         *,
         emit: bool,
+        current_class: str | None = None,
     ) -> None:
         self.fn = fn
         self.passthru_fns = passthru_fns
         self.sink_fns = sink_fns
         self.path_builders = path_builders
         self.emit = emit
+        self.current_class = current_class
         self.tainted: set[str] = {a.arg for a in _all_args(fn) if _is_data_param(a)}
         self.sanitized: set[str] = set()
         self.joined_vars: dict[str, tuple[int, set[str]]] = {}
-        self.builder_vars: dict[str, str] = {}
+        self.builder_vars: dict[str, tuple[str | None, str]] = {}
         self.walk_vars: set[str] = set()
         self.resolved: set[str] = set()  # names assigned from a `.resolve()`
         self.contained: set[str] = set()  # names a `p.relative_to(root)` held under a root
         self.returned_join: tuple[int, set[str]] | None = None
         self.findings: list[tuple[int, str]] = []
-        self.builders_used: set[str] = set()
+        self.builders_used: set[tuple[str | None, str]] = set()
 
     def run(self) -> None:
         self._exec_block(self.fn.body)
@@ -872,9 +946,10 @@ class _FnAnalyzer:
                 self.joined_vars.pop(n, None)
             return
         if isinstance(val, ast.Call) and _call_name(val) in self.path_builders:
+            key = _builder_key(val, self.current_class)
             for n in names:
                 self.sanitized.discard(n)
-                self.builder_vars[n] = _call_name(val)
+                self.builder_vars[n] = key
             return
         jt = _join_tainted_rhs(val, self.tainted, self.sanitized, self.joined_vars, self.passthru_fns, self.walk_vars)
         if jt:
@@ -955,7 +1030,7 @@ class _FnAnalyzer:
                 ln, why = self.joined_vars[recv.id]
                 self.findings.append((ln, f"{recv.id}({', '.join(sorted(why))}) reaches .{cname}()"))
             elif isinstance(recv, ast.Call) and _call_name(recv) in self.path_builders:
-                self.builders_used.add(_call_name(recv))
+                self.builders_used.add(_builder_key(recv, self.current_class))
             elif isinstance(recv, ast.Name) and recv.id in self.builder_vars:
                 self.builders_used.add(self.builder_vars[recv.id])
 
@@ -980,9 +1055,26 @@ class _FnAnalyzer:
             ln, why = self.joined_vars[arg.id]
             self.findings.append((ln, f"{arg.id}({', '.join(sorted(why))}) reaches {cname}()"))
         elif isinstance(arg, ast.Call) and _call_name(arg) in self.path_builders:
-            self.builders_used.add(_call_name(arg))
+            self.builders_used.add(_builder_key(arg, self.current_class))
         elif isinstance(arg, ast.Name) and arg.id in self.builder_vars:
             self.builders_used.add(self.builder_vars[arg.id])
+
+
+def _collect_funcs(tree: ast.AST) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]]:
+    out: list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]] = []
+
+    def walk(node: ast.AST, cls: str | None) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.ClassDef):
+                walk(child, child.name)
+            elif isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                out.append((child, cls))
+                walk(child, cls)
+            else:
+                walk(child, cls)
+
+    walk(tree, None)
+    return out
 
 
 def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-path-join") -> list[Finding]:
@@ -992,7 +1084,9 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
     except (SyntaxError, ValueError):
         return []
     lines = src.splitlines()
-    funcs = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    func_entries = _collect_funcs(tree)
+    funcs = [fn for fn, _ in func_entries]
+    fn_class = {fn: cls for fn, cls in func_entries}
 
     # Pass 1: taint-passthrough helpers & sink-parameter helpers (2 rounds)
     passthru_fns: dict[str, set[int]] = {}
@@ -1012,7 +1106,7 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
     # Pass 2: path-builder helpers returning unchecked joins (list per name so methods don't clobber each other)
     path_builders: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int, set[str]]]] = {}
     for fn in funcs:
-        a = _FnAnalyzer(fn, passthru_fns, sink_fns, {}, emit=False)
+        a = _FnAnalyzer(fn, passthru_fns, sink_fns, {}, emit=False, current_class=fn_class.get(fn))
         a.run()
         if a.returned_join is not None:
             ln, why = a.returned_join
@@ -1021,7 +1115,7 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
     # Pass 3: collect all direct sink findings and all path-builder usages across the whole module
     findings: list[Finding] = []
     reported: set[int] = set()
-    builders_used_in_sink: set[str] = set()
+    builders_used_in_sink: set[tuple[str | None, str]] = set()
 
     def record(lineno: int, fn_name: str, detail: str) -> None:
         if lineno not in reported and not _silenced(lines, rule_id, lineno):
@@ -1029,7 +1123,7 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
             findings.append(Finding(lineno, fn_name, detail))
 
     for fn in funcs:
-        a = _FnAnalyzer(fn, passthru_fns, sink_fns, path_builders, emit=True)
+        a = _FnAnalyzer(fn, passthru_fns, sink_fns, path_builders, emit=True, current_class=fn_class.get(fn))
         a.run()
         for ln, detail in a.findings:
             record(ln, fn.name, detail)
@@ -1038,8 +1132,13 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
     # Pass 4 (after every caller has been visited): emit findings for path-builder helpers
     for fn_name, entries in path_builders.items():
         name_hints_path = any(k in fn_name.lower() for k in ("path", "file", "dir", "worktree", "trace"))
-        if fn_name in builders_used_in_sink or name_hints_path:
-            for _fn, ln, why in entries:
+        for fn, ln, why in entries:
+            cls = fn_class.get(fn)
+            if (
+                name_hints_path
+                or (cls, fn_name) in builders_used_in_sink
+                or ("*", fn_name) in builders_used_in_sink
+            ):
                 record(ln, fn_name, f"returns unchecked join({', '.join(sorted(why))})")
 
     return sorted(findings, key=lambda f: f.line)
@@ -1110,7 +1209,8 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
     for rel, fp in _selected_files(root, paths, exclude):
         try:
             text = fp.read_text(encoding="utf-8-sig")
-        except (OSError, UnicodeError):
+        except (OSError, UnicodeError) as exc:
+            hits.append((rel, 1, f"cannot read file ({type(exc).__name__}), so path joins were not checked"))
             continue
         try:
             found = analyze_source(text, rel, rule_id=rule_id)

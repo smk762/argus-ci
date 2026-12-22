@@ -421,6 +421,69 @@ class OracleTest(unittest.TestCase):
         self.assertEqual([h[0] for h in hits], ["app.py"])
         self.assertIn("::warning::inter-path-join: 'generated.py'", err.getvalue())
 
+    def test_silence_regex_does_not_match_rule_id_prefix_or_miss_trailing_dash(self):
+        self.assertFalse(ipj._silenced(["# nosemgrep: path-join-legacy"], "path-join", 1))
+        self.assertFalse(ipj._silenced(["# noqa: path-join.v2"], "path-join", 1))
+        self.assertTrue(ipj._silenced(["# nosemgrep: path-join"], "path-join", 1))
+        self.assertTrue(ipj._silenced(["# nosemgrep: foo-"], "foo-", 1))
+
+    def test_backslash_only_check_does_not_clear_posix_paths(self):
+        src = (
+            "def f(root, name):\n"
+            "    if '\\\\' in name or '..' in name:\n"
+            "        raise ValueError\n"
+            "    return (root / name).read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+
+    def test_nested_base_join_in_join_joinpath_and_path(self):
+        for expr in (
+            "os.path.join(os.path.join(root, name), 'f')",
+            "Path(Path(root, name), 'f')",
+            "(root / name).joinpath('f')",
+        ):
+            with self.subTest(expr=expr):
+                src = (
+                    "import os\nfrom pathlib import Path\n"
+                    f"def f(root, name):\n    open({expr})\n"
+                )
+                self.assertTrue(ipj.analyze_source(src))
+
+    def test_passthru_guard_detection_is_flow_sensitive(self):
+        src = (
+            "def pick(path, cond):\n"
+            "    if cond:\n"
+            "        return path\n"
+            "    if not is_within(path):\n"
+            "        raise ValueError\n"
+            "    return path\n"
+        )
+        fn = __import__("ast").parse(src).body[0]
+        self.assertEqual(ipj._fn_passthru_params(fn), {0})
+
+    def test_pass4_only_flags_the_class_method_actually_used_in_a_sink(self):
+        src = (
+            "class A:\n"
+            "    def build(self, root, name):\n"
+            "        return root / name\n"
+            "    def run(self, root, name):\n"
+            "        return self.build(root, name).read_text()\n"
+            "class B:\n"
+            "    def build(self, root, name):\n"
+            "        return root / name\n"
+        )
+        hits = ipj.analyze_source(src)
+        self.assertEqual([h.line for h in hits], [3])
+
+    def test_unreadable_file_emits_finding_instead_of_silent_skip(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d, "bad.py")
+            bad.write_bytes(b"\xff\xfe\x00invalid utf-8")
+            hits = ipj.scan(Path(d), [], (), "inter-path-join")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][0], "bad.py")
+        self.assertIn("cannot read file", hits[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()

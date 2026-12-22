@@ -728,6 +728,19 @@ class ExclusionScan(unittest.TestCase):
         self.assertEqual(self.hits("token-compare", "positive_token_constants.py"), 4)
         self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_scheme_denylist.py"), 3)
 
+    def test_admin_fail_open_leaves_only_a_whole_opt_out_then_raise_alone(self):
+        self.assertEqual(self.hits("admin-fail-open", "negative.py"), 0)
+        rule = next(r for r in check.load_rules()[0] if r.id == "admin-fail-open")
+        text = (check.HERE / "fixtures" / "admin-fail-open" / "positive.py").read_text()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "mod.py").write_text(text)
+            lines = {h.line for h in check.run_semgrep([rule], Path(d), [])}
+        found = {f.name for f in ast.walk(ast.parse(text)) if isinstance(f, ast.FunctionDef)
+                 and any(f.lineno <= n <= f.end_lineno for n in lines)}
+        for name in ("check_caller", "open_before_the_opt_out", "open_after_the_opt_out", "open_in_the_else",
+                     "open_on_a_call_that_is_no_opt_out", "open_on_a_method_of_an_opt_out_object"):
+            self.assertIn(name, found)
+
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
 class CortexPrivateImport(unittest.TestCase):

@@ -30,7 +30,7 @@ on:
         type: string
         default: "3.13"
       allow-pattern:
-        description: "Optional regex (Python syntax); a finding is ignored when its line matches it. For known false positives."
+        description: "Optional regex (Python syntax); ignores non-denylist findings whose matched text matches it. For known false positives."
         type: string
         default: ""
     secrets:
@@ -134,11 +134,11 @@ jobs:
               except OSError:
                   continue
               for n, line in enumerate(lines, 1):
-                  if allow and allow.search(line):
-                      continue
                   for label, rx, ok in checks:
                       for m in rx.finditer(line):
                           if ok and ok.search(m.group(0)):
+                              continue
+                          if allow and label != "private term" and allow.search(m.group(0)):
                               continue
                           shown = "(denylisted)" if label == "private term" else m.group(0)
                           print(f"::error file={path},line={n},col={m.start() + 1}::{label}: {shown}"

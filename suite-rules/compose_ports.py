@@ -468,13 +468,15 @@ def _consider(rel: str, exclude: tuple[str, ...]) -> bool:
 def _files(root: Path, paths: list[str], exclude: tuple[str, ...]) -> list[Path]:
     found: list[Path] = []
     seen: set[str] = set()
+    root_res = root.resolve()
 
     def add(path: Path) -> None:
-        if not path.is_file():
+        if path.is_symlink() or not path.is_file():
             return
         try:
+            path.resolve().relative_to(root_res)
             rel = path.relative_to(root).as_posix()
-        except ValueError:
+        except (OSError, ValueError):
             return
         if rel not in seen and _consider(rel, exclude):
             seen.add(rel)
@@ -482,13 +484,23 @@ def _files(root: Path, paths: list[str], exclude: tuple[str, ...]) -> list[Path]
 
     starts = [root / p for p in paths] if paths else [root]
     for start in starts:
+        if start.is_symlink():
+            continue
+        try:
+            if not start.resolve().is_relative_to(root_res):
+                continue
+        except OSError:
+            continue
         if start.is_file() or (not start.exists() and start.suffix):
             add(start)
             continue
         if not start.is_dir():
             continue
         for dirpath, dirs, files in os.walk(start):
-            dirs[:] = [d for d in dirs if d not in exclude and d != ".github"]
+            dirs[:] = [
+                d for d in dirs
+                if d not in exclude and d != ".github" and not (Path(dirpath) / d).is_symlink()
+            ]
             for name in files:
                 add(Path(dirpath) / name)
     return found

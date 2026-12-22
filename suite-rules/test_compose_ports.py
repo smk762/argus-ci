@@ -92,6 +92,20 @@ class Scan(unittest.TestCase):
         self.assertEqual(self.hits({"compose.yaml": good}), [])
         self.assertIn("ephemeral", self.hits({"compose.yaml": bad})[0][1])
 
+    def test_symlinked_compose_files_and_dirs_outside_root_are_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            outside_file = parent / "secret-compose.yml"
+            outside_file.write_text('services:\n  api:\n    ports:\n      - "0.0.0.0:80:80"\n')
+            outside_dir = parent / "outside"
+            outside_dir.mkdir()
+            (outside_dir / "compose.yml").write_text('services:\n  api:\n    ports:\n      - "0.0.0.0:81:81"\n')
+            root = parent / "repo"
+            root.mkdir()
+            (root / "compose.yml").symlink_to(outside_file)
+            (root / "linked").symlink_to(outside_dir)
+            self.assertEqual(compose_ports.scan(root, [], (), "compose-loopback"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

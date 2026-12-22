@@ -164,6 +164,11 @@ ALLOWLIST_NAME = (
 _LITERALS = ("{$LK: $LV, ...}", "{$LE, ...}", "[$LE, ...]", "($LE, ...)")
 # What makes a local `$C` something other than the literal it was assigned, besides a plain `$C = other`.
 _CONTAINER_CHANGES = ("$C += $V", "$C |= $V", "del $C")
+# A plain `$C = other` is also read at any depth, in any statement after the literal: _nested lists neither a `try`
+# whose handler names a tuple of exceptions, nor one with an `else`, nor a `match` arm. The region is the rest of
+# the literal's block, as before the check was ordered, so a reassignment after the check counts too. The literal's
+# names are this form's own, as _LITERALS' are.
+_REASSIGNED_AFTER = tuple(f"$C = {lit.replace('$L', '$R')}\n...\n$C = $NEW\n..." for lit in _LITERALS)
 
 
 # Rebinding forms inside an allow-list body beyond plain `$X = $V`.
@@ -251,9 +256,11 @@ def _in_allowlist_body() -> str:
     local += ["          - pattern-either:"]
     local += [f"              - pattern-inside: |\n                  $C = {lit}\n                  ..." for lit in _LITERALS]
     # And `$C` is still that literal: not past a statement that rebinds it to something else, augments it or deletes
-    # it, at the top of a block or one level down (_nested). Another non-empty literal is still an allow-list.
+    # it, at the top of a block or one level down (_nested), nor after a reassignment at any depth
+    # (_REASSIGNED_AFTER). Another non-empty literal is still an allow-list.
     local += ["          - pattern-not-inside:\n              patterns:\n                - pattern-either:"]
-    local += [f"                    - pattern-inside: |\n{_indent(form, 24)}" for form in _nested("$C = $NEW")]
+    local += [f"                    - pattern-inside: |\n{_indent(form, 24)}"
+              for form in (*_nested("$C = $NEW"), *_REASSIGNED_AFTER)]
     local += ["                - metavariable-pattern:\n                    metavariable: $NEW\n                    patterns:"]
     local += [f"                      - pattern-not: \"{lit.replace('$L', '$N')}\"" for lit in _LITERALS]
     local += ["          - pattern-not-inside:\n              pattern-either:"]

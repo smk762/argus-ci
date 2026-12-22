@@ -37,7 +37,8 @@ the Release page does not resolve relative ones.
   `fetch_or_404(url)`.
 - Suite rules `request-path-to-fs`, `request-url-outbound` and `data-path-join`: `if x in names:` with a local literal
   `names` clears `x` only when the literal is assigned ahead of the check and not added to (`+=`, `|=`), deleted or
-  assigned something else since, in a branch or a loop too.
+  assigned something else since, in a branch or a loop too. A reassignment after the literal counts in any
+  statement, at any depth.
 - Suite rule `cortex-util-copy` no longer takes `dataclasses.replace(obj)`, `copy.replace(obj)` or
   `obj.replace(**changes)` in a `write_*_atomic` / `atomic_*` function for a file rename.
 

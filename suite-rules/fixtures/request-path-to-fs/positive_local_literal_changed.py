@@ -58,6 +58,45 @@ def loop(name: str, extras: list[list[str]]):
     return {}
 
 
+# A reassignment in a statement the nested forms do not list: a `try` whose handler names a tuple of exceptions, a
+# `match` arm.
+@app.get("/tried/{name}")
+def tried(name: str):
+    names = ["a.txt", "b.txt"]
+    try:
+        names = load_names()
+    except (OSError, ValueError):
+        pass
+    if name in names:
+        return FileResponse(BASE / name)
+    return {}
+
+
+@app.get("/handled/{name}")
+def handled(name: str):
+    names = ["a.txt", "b.txt"]
+    try:
+        pass
+    except (OSError, ValueError):
+        names = load_names()
+    if name in names:
+        return FileResponse(BASE / name)
+    return {}
+
+
+@app.get("/matched/{name}/{mode}")
+def matched(name: str, mode: str):
+    names = ["a.txt", "b.txt"]
+    match mode:
+        case "all":
+            names = load_names()
+        case _:
+            pass
+    if name in names:
+        return FileResponse(BASE / name)
+    return {}
+
+
 # The value checked against a local dict is assigned again in the body: `other` was never checked.
 @app.get("/rebound/{name}/{other}")
 def rebound(name: str, other: str):

@@ -1156,6 +1156,11 @@ class Batch5Rules(unittest.TestCase):
             self.assertIn(f"                - pattern-inside: |\n                    {change}\n                    ...\n", body)
             self.assertIn(f"                    if $COND:\n                        ...\n                        {change}\n", body)
         self.assertIn("                        if $COND:\n                            ...\n                            $C = $NEW\n", body)
+        # A plain reassignment is read at any depth after the literal, in whatever statement it sits (a `try` with a
+        # tuple handler, a `match` arm), as it was before the check was ordered.
+        for lit in _generate._LITERALS:
+            self.assertIn(f"                    - pattern-inside: |\n                        $C = {lit.replace('$L', '$R')}\n"
+                          "                        ...\n                        $C = $NEW\n                        ...\n", body)
         # A literal's own metavariables: one shared with `$X = $V` or `except $E:` would have to be the same code there.
         used = set(re.findall(r"\$[A-Z]+", " ".join(_generate._LITERALS)))
         others = set(re.findall(r"\$[A-Z]+", " ".join(_generate._ASSIGNED + _generate._EXTRA_REBIND_STMTS)))

@@ -2,6 +2,8 @@
 
 The fixtures prove the catalogue rule. These tests cover the loader and the file walk.
 """
+import copy
+import pickle
 import sys
 import tempfile
 import unittest
@@ -39,6 +41,19 @@ class Loader(unittest.TestCase):
         self.assertIsInstance(loaded["c"], str)
         self.assertEqual(loaded["d"], 22)
         self.assertIsInstance(loaded["d"], int)
+
+    def test_a_loaded_document_survives_copy_and_pickle_with_its_lines(self):
+        loaded = compose_ports.load_compose("services:\n  api:\n    ports:\n      - \"0.0.0.0:1:1\"\n      - 8107\n")
+        for rebuild in (copy.copy, copy.deepcopy, lambda value: pickle.loads(pickle.dumps(value))):
+            for value in loaded["services"]["api"]["ports"]:
+                again = rebuild(value)
+                self.assertIs(type(again), type(value))
+                self.assertEqual(again, value)
+                self.assertEqual(again.line, value.line)
+        again = copy.deepcopy(loaded)
+        self.assertEqual(again, loaded)
+        self.assertEqual([port.line for port in again["services"]["api"]["ports"]], [4, 5])
+        self.assertEqual(again["services"]["api"]["ports"].line, loaded["services"]["api"]["ports"].line)
 
 
 class Interpolation(unittest.TestCase):

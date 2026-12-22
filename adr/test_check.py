@@ -108,6 +108,31 @@ class Lint(unittest.TestCase):
         }
         self.assertEqual(check.lint(files), ["docs/adr/README.md: doesn't list 0003-c.md"])
 
+    def test_an_index_link_with_a_directory_prefix_is_that_adrs_row(self):
+        # `../adr/0001-a.md` matched no file name, so the ADR read as unlisted.
+        meta = "---\nstatus: {}\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: []\nsuperseded-by: []\ntags: []\n---\n"
+        files = {f"docs/adr/000{n}-{c}.md": meta.format("accepted") + f"# 000{n}. {c.upper()}\n"
+                 for n, c in enumerate("abcd", 1)}
+        rows = "| [0001](../adr/0001-a.md) | {} |\n| [0002](/docs/adr/0002-b.md#context) | accepted |\n" \
+               "| [0003](./0003-c.md) | accepted |\n| [0004](../../docs/adr/./0004-d.md) | accepted |\n"
+        files["docs/adr/README.md"] = "| ADR | Status |\n|---|---|\n" + rows.format("accepted")
+        self.assertEqual(check.lint(files), [])
+        files["docs/adr/README.md"] = "| ADR | Status |\n|---|---|\n" + rows.format("proposed")
+        self.assertEqual(check.lint(files),
+                         ["docs/adr/README.md: lists 0001-a.md as `proposed`, but its status is `accepted`"])
+        files["docs/adr/README.md"] += "| [0005](../adr/0005-e.md) | accepted |\n"
+        self.assertIn("docs/adr/README.md: links 0005-e.md, which doesn't exist", check.lint(files))
+
+    def test_a_link_to_an_adr_somewhere_else_is_not_an_index_row(self):
+        # The other direction: a same-named file in another directory or repo neither lists the ADR nor is missing.
+        meta = "---\nstatus: accepted\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: []\nsuperseded-by: []\ntags: []\n---\n"
+        elsewhere = ("See [cortex](https://github.com/o/r/blob/dev/docs/adr/0001-a.md), [old](../old/0001-a.md), "
+                     "[nested](docs/adr/0001-a.md) and [other](../../other/docs/adr/0009-z.md).\n")
+        files = {"docs/adr/0001-a.md": meta + "# 0001. A\n", "docs/adr/README.md": elsewhere}
+        self.assertEqual(check.lint(files), ["docs/adr/README.md: doesn't list 0001-a.md"])
+        files["docs/adr/README.md"] += "| [0001](0001-a.md) | accepted |\n"
+        self.assertEqual(check.lint(files), [])
+
     def test_annotations_escape_newlines_and_property_separators(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

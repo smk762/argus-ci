@@ -62,7 +62,8 @@ _KEY = re.compile(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s"'#:]|:(?=\S))(?
 def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
     """Whether a quote (or a flow collection's bracket) at s[i] starts a value: after `key: `, `- `, `[`, `{`, or a
     `,` inside a flow collection (*in_flow*); not mid-word as the apostrophe in `Don't` or after a prose dash. A `[`
-    or `{` opens a flow collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing."""
+    or `{` opens a flow collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing.
+    A dash that is the first thing on its line is a list item's, whatever the lines before it hold."""
     while True:
         before = s[:i].rstrip()
         if not before:
@@ -71,6 +72,8 @@ def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
             i = len(before) - 1  # the bracket: is it where a value starts?
             continue
         if before[-1] == "-" and i > len(before):
+            if not before[:-1].rpartition("\n")[2].strip():
+                return True
             prefix = before[:-1].rstrip()
             if not prefix or (prefix[-1] == "-" and len(before) - 1 > len(prefix)):
                 i = len(before) - 1
@@ -141,35 +144,83 @@ def _unquote(value: str) -> str:
 
 _PROPS = re.compile(r"^(?:[&!]\S*\s*)+")  # a node's anchor (`&defaults`) and tag (`!!map`), before its value
 
+# What a mapping item holds under one key: a scalar, or the mapping or list nested below it.
+_Value = str | dict[str, "_Value"] | list["_Value"]
+
+
+def _show(value: _Value) -> str:
+    """A nested value on one line: `{a: 1, b: 2}` with its keys sorted, `[x, y]` in the list's order."""
+    if isinstance(value, dict):
+        return "{" + _show_pairs(value) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(_show(v) for v in value) + "]"
+    return value
+
+
+def _show_pairs(mapping: dict[str, _Value]) -> str:
+    return ", ".join(sorted(f"{k}: {_show(v)}".rstrip() for k, v in mapping.items()))
+
 
 def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, ...], str]]]:
     """The mapping keys (each as its full path) and the list items (parent path, item) in block-style YAML.
 
     An item that is a mapping (`- target: 80` / `published: 8080`, a long-syntax port) is recorded as its own keys
     and values, sorted and joined (`published: 8080, target: 80`), so a change to any of them is a different item.
+    A value nested below a key is part of the item too: a mapping as `{a: 1, b: 2}`, a list as `[x, y]`, and a
+    `|` / `>` scalar as its indicator and its lines.
     """
     keys: set[tuple[str, ...]] = set()
     items: set[tuple[tuple[str, ...], str]] = set()
     stack: list[tuple[int, str]] = []
     block_indent: int | None = None  # inside a `|` / `>` scalar: skip lines indented past this
-    # The mapping items still open, outermost first: (parent path, content column, key: value). An item can hold a
-    # list of mapping items of its own (a container's `ports:` with `- containerPort: 80`), so they nest.
-    open_items: list[tuple[tuple[str, ...], int, list[str]]] = []
+    block: tuple[dict[str, _Value], str] | None = None  # the item key that scalar is the value of, if it is one
+    body_indent = 0  # the indent of that scalar's first line: what its other lines are indented from
+    # The mapping items still open, outermost first: (parent path, content column, its keys and values). An item can
+    # hold a list of mapping items of its own (a container's `ports:` with `- containerPort: 80`), so they nest.
+    open_items: list[tuple[tuple[str, ...], int, dict[str, _Value]]] = []
+
+    def slot(path: tuple[str, ...]) -> tuple[dict[str, _Value], str] | None:
+        """Where the innermost open item keeps the value at *path*: (mapping, key), or None outside the item."""
+        if not open_items:
+            return None
+        parent, _, node = open_items[-1]
+        if len(path) <= len(parent) or path[:len(parent)] != parent:
+            return None
+        for k in path[len(parent):-1]:
+            child = node.get(k)
+            if not isinstance(child, dict):  # `with:` was empty until this line under it
+                child = node[k] = {}
+            node = child
+        return node, path[-1]
+
+    def add_to_list(path: tuple[str, ...], value: _Value) -> None:
+        if (at := slot(path)) is not None:
+            node, k = at
+            held = node.get(k)
+            if not isinstance(held, list):
+                held = node[k] = []
+            held.append(value)
 
     def close_items(indent: int) -> None:
         """Record each open item that a line at `indent` has backed out of (all of them for -1)."""
         while open_items and indent < open_items[-1][1]:
             parent, _, pairs = open_items.pop()
-            items.add((parent, ", ".join(sorted(pairs))))
+            items.add((parent, _show_pairs(pairs)))
+            add_to_list(parent, pairs)  # an item of a list that an outer item holds is part of that item
     for raw in text.split("\n"):
         line = _strip_comment(raw)
+        raw_indent = len(raw) - len(raw.lstrip())
+        if block is not None and block_indent is not None and raw.strip() and raw_indent > block_indent:
+            # A line of a `|` / `>` scalar is content as written, its `#` included; only its indent is not.
+            body_indent = body_indent or raw_indent
+            block[0][block[1]] = f"{block[0][block[1]]}\n{raw[min(raw_indent, body_indent):].rstrip()}"
         if not line.strip():
             continue
         indent = len(line) - len(line.lstrip())
         if block_indent is not None:
             if indent > block_indent:
                 continue
-            block_indent = None
+            block_indent = block = None
         s = line.strip()
         if s in ("---", "...") or s.startswith("%"):
             continue
@@ -184,10 +235,11 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
                     block_indent = indent
                 else:
                     items.add((tuple(k for _, k in stack), _unquote(cleaned)))
+                    add_to_list(tuple(k for _, k in stack), _unquote(cleaned))
                 continue
             # `- name: x` starts a mapping: `name` is a key at the item's content column, as its siblings are.
             indent, s = indent + len(s) - len(value), value
-            open_items.append((tuple(k for _, k in stack), indent, []))
+            open_items.append((tuple(k for _, k in stack), indent, {}))
         m = _KEY.match(s)
         if not m:
             continue
@@ -197,12 +249,13 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             stack.pop()
         path = (*(k for _, k in stack), key)
         keys.add(path)
-        if open_items and indent == open_items[-1][1]:
-            open_items[-1][2].append(f"{key}: {_unquote(rest)}".rstrip())
+        at = slot(path)
+        if at is not None:
+            at[0][at[1]] = _unquote(rest)
         if rest.startswith("[") and rest.endswith("]"):
             items.update((path, item) for item in _flow_items(rest))
         elif rest[:1] in ("|", ">"):
-            block_indent = indent
+            block_indent, block, body_indent = indent, at, 0
         if not rest or rest[:1] in ("|", ">"):
             stack.append((indent, key))
     close_items(-1)

@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -206,6 +207,19 @@ def check_set(adrs: list[Adr]) -> list[str]:
     return errors
 
 
+def _linked_adr(index_path: str, target: str) -> str | None:
+    """The ADR file name a link in the index leads to, or None when it leads anywhere else. A bare name
+    (`0001-x.md`, `./0001-x.md`) is one, and so is a path that comes back to the index's own directory
+    (`../adr/0001-x.md`, `/docs/adr/0001-x.md` from the repo root). Another repo's ADR, by URL, is not."""
+    bare = re.sub(r"^\.?/?", "", target)
+    if NAME.match(bare):
+        return bare
+    here = posixpath.dirname(index_path)
+    resolved = posixpath.normpath(target[1:] if target.startswith("/") else posixpath.join(here, target))
+    name = posixpath.basename(resolved)
+    return name if "://" not in target and posixpath.dirname(resolved) == here and NAME.match(name) else None
+
+
 def check_index(index_path: str, index: str | None, adrs: list[Adr]) -> list[str]:
     if index is None:
         return [f"{index_path}: missing; it lists every ADR with its number, title, status and date"]
@@ -214,8 +228,8 @@ def check_index(index_path: str, index: str | None, adrs: list[Adr]) -> list[str
     linked: set[str] = set()  # every ADR file the index links, from any row
     rows: dict[str, str] = {}  # file -> its own row: the first line whose first ADR link is that file
     for line in index.split("\n"):
-        targets = [t for t in re.findall(r"\]\(\.?/?([^)#\s]+\.md)(?:#[^)]*)?\)", line)
-                   if NAME.match(t) and t != TEMPLATE]
+        found = (_linked_adr(index_path, t) for t in re.findall(r"\]\(([^)#\s]+\.md)(?:#[^)]*)?\)", line))
+        targets = [t for t in found if t is not None and t != TEMPLATE]
         linked.update(targets)
         if targets:
             # A row may cite other ADRs ("superseded by [0007](...)"); it is the row of the first one it links.

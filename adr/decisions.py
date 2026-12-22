@@ -372,8 +372,8 @@ def _all(text: str | None) -> set[str] | None:
             if any(is_all(t) for t in targets) and node.value is not None:  # `__all__: list[str]` declares only
                 if (value := names(node.value)) is not None:
                     exports = value
-                elif exports is None:
-                    return None  # the first assignment isn't a literal: the export set is unknown
+                elif exports is None or not any(is_all(n) for n in ast.walk(node.value)):
+                    return None  # a non-literal replacement makes the export set unknown
         elif isinstance(node, ast.AugAssign) and is_all(node.target):
             if exports is None:
                 return None

@@ -216,6 +216,9 @@ class All(unittest.TestCase):
             with self.subTest(src):
                 self.assertIsNone(decisions._all(src))
 
+    def test_a_non_literal_reassignment_makes_all_unknown(self):
+        self.assertIsNone(decisions._all('__all__ = ["a"]\n__all__ = _build()\n'))
+
 
 class Nevers(unittest.TestCase):
     def test_each_tables_header_is_dropped(self):

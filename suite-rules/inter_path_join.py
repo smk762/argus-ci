@@ -830,8 +830,8 @@ def _return_joined(
                 inner_tainted |= targets_here
             else:
                 inner_tainted -= targets_here
-                for name in targets_here:
-                    inner_joined.pop(name, None)
+            for name in targets_here:  # the target is a loop element now, not the outer join of that name
+                inner_joined.pop(name, None)
             for cond in comp.ifs:
                 # Only guard the comprehension if the filter checks a sanitizer referencing the loop target
                 if any(
@@ -977,14 +977,29 @@ class _FnAnalyzer:
             self._exec_block(stmt.body)
             return
         if isinstance(stmt, ast.Try):
-            before = set(self.contained)
+            pre_sanitized, pre_tainted, pre_joined = set(self.sanitized), set(self.tainted), dict(self.joined_vars)
             self._exec_block(stmt.body)
-            if not all(_body_exits(h.body) for h in stmt.handlers):  # `except ValueError: pass` runs on unchecked
-                self.sanitized -= self.contained - before
-                self.contained = before
+            self._exec_block(stmt.orelse)  # runs only when the body finished, so it sees the body's checks
+            body = (set(self.sanitized), set(self.tainted), dict(self.joined_vars), set(self.contained))
+            # A check in the body proves nothing on a path an exception took out of it: `if not inside(p): raise`
+            # under `except ValueError: pass` reaches the code after the try unchecked. A handler starts without
+            # what the body validated, and one that falls through carries that state past the try.
+            gained = body[0] - pre_sanitized
+            fell_through = []
             for h in stmt.handlers:
+                self.sanitized = body[0] - gained
+                self.tainted = body[1] | (pre_tainted & gained)
+                self.joined_vars = {**{k: v for k, v in pre_joined.items() if k in gained}, **body[2]}
+                self.contained = body[3] - gained
                 self._exec_block(h.body)
-            self._exec_block(stmt.orelse)
+                if not _body_exits(h.body):
+                    fell_through.append((self.sanitized, self.tainted, self.joined_vars, self.contained))
+            self.sanitized, self.tainted, self.joined_vars, self.contained = body
+            for sanitized, tainted, joined, contained in fell_through:
+                self.sanitized &= sanitized
+                self.tainted |= tainted
+                self.joined_vars = {**joined, **self.joined_vars}
+                self.contained &= contained
             self._exec_block(stmt.finalbody)
             return
         # Other statements (Raise, Assert, AugAssign, etc.)
@@ -1062,8 +1077,8 @@ class _FnAnalyzer:
                         self.sanitized -= targets_here
                     else:
                         self.tainted -= targets_here
-                        for name in targets_here:
-                            self.joined_vars.pop(name, None)
+                    for name in targets_here:  # the target is a loop element now, not the outer join of that name
+                        self.joined_vars.pop(name, None)
                     for cond in comp.ifs:
                         if any(
                             isinstance(c, ast.Call)

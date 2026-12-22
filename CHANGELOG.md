@@ -27,10 +27,14 @@ the Release page does not resolve relative ones.
   and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
   does not check what it allows.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
+- Suite rule `inter-path-join`: a check inside a `try` body (`if not inside(p): raise`, `safe_name(name)`) no longer
+  holds in an `except` block, or after the `try` when a handler falls through (`except ValueError: pass`).
 
 ### Fixed
 
 - `python-ci.yml`'s type check fails when mypy exits 1 without naming a type error, instead of passing.
+- Suite rule `inter-path-join` no longer reports an earlier join for a comprehension's loop variable of the same name
+  (`p = os.path.join(root, name)`, then `[open(p) for p in files]`).
 
 ## [1.4.0] - 2026-12-21
 

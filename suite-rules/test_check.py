@@ -219,6 +219,17 @@ class Prompts(unittest.TestCase):
         )
         self.assertEqual(sorted(check.prompts_in_py(src)), ["a cat", "a {} on a rug", "blurry", "x", "y", "z"])
 
+    def test_prompts_in_py_reads_augassign_subscripts_and_list_mutations(self):
+        src = (
+            'prompt = "base"\n'
+            'prompt += "extra"\n'
+            'cfg["system_prompt"] = "sub"\n'
+            'prompts.append("app")\n'
+            'prompts.extend(["ext1", "ext2"])\n'
+            'prompts.insert(0, "ins")\n'
+        )
+        self.assertEqual(sorted(check.prompts_in_py(src)), ["app", "base", "ext1", "ext2", "extra", "ins", "sub"])
+
     def test_jsonl_skips_comments_and_reads_prompt_keys(self):
         text = '// header\n{"prompt": "a lake", "negative": "blurry", "group": "safe"}\nnot json\n'
         self.assertEqual(check.prompts_in_jsonl(text), ["a lake", "blurry"])

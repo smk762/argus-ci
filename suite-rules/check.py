@@ -469,6 +469,8 @@ def _target_name(node: ast.AST | None) -> str:
         return node.id
     if isinstance(node, ast.Attribute):
         return node.attr
+    if isinstance(node, ast.Subscript):
+        return _target_name(node.slice)
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     return ""
@@ -489,8 +491,15 @@ def prompts_in_py(text: str) -> list[str]:
             pairs += [(_target_name(k), v) for k, v in zip(n.keys, n.values) if k is not None]
         elif isinstance(n, ast.Assign):
             pairs += [(_target_name(t), n.value) for t in n.targets]
+        elif isinstance(n, ast.AugAssign):
+            pairs.append((_target_name(n.target), n.value))
         elif isinstance(n, ast.AnnAssign) and n.value is not None:
             pairs.append((_target_name(n.target), n.value))
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            if n.func.attr in {"append", "extend"} and n.args:
+                pairs.append((_target_name(n.func.value), n.args[0]))
+            elif n.func.attr == "insert" and len(n.args) >= 2:
+                pairs.append((_target_name(n.func.value), n.args[1]))
         for name, value in pairs:
             if PROMPT_NAME.search(name):
                 out += [_norm(s) for s in _strings(value) if s.strip()]

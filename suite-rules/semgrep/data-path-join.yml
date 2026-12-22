@@ -4406,7 +4406,7 @@ rules:
                     comparison: str($X) == str($Z)
           - metavariable-regex:
               metavariable: $C
-              regex: '^(?:(?:.*\.)?[A-Z][A-Z0-9_]*|(?:.*\.)?\w*(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
+              regex: '^(?:(?:.*\.)?(?!(?:DIS|DENY|BLOCK|FORBID|BAN|REJECT|UN)[A-Z0-9_]*)[A-Z][A-Z0-9_]*|(?:.*\.)?(?!\w*(?i:deny|block|forbid|ban|reject|dis|un))(?:[a-z0-9_]+_)?(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
           - pattern: $X
       # The same, when the container is a function's own non-empty literal, not reassigned since.
       - patterns:

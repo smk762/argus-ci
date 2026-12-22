@@ -197,6 +197,29 @@ class Imports(unittest.TestCase):
         })
         self.assertEqual(hits, [])
 
+    def _ignoring_a_submodule(self, line: str) -> list[tuple[str, str]]:
+        return _repo({
+            "src/widget/__init__.py": "",
+            "src/widget/lib.py": line,
+            "src/widget/cli/__init__.py": "def main():\n    return 1\n",
+            "src/widget/cli/fmt.py": "VALUE = 1\n",
+            "src/widget/cli/run.py": "VALUE = 1\n",
+            ".importlinter": _contract("widget.lib", "widget.cli",
+                                       "ignore_imports =\n            widget.lib -> widget.cli.fmt"),
+        })
+
+    def test_ignoring_a_submodule_does_not_ignore_its_package(self):
+        lines = ("import widget.cli\n", "from widget import cli\n", "from widget.cli import main\n",
+                 "from .cli import main\n", "from widget.cli import fmt, main\n", "from widget.cli import run\n")
+        missed = [line for line in lines if len(self._ignoring_a_submodule(line)) != 1]
+        self.assertEqual(missed, [])
+
+    def test_every_way_to_import_the_ignored_submodule_is_ignored(self):
+        lines = ("import widget.cli.fmt\n", "from widget.cli import fmt\n", "from widget.cli.fmt import VALUE\n",
+                 "from .cli import fmt\n", "from .cli.fmt import VALUE\n")
+        reported = [line for line in lines if self._ignoring_a_submodule(line)]
+        self.assertEqual(reported, [])
+
     def test_a_flat_layout_uses_the_root_package(self):
         self.assertEqual(_repo({
             "widget/__init__.py": "",

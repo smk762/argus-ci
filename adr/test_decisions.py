@@ -211,6 +211,15 @@ class All(unittest.TestCase):
         self.assertEqual(decisions.public_api("src/pkg/mod.py", old, new),
                          ["src/pkg/mod.py: removes `b` from `pkg.mod.__all__`"])
 
+    def test_removing_the_whole_all_is_reported_but_an_unreadable_one_is_not(self):
+        old = '__all__ = ["a", "b"]\n'
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", old, "a = 1\n"),
+                         ["src/pkg/mod.py: removes `pkg.mod.__all__`"])
+        for new in ("__all__ = names()\n", "from ._impl import __all__\n", "def broken(:\n"):
+            with self.subTest(new):
+                self.assertEqual(decisions.public_api("src/pkg/mod.py", old, new), [])
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", "__all__ = []\n", "a = 1\n"), [])
+
     def test_a_non_list_all_is_unknown(self):
         for src in ("__all__ = None\n", "__all__ = 5\n", '__all__ = ("name")\n', "__all__ = {[1]}\n"):
             with self.subTest(src):

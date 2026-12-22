@@ -3,6 +3,7 @@ import ast
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -643,7 +644,7 @@ class TokenCompare(unittest.TestCase):
     def regexes(self):
         import re
         text = (check.HERE / "semgrep" / "token-compare.yml").read_text()
-        found = re.findall(r"^\s+regex: '(.*)'$", text, re.MULTILINE)
+        found = re.findall(r"metavariable: \$[AB]\n\s+regex: '(.*)'$", text, re.MULTILINE)
         self.assertEqual(len(found), 2)
         self.assertEqual(found[0], found[1])  # $A and $B read one regex
         return re.compile(found[0])
@@ -663,9 +664,52 @@ class TokenCompare(unittest.TestCase):
             self.assertFalse(rx.match(name), name)
 
 
+class RuleExclusions(unittest.TestCase):
+    """What the two rules let pass, read from their regexes, so this holds without semgrep too."""
+
+    def regex(self, rule: str, metavariable: str) -> re.Pattern[str]:
+        text = (check.HERE / "semgrep" / f"{rule}.yml").read_text()
+        found = set(re.findall(rf"metavariable: {re.escape(metavariable)}\n\s+regex: '(.*)'$", text, re.MULTILINE))
+        self.assertEqual(len(found), 1, found)  # every use of it reads one regex
+        return re.compile(found.pop().replace("''", "'"))
+
+    def test_only_a_capitalised_member_of_a_token_module_is_a_lexer_constant(self):
+        module, member = self.regex("token-compare", "$M"), self.regex("token-compare", "$C")
+        for name in ("token", "tokenize", "Token", "lexer.Token"):
+            self.assertTrue(module.match(name), name)
+        for name in ("settings", "self", "access_token", "tokenizer"):
+            self.assertFalse(module.match(name), name)
+        self.assertTrue(member.match("COMMENT"))
+        for name in ("value", "secret", "_raw"):
+            self.assertFalse(member.match(name), name)
+
+    def test_only_http_and_https_are_a_scheme_allowlist(self):
+        rx = self.regex("urllib-scheme-allowlist", "$SCHEMES")
+        for ok in ('("http", "https")', "{'https', 'http'}", '["https"]', 'frozenset({"http", "https"})',
+                   "SCHEMES", "config.SCHEMES"):
+            self.assertTrue(rx.match(ok), ok)
+        for bad in ('("ftp",)', '("http", "https", "file")', '{"file"}', "()", 'frozenset({"data"})'):
+            self.assertFalse(rx.match(bad), bad)
+
+
 def _semgrep_available() -> bool:
     import shutil
     return bool(os.environ.get("SEMGREP")) or shutil.which("semgrep") is not None
+
+
+@unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+class ExclusionScan(unittest.TestCase):
+    """A positive fixture passes on one hit, so this counts the functions the rule reports in it."""
+
+    def hits(self, rule_id: str, fixture: str) -> int:
+        rule = next(r for r in check.load_rules()[0] if r.id == rule_id)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "mod.py").write_text((check.HERE / "fixtures" / rule_id / fixture).read_text())
+            return len(check.run_semgrep([rule], Path(d), []))
+
+    def test_every_function_in_the_new_positive_fixtures_is_a_hit(self):
+        self.assertEqual(self.hits("token-compare", "positive_type_and_token_fields.py"), 4)
+        self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_scheme_denylist.py"), 3)
 
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")

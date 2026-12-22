@@ -45,24 +45,22 @@ rules:
       - pattern-not: '"..." != $B'
       - pattern-not: $A == None
       - pattern-not: $A != None
-      # A token's type or kind compared with a constant is lexing, not a secret check (#114):
-      # `tok.type == tokenize.COMMENT`, `tok.kind == TokenKind.NAME`.
-      - pattern-not: $X.type == $Y
-      - pattern-not: $Y == $X.type
-      - pattern-not: $X.type != $Y
-      - pattern-not: $Y != $X.type
-      - pattern-not: $X.kind == $Y
-      - pattern-not: $Y == $X.kind
-      - pattern-not: $X.kind != $Y
-      - pattern-not: $Y != $X.kind
-      - pattern-not: $X == token.$C
-      - pattern-not: token.$C == $X
-      - pattern-not: $X != token.$C
-      - pattern-not: token.$C != $X
-      - pattern-not: $X == tokenize.$C
-      - pattern-not: tokenize.$C == $X
-      - pattern-not: $X != tokenize.$C
-      - pattern-not: tokenize.$C != $X
+      # A token's type or kind compared with a lexer constant is lexing, not a secret check (#114):
+      # `tok.type == token.OP`, `tok.type == tokenize.COMMENT`, `tok.type == Token.COMMA`. Only a
+      # capitalised member of a module or class named for tokens counts: `token.value` is a credential's field.
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: $X == $M.$C
+                - pattern: $M.$C == $X
+                - pattern: $X != $M.$C
+                - pattern: $M.$C != $X
+            - metavariable-regex:
+                metavariable: $M
+                regex: '^(?:\w+\.)*(?:[tT]okens?|tokenize)$'
+            - metavariable-regex:
+                metavariable: $C
+                regex: '^[A-Z]\w*$'
       # SQL filters compare in the database, not in Python.
       - pattern-not-inside: $Q.where(...)
       - pattern-not-inside: $Q.filter(...)

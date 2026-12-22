@@ -105,8 +105,10 @@ def lint(root: Path, paths: list[str]) -> int:
             return 2
     base_file = root / BASELINE
     baseline = parse_baseline(base_file.read_text(encoding="utf-8")) if base_file.is_file() else set()
-    _code, output = run_mypy(root, paths)
+    code, output = run_mypy(root, paths)
     errors = errors_by_file(output)
+    if code and not errors:
+        raise ValueError(f"mypy exited {code} but reported no type error:\n{output}".rstrip())
     new, stale = judge(errors, baseline)
     if new:
         print(f"Type errors in {len({ln.split(':', 1)[0] for ln in new})} file(s) outside {BASELINE}:")

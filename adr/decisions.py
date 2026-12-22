@@ -13,7 +13,7 @@ The triggers, read from the diff between REF and HEAD (this list is their only s
     number goes up. Within a list (`oneOf` branches) a major counts as bumped when it goes away and a higher one is
     there; a branch added beside the old ones, or the branches reordered, is not a bump;
   * a public module removed under `src/` (no path part starting with `_`), or a name removed from a module's
-    `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
+    `__all__`, or the whole `__all__` removed. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
     which argus-realms imports) adding a public module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
     ADR-0002), so adding one is a refactor, not a decision;
   * a "Must never happen" statement removed or reworded: a row of the root CLAUDE.md's "Must never happen" table, or
@@ -400,6 +400,16 @@ by every stage; argus-atlas by argus-realms (`argus-atlas>=0.4.1,<0.5`, its chun
 another repo's pyproject depends on it."""
 
 
+def _has_no_all(text: str) -> bool:
+    """*text* parses and never mentions `__all__`. An `__all__` that can't be read is not a missing one."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    return not any((isinstance(n, ast.Name) and n.id == "__all__")
+                   or (isinstance(n, ast.alias) and "__all__" in (n.name, n.asname)) for n in ast.walk(tree))
+
+
 def public_api(path: str, old: str | None, new: str | None, *, library: bool = False) -> list[str]:
     module = _module(path)
     if module is None:
@@ -409,6 +419,8 @@ def public_api(path: str, old: str | None, new: str | None, *, library: bool = F
     if new is None:
         return [f"{path}: removes public module `{module}`"]
     before, after = _all(old), _all(new)
+    if before and after is None and _has_no_all(new):
+        return [f"{path}: removes `{module}.__all__`"]
     if before is None or after is None:
         return []
     return [f"{path}: removes `{name}` from `{module}.__all__`" for name in sorted(before - after)]

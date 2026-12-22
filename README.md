@@ -148,7 +148,7 @@ their changes were checked on `dev`. A PR hits a trigger when it:
 - bumps a wire schema's major version: a `*_version` property's `default` or `const` in a
   `*schema*.json`;
 - removes a public module under `src/` (no path part starting with `_`), or removes a name from a module's
-  `__all__`. In a library repo, adding a public module counts too: argus-cortex (every stage imports it) and
+  `__all__` or the whole `__all__`. In a library repo, adding a public module counts too: argus-cortex (every stage imports it) and
   argus-atlas (argus-realms imports it) are the library repos (`LIBRARIES`).
   A service's modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
 - removes or rewords a "Must never happen" statement in `CLAUDE.md`. A new row, or a change to how a row
@@ -721,7 +721,9 @@ major (`v2.0.0`, then `v2`).
 From `v1.3.0` on, every release tag is made with [git-bolt](https://github.com/servil-software-factory/git-bolt)
 (`git bolt tag v1.MINOR.PATCH <sha>`): it is SSH-signed by the key in [`.bolt/release-signers`](.bolt/release-signers)
 and carries BLAKE3 digests (`Bolt-Tree:`, `Bolt-Commit:`) of the commit it names. A SHA-1 collision that slips past
-Git's detector cannot match them. `release-tag.yml` fails a release tag that is not made this way.
+Git's detector cannot match them. `release-tag.yml` fails a release tag that is not made this way. It runs after the tag
+is pushed, when the commit can already be fetched by SHA, so it does not stop you adopting a bad release: the check
+below, in your own CI, does.
 
 Once the tag verifies, `release-tag.yml` creates its [GitHub Release](https://github.com/smk762/argus-ci/releases),
 with that version's section of [CHANGELOG.md](CHANGELOG.md) as the notes. It fails when the section is missing.
@@ -765,6 +767,10 @@ To check your argus-ci pin (and your third-party pins) in your own CI:
        - run: git config --global gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers"
        - run: git bolt verify pins
    ```
+
+5. Require code-owner review for `/.bolt/` and `/.github/workflows/`. On a pull request the job reads the key, the
+   policy, the lock and its own steps from the PR's tree. It catches an argus-ci commit swapped upstream, not a PR that
+   edits what it is checked against.
 
 Dependabot bumps of argus-ci then pass with no edits. A third-party bump fails with `MISSING PIN` (exit 1) until you
 check out its branch, read the upstream diff between the two SHAs, and commit the result of `git bolt lock`. Exit 2

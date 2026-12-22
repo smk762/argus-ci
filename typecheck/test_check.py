@@ -123,6 +123,13 @@ class Lint(unittest.TestCase):
         with mock.patch.object(check.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             self.assertEqual(self.lint(CLEAN)[0], 2)
 
+    def test_exit_1_with_output_that_names_no_error_fails_closed(self):
+        done = subprocess.CompletedProcess([], 1, "src/pkg/a.py:1: note: something went wrong\n", "")
+        with mock.patch.object(check.subprocess, "run", return_value=done):
+            code, _out, err = self.lint(CLEAN)
+        self.assertEqual(code, 2)
+        self.assertIn("something went wrong", err)
+
 
 class Ratchet(unittest.TestCase):
     def repo(self, tmp: str, base: str | None) -> Path:

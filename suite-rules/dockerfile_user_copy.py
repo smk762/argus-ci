@@ -81,12 +81,12 @@ def _mask(src: str, suffix: str) -> str:
     while i < n:
         ch = chars[i]
         if py and ch == "#":
-            while i < n and chars[i] != "\n":
+            while i < n and chars[i] not in ("\n", "\r"):
                 chars[i] = " "
                 i += 1
             continue
         if not py and ch == "/" and i + 1 < n and chars[i + 1] == "/":
-            while i < n and chars[i] != "\n":
+            while i < n and chars[i] not in ("\n", "\r"):
                 chars[i] = " "
                 i += 1
             continue
@@ -94,7 +94,7 @@ def _mask(src: str, suffix: str) -> str:
             chars[i] = chars[i + 1] = " "
             i += 2
             while i < n and not (chars[i] == "*" and i + 1 < n and chars[i + 1] == "/"):
-                if chars[i] != "\n":
+                if chars[i] not in ("\n", "\r"):
                     chars[i] = " "
                 i += 1
             if i < n:
@@ -132,21 +132,21 @@ def _blank_string(chars: list[str], i: int, py: bool) -> int:
     content_at = i + (3 if triple else 1)
     i = content_at
     while i < len(chars):
-        if chars[i] == "\\" and not triple and i + 1 < len(chars):
+        if chars[i] == "\\" and i + 1 < len(chars):
             i += 2
             continue
         if triple and chars[i] == quote and i + 2 < len(chars) and chars[i + 1] == quote and chars[i + 2] == quote:
             content = "".join(chars[content_at:i])
             if _fixture_string(content):
                 for k in range(content_at, i):
-                    if chars[k] != "\n":
+                    if chars[k] not in ("\n", "\r"):
                         chars[k] = " "
             return i + 3
         if not triple and chars[i] == quote:
             content = "".join(chars[content_at:i])
             if _fixture_string(content):
                 for k in range(content_at, i):
-                    if chars[k] != "\n":
+                    if chars[k] not in ("\n", "\r"):
                         chars[k] = " "
             return i + 1
         i += 1
@@ -179,16 +179,29 @@ def _def_line(lines: list[str], start: int, end: int) -> int:
     return start
 
 
+_LINE_BREAK = re.compile(r"\r\n|\r|\n")
+
+
+def _split_lines(text: str) -> list[str]:
+    """Split on the line endings Python's AST uses (``\\r\\n``, ``\\r``, ``\\n``), never ``\\f``/``\\v``."""
+    if not text:
+        return []
+    lines = _LINE_BREAK.split(text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def _spans(text: str, suffix: str) -> list[tuple[int, int, int]]:
     """``(first line, last line, def line)`` to search. A syntax error scans the whole file."""
-    total = len(text.splitlines()) or 1
+    lines = _split_lines(text)
+    total = len(lines) or 1
     if suffix != ".py":
         return [(1, total, 1)]
     try:
         tree = ast.parse(text)
     except SyntaxError:
         return [(1, total, 1)]
-    lines = text.splitlines()
     spans: list[tuple[int, int, int]] = []
     covered: set[int] = set()
     for node in ast.walk(tree):
@@ -205,8 +218,8 @@ def _spans(text: str, suffix: str) -> list[tuple[int, int, int]]:
 
 
 def _line_hits(text: str, suffix: str, rule_id: str) -> list[tuple[int, str]]:
-    masked = _mask(text, suffix).splitlines()
-    lines = text.splitlines()
+    masked = _split_lines(_mask(text, suffix))
+    lines = _split_lines(text)
     found: list[tuple[int, str]] = []
     seen: set[int] = set()
     for start, end, def_line in _spans(text, suffix):

@@ -109,8 +109,10 @@ def _loader_type() -> type:
 def _compose_tag(loader, suffix: str, node):
     if suffix not in ("reset", "override"):
         raise yaml.constructor.ConstructorError(None, None, f"unknown compose tag !{suffix}", node.start_mark)
-    value = node.value if isinstance(node, yaml.ScalarNode) else ""
-    node.tag = loader.resolve(type(node), value, (True, False))
+    if isinstance(node, yaml.ScalarNode):
+        node.tag = loader.resolve(type(node), node.value, (node.style is None, node.style is not None))
+    else:
+        node.tag = loader.resolve(type(node), "", (True, False))
     # This node is already marked in-progress by the caller. Step aside so the value can be
     # built, then put the mark back for the caller to clear.
     loader.recursive_objects.pop(node, None)
@@ -270,7 +272,10 @@ def _until_brace(text: str, i: int) -> tuple[str | None, int]:
 def _port(text: str) -> bool:
     if not _PORT.fullmatch(text):
         return False
-    return all(0 <= int(part) <= 65535 for part in text.split("-"))
+    parts = [int(part) for part in text.split("-")]
+    if not all(0 <= part <= 65535 for part in parts):
+        return False
+    return len(parts) == 1 or parts[0] <= parts[1]
 
 
 def _loopback(ip: str) -> bool:

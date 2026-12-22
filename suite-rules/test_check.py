@@ -365,6 +365,12 @@ class Generate(unittest.TestCase):
             self.assertFalse(raising.match(name) or predicate.match(name), name)
         for name in ("validate_name", "get_or_404", "ensure_within_root"):
             self.assertTrue(raising.match(name), name)
+        # `_or_404` is a lookup's name only: a fetch or a load of the value is no check of it.
+        for name in ("get_object_or_404", "models.get_or_404", "first_or_404", "one_or_404", "find_site_or_404",
+                     "lookup_or_404"):
+            self.assertTrue(raising.match(name), name)
+        for name in ("fetch_or_404", "load_or_404", "download_or_404", "client.fetch_or_404", "or_404", "forget_or_404"):
+            self.assertFalse(raising.match(name), name)
         for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root"):
             self.assertTrue(predicate.match(name), name)
 
@@ -1091,6 +1097,120 @@ class Batch3Semgrep(unittest.TestCase):
             Path(d, "app.py").write_text(code)
             hits = check.run_semgrep([rule], Path(d), [])
         self.assertEqual([h.line for h in hits], [12])
+
+
+class Batch5Rules(unittest.TestCase):
+    """What the rules' text lets pass, so these hold without semgrep; Batch5Scan runs the same cases through it."""
+
+    regex = RuleExclusions.regex
+
+    def test_a_type_compared_with_a_settings_constant_is_a_credential_check(self):
+        rx = self.regex("token-compare", "$L")
+        for name in ("settings.tokens.ADMIN", "Config.API_TOKEN", "app.settings.Token.ADMIN", "secrets.TOKEN_ADMIN",
+                     "self.config.Tokens.ADMIN", "Settings.TOKEN_ADMIN", "os.environ.TOKEN_ADMIN", "cfg.tokens.ADMIN"):
+            self.assertFalse(rx.match(name), name)
+        # A lexer or an enum that only sounds like one is still exempt.
+        for name in ("Token.COMMA", "lexer.Token.COMMA", "AuthMethod.API_KEY", "ConfigKind.TOKEN", "Environment.PROD",
+                     "envelope.Token.COMMA"):
+            self.assertTrue(rx.match(name), name)
+
+    def test_a_record_copy_is_not_a_path_replace(self):
+        receiver, argument = self.regex("cortex-util-copy", "$P"), self.regex("cortex-util-copy", "$Q")
+        for name in ("dataclasses", "copy"):
+            self.assertFalse(receiver.match(name), name)
+        for name in ("tmp", "self.tmp", "path.with_suffix('.tmp')", "copy_path", "dataclasses_dir"):
+            self.assertTrue(receiver.match(name), name)
+        self.assertFalse(argument.match("**changes"))
+        self.assertFalse(argument.match("*args"))
+        self.assertTrue(argument.match("path"))
+
+    def test_a_named_scheme_constant_set_in_the_file_must_be_http_only(self):
+        text = (check.HERE / "semgrep" / "urllib-scheme-allowlist.yml").read_text()
+        # Every `not in $SCHEMES` check is held to the constant's own assignment.
+        held = len(re.findall(r"\$SCHEMES = \$VALUE\n\s+\.\.\.\n", text))
+        self.assertEqual(text.count("not in $SCHEMES ...>:"), held)
+        self.assertGreater(held, 0)
+        wide = self.regex("urllib-scheme-allowlist", "$VALUE")  # matches a value that is not an http(s)-only literal
+        for value in ('("http", "https", "file")', 'frozenset({"https", "ftp"})', "load_schemes()", "OTHER", "()"):
+            self.assertTrue(wide.match(value), value)
+        for value in ('("http", "https")', "{'https'}", 'frozenset({"http", "https"})', '["https", "http"]'):
+            self.assertFalse(wide.match(value), value)
+
+    def test_a_scheme_helper_returns_the_url_it_checked(self):
+        text = (check.HERE / "semgrep" / "urllib-scheme-allowlist.yml").read_text()
+        helpers = re.findall(r"def \$HELPER\(\.\.\.\):\n(?:\s+.*\n)*?\s+if <\.\.\. <\.\.\. (\S+)\.scheme \.\.\.>.*\n"
+                             r"\s+\.\.\.\n\s+\.\.\.\n\s+(.*)\n", text)
+        self.assertGreater(len(helpers), 0)
+        self.assertNotIn("$X.scheme", text)  # no check on just any object
+        for checked, after in helpers:
+            self.assertIn(checked, ("$PARSE($U)", "$P"))
+            self.assertIn(after, ("return <... $U ...>", "return <... $P ...>"), after)
+        self.assertEqual(len(helpers), text.count("def $HELPER(...):"))
+
+    def test_a_local_literal_is_assigned_before_the_check_and_unchanged(self):
+        body = _generate._in_allowlist_body()
+        for lit in _generate._LITERALS:
+            # The read is in the code after the assignment, not merely in a function that holds one.
+            self.assertIn(f"              - pattern-inside: |\n                  $C = {lit}\n                  ...\n", body)
+        for change in ("$C += $V", "$C |= $V", "del $C"):
+            self.assertIn(f"                - pattern-inside: |\n                    {change}\n                    ...\n", body)
+            self.assertIn(f"                    if $COND:\n                        ...\n                        {change}\n", body)
+        self.assertIn("                        if $COND:\n                            ...\n                            $C = $NEW\n", body)
+        # A literal's own metavariables: one shared with `$X = $V` or `except $E:` would have to be the same code there.
+        used = set(re.findall(r"\$[A-Z]+", " ".join(_generate._LITERALS)))
+        others = set(re.findall(r"\$[A-Z]+", " ".join(_generate._ASSIGNED + _generate._EXTRA_REBIND_STMTS)))
+        self.assertEqual(used & others, set())
+
+
+@unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+class Batch5Scan(unittest.TestCase):
+    """A positive fixture passes on one hit, so these hold every case in the batch's fixtures."""
+
+    def lines(self, rule_id: str, fixture: str) -> tuple[str, set[int]]:
+        rule = next(r for r in check.load_rules()[0] if r.id == rule_id)
+        text = (check.HERE / "fixtures" / rule_id / fixture).read_text()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(text)
+            return text, {h.line for h in check.run_semgrep([rule], Path(d), [])}
+
+    def assert_every_function_hit(self, rule_id: str, fixture: str, helpers: tuple[str, ...] = ()) -> None:
+        text, lines = self.lines(rule_id, fixture)
+        functions = [f for f in ast.parse(text).body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        self.assertGreater(len(functions), len(helpers))
+        for fn in functions:
+            with self.subTest(rule=rule_id, fixture=fixture, function=fn.name):
+                hit = bool(lines & set(range(fn.lineno, fn.end_lineno + 1)))
+                self.assertEqual(hit, fn.name not in helpers)
+
+    def test_a_type_compared_with_a_settings_constant_is_reported(self):
+        self.assert_every_function_hit("token-compare", "positive_type_from_settings.py")
+        self.assertEqual(self.lines("token-compare", "negative_lexer_constants.py")[1], set())
+
+    def test_a_record_copy_under_a_write_name_is_not_reported(self):
+        self.assertEqual(self.lines("cortex-util-copy", "negative.py")[1], set())
+        text, lines = self.lines("cortex-util-copy", "positive.py")
+        fn = next(f for f in ast.parse(text).body if getattr(f, "name", "") == "write_atomic_record")
+        self.assertIn(fn.lineno, lines)  # the rename beside the copy is still one
+
+    def test_or_404_clears_a_url_for_a_lookup_only(self):
+        self.assert_every_function_hit("request-url-outbound", "positive_or_404_not_a_lookup.py")
+        self.assertEqual(self.lines("request-url-outbound", "negative_lookup_or_404.py")[1], set())
+
+    def test_a_wide_named_scheme_constant_is_reported(self):
+        self.assert_every_function_hit("urllib-scheme-allowlist", "positive_named_constant_wide.py",
+                                       helpers=("_endpoint", "_require"))
+        self.assertEqual(self.lines("urllib-scheme-allowlist", "negative_named_constant.py")[1], set())
+
+    def test_a_helper_that_returns_another_url_is_reported(self):
+        self.assert_every_function_hit("urllib-scheme-allowlist", "positive_helper_returns_other_url.py",
+                                       helpers=("_callback", "_mirror", "_later"))
+        for fixture in ("negative_helper_returns_checked_url.py", "negative_lightbox71.py"):
+            self.assertEqual(self.lines("urllib-scheme-allowlist", fixture)[1], set(), fixture)
+
+    def test_a_local_literal_assigned_later_or_changed_is_reported(self):
+        for fixture in ("positive_local_literal_assigned_later.py", "positive_local_literal_changed.py"):
+            self.assert_every_function_hit("request-path-to-fs", fixture)
+        self.assertEqual(self.lines("request-path-to-fs", "negative_local_literal.py")[1], set())
 
 
 if __name__ == "__main__":

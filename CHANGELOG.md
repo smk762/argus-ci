@@ -27,6 +27,19 @@ the Release page does not resolve relative ones.
   and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
   does not check what it allows.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
+- Suite rule `urllib-scheme-allowlist`: a same-file helper counts only when it returns the URL whose scheme it
+  checked (or something built from it), and a named constant in `scheme not in SCHEMES` no longer counts when the
+  same file sets it, above the check, to anything but a literal of only `http` and `https`.
+- Suite rule `token-compare` sees a `.type` or `.kind` compared with a constant read from settings, config, secrets or
+  the environment (`tok.type == settings.tokens.ADMIN`, `auth.kind != Config.API_TOKEN`).
+- Suite rule `request-url-outbound`: a call named `*_or_404` clears its argument only when it is a lookup
+  (`get_or_404`, `get_object_or_404`, `find_*_or_404`, `lookup_*_or_404`, `first_or_404`, `one_or_404`), not
+  `fetch_or_404(url)`.
+- Suite rules `request-path-to-fs`, `request-url-outbound` and `data-path-join`: `if x in names:` with a local literal
+  `names` clears `x` only when the literal is assigned ahead of the check and not added to (`+=`, `|=`), deleted or
+  assigned something else since, in a branch or a loop too.
+- Suite rule `cortex-util-copy` no longer takes `dataclasses.replace(obj)`, `copy.replace(obj)` or
+  `obj.replace(**changes)` in a `write_*_atomic` / `atomic_*` function for a file rename.
 
 ### Fixed
 

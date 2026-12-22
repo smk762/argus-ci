@@ -49,9 +49,11 @@ rules:
       #   * a capitalised member of the stdlib `token` or `tokenize` module, against anything: `kind == token.OP`.
       #     `token.value` is a credential's field;
       #   * a `.type`, `.kind` or `.exact_type` attribute against a constant named for tokens: `tok.type == Token.COMMA`,
-      #     `tok.type == TOKEN_COMMA`. Against anything else, `settings.tokens.ADMIN` is a credential;
+      #     `tok.type == TOKEN_COMMA`. Against anything else, `tokens.ADMIN` is a credential;
       #   * the same attribute against an upper-case member of a class, an enum: `auth.type == AuthMethod.BEARER`.
       #     `settings.API_TOKEN` and a bare `API_TOKEN` are still secrets.
+      # Neither shape counts when the constant is read from settings, config, secrets or the environment, at any
+      # depth: `tok.type == settings.tokens.ADMIN` and `auth.kind != Config.API_TOKEN` compare a credential.
       - pattern-not:
           patterns:
             - pattern-either:
@@ -77,7 +79,7 @@ rules:
                 regex: '^(?:type|kind|exact_type)$'
             - metavariable-regex:
                 metavariable: $L
-                regex: '^(?:\w+\.)*(?:(?:[tT]okens?|tokenize)(?:\.[A-Z]\w*)+|TOKEN_[A-Z0-9_]+|[A-Z]\w*\.[A-Z][A-Z0-9_]*)$'
+                regex: '^(?!(?:\w+\.)*(?i:settings?|config(?:s|uration)?|conf|cfg|secrets?|env|environ)\.)(?:\w+\.)*(?:(?:[tT]okens?|tokenize)(?:\.[A-Z]\w*)+|TOKEN_[A-Z0-9_]+|[A-Z]\w*\.[A-Z][A-Z0-9_]*)$'
       # SQL filters compare in the database, not in Python.
       - pattern-not-inside: $Q.where(...)
       - pattern-not-inside: $Q.filter(...)

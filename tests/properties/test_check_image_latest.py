@@ -41,8 +41,7 @@ class Judge(unittest.TestCase):
     def test_on_tags_only_the_accepted_guard_or_false_passes(self, enable: str, quoting: str) -> None:
         spec = quoting.format(f"type=raw,value=latest,enable={enable}")
         found = il.problems(ON_TAGS + f"            {spec}\n")
-        if not found:
-            self.assertTrue(_passes_by_oracle(enable), enable)
+        self.assertEqual(bool(found), not _passes_by_oracle(enable), enable)
 
     @given(st.one_of(st.none(), enables), st.booleans())
     def test_passes_exactly_when_accepted_or_false(self, enable: str | None, on_tags: bool) -> None:

@@ -160,7 +160,8 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
         """Record each open item that a line at `indent` has backed out of (all of them for -1)."""
         while open_items and indent < open_items[-1][1]:
             parent, _, pairs = open_items.pop()
-            items.add((parent, ", ".join(sorted(pairs))))
+            if pairs:
+                items.add((parent, ", ".join(sorted(pairs))))
     for raw in text.split("\n"):
         line = _strip_comment(raw)
         if not line.strip():
@@ -197,7 +198,7 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             stack.pop()
         path = (*(k for _, k in stack), key)
         keys.add(path)
-        if open_items and indent == open_items[-1][1]:
+        if open_items and indent == open_items[-1][1] and rest[:1] not in ("|", ">"):
             open_items[-1][2].append(f"{key}: {_unquote(rest)}".rstrip())
         if rest.startswith("[") and rest.endswith("]"):
             items.update((path, item) for item in _flow_items(rest))

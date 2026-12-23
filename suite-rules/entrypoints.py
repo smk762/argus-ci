@@ -32,6 +32,7 @@ from __future__ import annotations
 import ast
 import configparser
 import os
+import posixpath
 import re
 from pathlib import Path, PurePosixPath
 
@@ -54,9 +55,11 @@ def _selected(rel: str, paths: list[str]) -> bool:
         return True
     rel = PurePosixPath(rel).as_posix()
     for raw in paths:
-        wanted = raw.strip().replace("\\", "/").removeprefix("./")
+        wanted = posixpath.normpath(raw.strip().replace("\\", "/").removeprefix("./"))
         if wanted in ("", "."):
             return True
+        if wanted == ".." or wanted.startswith("../"):
+            continue
         if rel == wanted or rel.startswith(wanted.rstrip("/") + "/"):
             return True
     return False

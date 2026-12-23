@@ -286,6 +286,11 @@ class Imports(unittest.TestCase):
         self.assertIsNone(entrypoints._relative_parts(PurePosixPath("sub/mod.py"), -1, "other"))
         self.assertEqual(entrypoints._relative_parts(PurePosixPath("sub/mod.py"), 1, "other"), ["sub", "other"])
 
+    def test_selected_normalises_dotdot_and_ignores_root_escape(self):
+        self.assertTrue(entrypoints._selected("pkg/mod.py", ["pkg/../pkg/mod.py"]))
+        self.assertTrue(entrypoints._selected("pkg/mod.py", ["./a/../pkg"]))
+        self.assertFalse(entrypoints._selected("pkg/mod.py", ["../outside/pkg"]))
+
 
 if __name__ == "__main__":
     unittest.main()

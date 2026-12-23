@@ -153,6 +153,12 @@ class Yaml(unittest.TestCase):
         _, changed = decisions.yaml_entries(text.replace("app:1", "app:2"))
         self.assertIn((("containers",), "image: app:2, name: c, ports:"), changed - items)
 
+    def test_a_flow_mapping_in_a_flow_list_is_one_item(self):
+        new = "services:\n  web:\n    ports: [{target: 80, published: '80,81'}, \"9000:90\"]\n"
+        out = decisions.compose("compose.yml", "services: {}\n", new)
+        self.assertEqual(len([line for line in out if "adds port" in line]), 2, out)
+        self.assertTrue(any("target: 80" in line and "published: '80,81'" in line for line in out), out)
+
     def test_a_long_syntax_port_changed_on_a_later_line_is_a_new_port(self):
         old = "services:\n  web:\n    ports:\n      - target: 80\n        published: 8080\n"
         self.assertEqual(decisions.compose("compose.yml", old, old.replace("8080", "9090")),

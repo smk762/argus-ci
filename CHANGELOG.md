@@ -31,6 +31,8 @@ the Release page does not resolve relative ones.
   `[*__all__, "x"]` as adding `x`.
 - `suite-check.yml` reports a Dependabot `updates: [...]` flow list, which its cooldown check cannot read, and a
   Dockerfile it cannot read, instead of passing the one and stopping at the other.
+- `python-ci.yml`'s type check says so when it runs with no base branch to compare with (a push), so its ratchet did not
+  run.
 - `actions/indexnow` leaves out a page with a `noindex` for one search engine's crawler (`googlebot`, `bingbot`).
 
 ### Fixed

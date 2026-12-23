@@ -104,8 +104,8 @@ def _strip_comment(s: str) -> str:
 
 
 def _flow_items(rest: str) -> list[str]:
-    """The items of a flow sequence `[a, "b, c"]`: a comma inside quotes doesn't split an item."""
-    items, cur, quote, escaped = [], [], None, False
+    """The items of a flow sequence `[a, "b, c", {d: 1, e: 2}]`: a comma in quotes or nested brackets splits nothing."""
+    items, cur, quote, escaped, depth = [], [], None, False, 0
     inner = rest.strip()[1:-1]
     for i, ch in enumerate(inner):
         if quote:
@@ -115,9 +115,13 @@ def _flow_items(rest: str) -> list[str]:
                 escaped = True  # `\"` or `''`: an escaped quote, not the scalar's end
             elif ch == quote:
                 quote = None
-        elif ch in "\"'" and not "".join(cur).strip():
+        elif ch in "\"'" and (_opens_scalar(inner, i, True) if depth else not "".join(cur).strip()):
             quote = ch
-        elif ch == ",":
+        elif ch in "[{" and (depth or not "".join(cur).strip()):
+            depth += 1
+        elif ch in "]}" and depth:
+            depth -= 1
+        elif ch == "," and not depth:
             items.append("".join(cur))
             cur = []
             continue

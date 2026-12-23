@@ -40,8 +40,9 @@ CANONICAL = re.compile(r"<link[^>]+rel=[\"']canonical[\"'][^>]*>", re.I)
 HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)
 
 
-# The meta names whose `noindex` counts: every robot, and the crawlers of Google and of the engines IndexNow feeds. One
-# request reaches all of those engines, so a page hidden from any of them is sent to none.
+# The meta names whose `noindex` counts: every robot, the crawlers of engines IndexNow feeds (one request reaches them
+# all, so a page hidden from any is sent to none), and Google's. IndexNow doesn't feed Google, but a page its author
+# hides there is not one to announce elsewhere.
 ROBOTS = frozenset({"robots", "googlebot", "bingbot", "msnbot", "yandex", "yandexbot", "seznambot", "naverbot", "yeti"})
 
 

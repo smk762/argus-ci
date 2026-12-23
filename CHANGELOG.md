@@ -27,6 +27,10 @@ the Release page does not resolve relative ones.
   and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
   does not check what it allows.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
+- Suite rule `unbounded-read` sees `await request.json()`, `await request.form()` and a `request.stream()` that is
+  joined or added up with no check in the loop, in a route handler, and a `Request` parameter under any name.
+- Suite rule `urllib-scheme-allowlist`: a scheme check counts only when it leaves (`raise`, `return`, `continue`,
+  `break`, `sys.exit`) ahead of the call, in the call's block or one around it, not anywhere in the function.
 
 ### Fixed
 

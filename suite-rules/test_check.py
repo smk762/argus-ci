@@ -1108,6 +1108,22 @@ class Batch3Semgrep(unittest.TestCase):
             hits = check.run_semgrep([rule], Path(d), [])
         self.assertEqual([h.line for h in hits], [12])
 
+    def test_malformed_baseline_in_baseline_rules_returns_usage_error(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "baseline.json").write_text('{"entries": []}', encoding="utf-8")
+            err = io.StringIO()
+            with mock.patch.object(check, "load_rules", return_value=([], {})), \
+                    mock.patch.object(check, "scan", return_value=[]), \
+                    mock.patch.object(check, "baseline_rules", side_effect=ValueError("bad rules")), \
+                    redirect_stderr(err):
+                code = check.main(["check", "--root", d, "--baseline", "baseline.json"])
+        self.assertEqual(code, 2)
+        self.assertIn("bad rules", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

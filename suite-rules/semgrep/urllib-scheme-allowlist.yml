@@ -9,7 +9,8 @@
 #     `parsed = $PARSE(url)`, is `not in` a literal collection of only "http" and "https", or `not in` a named
 #     constant such as SCHEMES, or is
 #     `!= "https"` / `!= "http"`, anywhere in an `if` condition (`... or not parsed.hostname`), or the URL fails
-#     `not url.startswith(("http://", "https://"))` (#98; argus-safelight#116 scripts/record_tape.py http);
+#     `not url.startswith(("http://", "https://"))` (#98; argus-safelight#116 scripts/record_tape.py http). The branch must
+#     leave (raise, return, continue, break, sys.exit), and the call must come after it, in its block or one nested in it;
 #   * the URL is the result of a helper, defined in the same file, that does that check on a URL and returns that
 #     URL, something built from it, or the parsed URL: passed straight in (`Request(_lens_endpoint(...))`) or through
 #     a variable assigned from it (argus-lightbox#71 _lens_endpoint);
@@ -25,10 +26,11 @@
 # A named constant counts unless this file assigns it, above the function that checks, anything but a literal
 # collection of only "http" and "https" (`ALLOWED = ("http", "https", "file")`, pack-argus-ci-3ada14b900). An imported
 # constant, or one assigned below that function, is taken at its name: its value is not checked.
-# Not seen: a helper defined below its caller that checks a parsed URL it first assigned (`parsed = urlsplit(url)`,
-# `parsed.scheme`), an argparse type= validator in a different function (argus-darkroom#104 demo/smoke.py), a base URL
-# checked in __init__ and joined to a path in a method, and a URL derived from another checked one. The allowlist
-# has to be on the function that builds the Request or calls urlopen, or a reasoned `# nosemgrep` on the line.
+# Not seen: a call inside the branch that rejects the scheme (`if scheme != "https": return urlopen(url)`), a helper
+# defined below its caller that checks a parsed URL it first assigned (`parsed = urlsplit(url)`, `parsed.scheme`), an
+# argparse type= validator in a different function (argus-darkroom#104 demo/smoke.py), a base URL checked in
+# __init__ and joined to a path in a method, and a URL derived from another checked one. The allowlist has to be on
+# the function that builds the Request or calls urlopen, or a reasoned `# nosemgrep` on the line.
 rules:
   - id: urllib-scheme-allowlist
     languages: [python]
@@ -244,16 +246,18 @@ rules:
               - pattern-not: urllib.request.urlopen($HELPER(...))
               - pattern-not: urllib.request.Request($HELPER(...), ...)
               - pattern-not: urllib.request.Request($HELPER(...))
-              # This function checks the URL it opens.
+              # This function checks the URL it opens, before it opens it: the check rejects a bad scheme by leaving
+              # (raise, return, continue, break, sys.exit), and the call comes after it in the same block or one nested
+              # in it. A check after the call, in another branch, or one that only logs, guards nothing
+              # (pack-argus-ci-eff1b731dc).
               - pattern-not-inside:
                   pattern-either:
                     - patterns:
                         - pattern: |
-                            def $F(...):
+                            if <... <... $PARSE($URL).scheme ...> not in $SCHEMES ...>:
                               ...
-                              if <... <... $PARSE($URL).scheme ...> not in $SCHEMES ...>:
-                                ...
-                              ...
+                              raise ...
+                            ...
                         - metavariable-regex:
                             metavariable: $SCHEMES
                             regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
@@ -265,21 +269,63 @@ rules:
                               - metavariable-regex:
                                   metavariable: $VALUE
                                   regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
-                    - pattern: |
-                        def $F(...):
-                          ...
-                          if <... <... $PARSE($URL).scheme ...> != "=~/^https?$/" ...>:
-                            ...
-                          ...
                     - patterns:
                         - pattern: |
-                            def $F(...):
+                            if <... <... $PARSE($URL).scheme ...> not in $SCHEMES ...>:
                               ...
-                              $P = $PARSE($URL)
+                              return ...
+                            ...
+                        - metavariable-regex:
+                            metavariable: $SCHEMES
+                            regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
+                        - pattern-not-inside:
+                            patterns:
+                              - pattern: |
+                                  $SCHEMES = $VALUE
+                                  ...
+                              - metavariable-regex:
+                                  metavariable: $VALUE
+                                  regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
+                    - patterns:
+                        - pattern: |
+                            if <... <... $PARSE($URL).scheme ...> not in $SCHEMES ...>:
                               ...
-                              if <... <... $P.scheme ...> not in $SCHEMES ...>:
-                                ...
+                              continue
+                            ...
+                        - metavariable-regex:
+                            metavariable: $SCHEMES
+                            regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
+                        - pattern-not-inside:
+                            patterns:
+                              - pattern: |
+                                  $SCHEMES = $VALUE
+                                  ...
+                              - metavariable-regex:
+                                  metavariable: $VALUE
+                                  regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
+                    - patterns:
+                        - pattern: |
+                            if <... <... $PARSE($URL).scheme ...> not in $SCHEMES ...>:
                               ...
+                              break
+                            ...
+                        - metavariable-regex:
+                            metavariable: $SCHEMES
+                            regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
+                        - pattern-not-inside:
+                            patterns:
+                              - pattern: |
+                                  $SCHEMES = $VALUE
+                                  ...
+                              - metavariable-regex:
+                                  metavariable: $VALUE
+                                  regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
+                    - patterns:
+                        - pattern: |
+                            if <... <... $PARSE($URL).scheme ...> not in $SCHEMES ...>:
+                              ...
+                              sys.exit(...)
+                            ...
                         - metavariable-regex:
                             metavariable: $SCHEMES
                             regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
@@ -292,25 +338,210 @@ rules:
                                   metavariable: $VALUE
                                   regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
                     - pattern: |
-                        def $F(...):
+                        if <... <... $PARSE($URL).scheme ...> != "=~/^https?$/" ...>:
                           ...
-                          $P = $PARSE($URL)
-                          ...
-                          if <... <... $P.scheme ...> != "=~/^https?$/" ...>:
-                            ...
-                          ...
+                          raise ...
+                        ...
                     - pattern: |
-                        def $F(...):
+                        if <... <... $PARSE($URL).scheme ...> != "=~/^https?$/" ...>:
                           ...
-                          if <... not $URL.startswith(("=~/^https?:\/\/$/", "=~/^https?:\/\/$/")) ...>:
-                            ...
-                          ...
+                          return ...
+                        ...
                     - pattern: |
-                        def $F(...):
+                        if <... <... $PARSE($URL).scheme ...> != "=~/^https?$/" ...>:
                           ...
-                          if <... not $URL.startswith("=~/^https?:\/\//") ...>:
+                          continue
+                        ...
+                    - pattern: |
+                        if <... <... $PARSE($URL).scheme ...> != "=~/^https?$/" ...>:
+                          ...
+                          break
+                        ...
+                    - pattern: |
+                        if <... <... $PARSE($URL).scheme ...> != "=~/^https?$/" ...>:
+                          ...
+                          sys.exit(...)
+                        ...
+                    - patterns:
+                        - pattern: |
+                            $P = $PARSE($URL)
                             ...
+                            if <... <... $P.scheme ...> not in $SCHEMES ...>:
+                              ...
+                              raise ...
+                            ...
+                        - metavariable-regex:
+                            metavariable: $SCHEMES
+                            regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
+                        - pattern-not-inside:
+                            patterns:
+                              - pattern: |
+                                  $SCHEMES = $VALUE
+                                  ...
+                              - metavariable-regex:
+                                  metavariable: $VALUE
+                                  regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
+                    - patterns:
+                        - pattern: |
+                            $P = $PARSE($URL)
+                            ...
+                            if <... <... $P.scheme ...> not in $SCHEMES ...>:
+                              ...
+                              return ...
+                            ...
+                        - metavariable-regex:
+                            metavariable: $SCHEMES
+                            regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
+                        - pattern-not-inside:
+                            patterns:
+                              - pattern: |
+                                  $SCHEMES = $VALUE
+                                  ...
+                              - metavariable-regex:
+                                  metavariable: $VALUE
+                                  regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
+                    - patterns:
+                        - pattern: |
+                            $P = $PARSE($URL)
+                            ...
+                            if <... <... $P.scheme ...> not in $SCHEMES ...>:
+                              ...
+                              continue
+                            ...
+                        - metavariable-regex:
+                            metavariable: $SCHEMES
+                            regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
+                        - pattern-not-inside:
+                            patterns:
+                              - pattern: |
+                                  $SCHEMES = $VALUE
+                                  ...
+                              - metavariable-regex:
+                                  metavariable: $VALUE
+                                  regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
+                    - patterns:
+                        - pattern: |
+                            $P = $PARSE($URL)
+                            ...
+                            if <... <... $P.scheme ...> not in $SCHEMES ...>:
+                              ...
+                              break
+                            ...
+                        - metavariable-regex:
+                            metavariable: $SCHEMES
+                            regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
+                        - pattern-not-inside:
+                            patterns:
+                              - pattern: |
+                                  $SCHEMES = $VALUE
+                                  ...
+                              - metavariable-regex:
+                                  metavariable: $VALUE
+                                  regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
+                    - patterns:
+                        - pattern: |
+                            $P = $PARSE($URL)
+                            ...
+                            if <... <... $P.scheme ...> not in $SCHEMES ...>:
+                              ...
+                              sys.exit(...)
+                            ...
+                        - metavariable-regex:
+                            metavariable: $SCHEMES
+                            regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
+                        - pattern-not-inside:
+                            patterns:
+                              - pattern: |
+                                  $SCHEMES = $VALUE
+                                  ...
+                              - metavariable-regex:
+                                  metavariable: $VALUE
+                                  regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
+                    - pattern: |
+                        $P = $PARSE($URL)
+                        ...
+                        if <... <... $P.scheme ...> != "=~/^https?$/" ...>:
                           ...
+                          raise ...
+                        ...
+                    - pattern: |
+                        $P = $PARSE($URL)
+                        ...
+                        if <... <... $P.scheme ...> != "=~/^https?$/" ...>:
+                          ...
+                          return ...
+                        ...
+                    - pattern: |
+                        $P = $PARSE($URL)
+                        ...
+                        if <... <... $P.scheme ...> != "=~/^https?$/" ...>:
+                          ...
+                          continue
+                        ...
+                    - pattern: |
+                        $P = $PARSE($URL)
+                        ...
+                        if <... <... $P.scheme ...> != "=~/^https?$/" ...>:
+                          ...
+                          break
+                        ...
+                    - pattern: |
+                        $P = $PARSE($URL)
+                        ...
+                        if <... <... $P.scheme ...> != "=~/^https?$/" ...>:
+                          ...
+                          sys.exit(...)
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith(("=~/^https?:\/\/$/", "=~/^https?:\/\/$/")) ...>:
+                          ...
+                          raise ...
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith(("=~/^https?:\/\/$/", "=~/^https?:\/\/$/")) ...>:
+                          ...
+                          return ...
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith(("=~/^https?:\/\/$/", "=~/^https?:\/\/$/")) ...>:
+                          ...
+                          continue
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith(("=~/^https?:\/\/$/", "=~/^https?:\/\/$/")) ...>:
+                          ...
+                          break
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith(("=~/^https?:\/\/$/", "=~/^https?:\/\/$/")) ...>:
+                          ...
+                          sys.exit(...)
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith("=~/^https?:\/\//") ...>:
+                          ...
+                          raise ...
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith("=~/^https?:\/\//") ...>:
+                          ...
+                          return ...
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith("=~/^https?:\/\//") ...>:
+                          ...
+                          continue
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith("=~/^https?:\/\//") ...>:
+                          ...
+                          break
+                        ...
+                    - pattern: |
+                        if <... not $URL.startswith("=~/^https?:\/\//") ...>:
+                          ...
+                          sys.exit(...)
+                        ...
               # The URL is the result of a same-file helper that checks a URL's scheme and returns that URL
               # ($URL = $HELPER(...)). The function that assigns it is below the helper ...
               - pattern-not-inside:

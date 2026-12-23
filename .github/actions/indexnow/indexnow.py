@@ -6,8 +6,9 @@
   indexnow.py submit SITE KEY URLFILE    wait for SITE/KEY.txt to be live, then send the URLs in URLFILE
 
 A page is indexable unless it is a 404 page, lives under a `_` or `.` directory (`_next/`), is a fragment with no
-`<html>`, or has a robots `noindex`. Its URL is its canonical, resolved against the page, when that is on the same host; a canonical on
-another host drops the page. `x/index.html` is `/x/` and `x/y.html` is `/x/y`, as Pages serves them.
+`<html>`, or has a `noindex` for all robots or for one search engine's crawler (`googlebot`, `bingbot`: ROBOTS). Its
+URL is its canonical, resolved against the page, when that is on the same host; a canonical on another host drops the
+page. `x/index.html` is `/x/` and `x/y.html` is `/x/y`, as Pages serves them.
 
 submit exits 3 when nothing was accepted, after printing a warning; the action turns that into a retry on the
 next deploy, never a failed job.
@@ -39,12 +40,17 @@ CANONICAL = re.compile(r"<link[^>]+rel=[\"']canonical[\"'][^>]*>", re.I)
 HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)
 
 
+# The meta names whose `noindex` counts: every robot, and the crawlers of Google and of the engines IndexNow feeds. One
+# request reaches all of those engines, so a page hidden from any of them is sent to none.
+ROBOTS = frozenset({"robots", "googlebot", "bingbot", "msnbot", "yandex", "yandexbot", "seznambot", "naverbot", "yeti"})
+
+
 def noindex(html: str) -> bool:
-    """A robots meta tag says noindex (or `none`), whatever order its attributes come in."""
+    """A robots meta tag (ROBOTS) says noindex (or `none`), whatever order its attributes come in."""
     for tag in META.finditer(html):
         attrs = {m.group(1).lower(): htmllib.unescape(next(v for v in m.group(2, 3, 4) if v is not None))
                  for m in ATTR.finditer(tag.group(0))}
-        if attrs.get("name", "").strip().lower() != "robots":
+        if attrs.get("name", "").strip().lower() not in ROBOTS:
             continue
         if set(re.split(r"[\s,]+", attrs.get("content", "").lower())) & {"noindex", "none"}:
             return True

@@ -257,7 +257,7 @@ def compose(path: str, old: str | None, new: str | None) -> list[str]:
     new_keys, new_items = yaml_entries(new)
     old_services, new_services = _under(old_keys, ("services",)), _under(new_keys, ("services",))
     out = [f"{path}: adds compose service `{s}`" for s in sorted(new_services - old_services)]
-    for s in sorted(new_services & old_services):
+    for s in sorted(new_services):  # a new service's ports are all added
         port_path = ("services", s, "ports")
         added = {i for p, i in new_items if p == port_path} - {i for p, i in old_items if p == port_path}
         out += [f"{path}: adds port `{p}` to service `{s}`" for p in sorted(added)]
@@ -369,6 +369,18 @@ def _all(text: str | None) -> set[str] | None:
     def is_all(node: ast.expr) -> bool:
         return isinstance(node, ast.Name) and node.id == "__all__"
 
+    def reassigned(node: ast.expr, current: set[str]) -> set[str]:
+        """The names *node*, built from `__all__` itself, holds: `__all__ + ["x"]`, `[*__all__, "x"]`. A part that
+        can't be followed (`+ more`) adds nothing."""
+        if is_all(node):
+            return current
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return reassigned(node.left, current) | reassigned(node.right, current)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return set().union(*(reassigned(e.value, current) if isinstance(e, ast.Starred)
+                                 else names(ast.List([e], ast.Load())) or set() for e in node.elts))
+        return names(node) or set()
+
     exports: set[str] | None = None
     # Every top-level assignment, `+=`, `.extend()`, `.append()`, `.insert()` and `.remove()`, in order. A mutation
     # that can't be followed (`+= sub.__all__`, `.clear()`) keeps the names read so far: names dropped from the
@@ -381,6 +393,8 @@ def _all(text: str | None) -> set[str] | None:
                     exports = value
                 elif exports is None or not any(is_all(n) for n in ast.walk(node.value)):
                     return None  # a non-literal replacement makes the export set unknown
+                else:
+                    exports = exports | reassigned(node.value, exports)
         elif isinstance(node, ast.AugAssign) and is_all(node.target):
             if exports is None:
                 return None

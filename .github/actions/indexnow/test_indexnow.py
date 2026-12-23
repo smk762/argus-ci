@@ -38,6 +38,15 @@ class Urls(unittest.TestCase):
         })
         self.assertEqual(got, [f"{SITE}/"])
 
+    def test_a_noindex_for_one_search_engine_drops_the_page(self):
+        # One IndexNow request reaches every engine, so a page hidden from one of them is sent to none.
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("googlebot", "bingbot", "Googlebot", "yandex"):
+                Path(d, f"{name}.html").write_text(PAGE.format(f'<meta name="{name}" content="noindex">'), encoding="utf-8")
+            Path(d, "kept.html").write_text(PAGE.format('<meta name="googlebot" content="nosnippet">'), encoding="utf-8")
+            Path(d, "other.html").write_text(PAGE.format('<meta name="viewport" content="noindex">'), encoding="utf-8")
+            self.assertEqual(indexnow.urls(Path(d), "https://x.dev"), ["https://x.dev/kept", "https://x.dev/other"])
+
     def test_a_meta_tag_that_is_not_a_robots_noindex_keeps_the_page(self):
         got = self.build({
             "a.html": PAGE.format('<meta name="description" content="noindex">'),

@@ -27,10 +27,17 @@ the Release page does not resolve relative ones.
   and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
   does not check what it allows.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
+- The ADR `decisions` check names the ports of a new compose service, and reads `__all__ = __all__ + ["x"]` and
+  `[*__all__, "x"]` as adding `x`.
+- `suite-check.yml` reports a Dependabot `updates: [...]` flow list, which its cooldown check cannot read, and a
+  Dockerfile it cannot read, instead of passing the one and stopping at the other.
+- `actions/indexnow` leaves out a page with a `noindex` for one search engine's crawler (`googlebot`, `bingbot`).
 
 ### Fixed
 
 - `python-ci.yml`'s type check fails when mypy exits 1 without naming a type error, instead of passing.
+- `suite-check.yml`'s image `latest` check finds a `push: {tags: ...}` trigger behind another inline event that has a
+  `push` key of its own.
 
 ## [1.4.0] - 2026-12-21
 

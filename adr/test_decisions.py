@@ -160,6 +160,15 @@ class Yaml(unittest.TestCase):
         reordered = "services:\n  web:\n    ports:\n      - published: 8080\n        target: 80\n"
         self.assertEqual(decisions.compose("compose.yml", old, reordered), [])
 
+    def test_a_new_services_ports_are_reported(self):
+        old = "services:\n  web:\n    ports:\n      - '80:80'\n"
+        new = old + "  db:\n    image: postgres\n    ports:\n      - '0.0.0.0:5432:5432'\n"
+        port = "compose.yml: adds port `0.0.0.0:5432:5432` to service `db`"
+        self.assertEqual(decisions.compose("compose.yml", old, new), ["compose.yml: adds compose service `db`", port])
+        # A new compose file: every service in it is new.
+        self.assertIn(port, decisions.compose("compose.yml", None, new))
+        self.assertIn("compose.yml: adds port `80:80` to service `web`", decisions.compose("compose.yml", None, new))
+
     def test_an_anchor_or_tag_still_opens_a_mapping(self):
         keys, _ = decisions.yaml_entries("defaults: &defaults\n  a: 1\nbase: !!map\n  b: 2\n")
         self.assertTrue({("defaults", "a"), ("base", "b")} <= keys, keys)
@@ -215,6 +224,15 @@ class All(unittest.TestCase):
             with self.subTest(tail):
                 self.assertEqual(decisions._all(f'__all__ = ["a", "b"]\n{tail}'), {"a", "b"})
         self.assertEqual(decisions._all('__all__: list[str]\n__all__ = ["a"]\n__all__.insert(0, "b")\n'), {"a", "b"})
+
+    def test_a_reassignment_built_from_all_adds_its_names(self):
+        for tail in ('__all__ = __all__ + ["x"]', '__all__ = ["x"] + __all__', '__all__ = [*__all__, "x"]',
+                     '__all__ = __all__ + more + ["x"]', '__all__ = [*__all__, *more, "x"]'):
+            with self.subTest(tail):
+                self.assertEqual(decisions._all(f'__all__ = ["a"]\n{tail}\n'), {"a", "x"})
+        # Moving a name from the literal to such a line is not a removal.
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", '__all__ = ["a", "x"]\n',
+                                              '__all__ = ["a"]\n__all__ = __all__ + ["x"]\n'), [])
 
     def test_a_name_removed_beside_an_opaque_mutation_is_reported(self):
         old = '__all__ = ["a", "b"]\n__all__ += _sub.__all__\n'

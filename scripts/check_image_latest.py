@@ -107,35 +107,82 @@ def _strip_comment(line: str) -> str:
     return "".join(out).rstrip()
 
 
-def _inline_push_has_tags(rest: str) -> bool:
-    """True if an inline ``on:`` flow mapping defines ``tags:`` directly under ``push:``."""
-    m = re.search(r"""([{,]\s*)(['"]?)push\2\s*:\s*\{""", rest)
-    if m is None:
-        return False
-    start = m.end() - 1
+_INLINE_PUSH_KEY = re.compile(r"""(['"]?)push\1\s*:\s*(?=\{)""")
+
+
+def _flow_end(text: str, start: int) -> int:
+    """The index just past the flow collection that opens at ``text[start]``, or ``len(text)`` when it stays open."""
     depth = 0
     quote: str | None = None
     i = start
-    while i < len(rest):
-        ch = rest[i]
+    while i < len(text):
+        ch = text[i]
         if quote == '"' and ch == "\\":
             i += 2
             continue
-        if quote == "'" and ch == "'" and rest[i + 1 : i + 2] == "'":
+        if quote == "'" and ch == "'" and text[i + 1 : i + 2] == "'":
             i += 2
             continue
         if quote:
             if ch == quote:
                 quote = None
-        elif ch in "\"'" and _opens_scalar(rest, i, True):
+        elif ch in "\"'" and _opens_scalar(text, i, True):
             quote = ch
-        elif ch == "{":
+        elif ch in "[{" and (i == start or _opens_scalar(text, i, True)):
             depth += 1
-        elif ch == "}":
+        elif ch in "]}":
             depth -= 1
             if depth == 0:
-                inner = rest[start : i + 1]
-                return bool(_INLINE_TAGS_KEY.search(inner))
+                return i + 1
+        i += 1
+    return len(text)
+
+
+def _quoted_end(text: str, start: int) -> int:
+    """The index just past the quoted scalar that opens at ``text[start]``."""
+    quote = text[start]
+    i = start + 1
+    while i < len(text):
+        if quote == '"' and text[i] == "\\":
+            i += 2
+            continue
+        if text[i] == quote:
+            if quote == "'" and text[i + 1 : i + 2] == "'":
+                i += 2
+                continue
+            return i + 1
+        i += 1
+    return len(text)
+
+
+def _inline_push_has_tags(rest: str) -> bool:
+    """True if an inline ``on:`` flow mapping defines ``tags:`` directly under its own ``push:``.
+
+    Only a ``push`` key of the ``on:`` mapping itself counts: not one nested under another event
+    (``workflow_dispatch: {inputs: {push: {...}}}``) and not the text of a quoted string.
+    """
+    i = 1  # past the mapping's own `{`
+    at_key = True
+    while i < len(rest):
+        ch = rest[i]
+        if at_key and not ch.isspace():
+            at_key = False
+            m = _INLINE_PUSH_KEY.match(rest, i)
+            if m is not None:
+                end = _flow_end(rest, m.end())
+                if _INLINE_TAGS_KEY.search(rest[m.end() : end]):
+                    return True
+                i = end
+                continue
+        if ch in "[{" and _opens_scalar(rest, i, True):
+            i = _flow_end(rest, i)
+            continue
+        if ch in "\"'" and _opens_scalar(rest, i, True):
+            i = _quoted_end(rest, i)
+            continue
+        if ch == "}":
+            return False
+        at_key = at_key or ch == ","
         i += 1
     return False
 

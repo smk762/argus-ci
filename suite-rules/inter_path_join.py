@@ -326,6 +326,36 @@ def _outside_root(term: ast.AST, resolved: Set[str]) -> str | None:
     return var if same and len(parts) == len(_and_terms(term)) == len(others) + 1 else None
 
 
+def _checked_arg(call: ast.Call) -> set[str]:
+    """The variable a predicate call checks: the first argument of `is_safe_name(x, PATTERN)`, the last positional one
+    of the others (`is_within(root, p)`, `_escapes(root, p)`), whose base says what `p` is held to, not that the base
+    itself is safe."""
+    arg = None
+    if call.args:
+        arg = call.args[0] if _call_name(call) == "is_safe_name" else call.args[-1]
+    return {arg.id} if isinstance(arg, ast.Name) else set()
+
+
+def _is_trusted_dir(node: ast.AST, resolved: Set[str]) -> bool:
+    """Whether *node* can be the root that `p.resolve().parent != <node>` holds `p` to: a directory by this rule's own
+    naming (`root`, `jobs_dir`, `self.root`, `ROOT`), a local assigned from a `.resolve()`, `Path.cwd()`, or a constant
+    subdirectory of one. A name that says it is data (`target`, `file_path`) is not, resolved or not."""
+    node = _unwrap_path(node)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        fixed = isinstance(node.right, ast.Constant) or (
+            isinstance(node.right, ast.Name) and bool(_ALL_CAPS.match(node.right.id)))
+        return fixed and _is_trusted_dir(node.left, resolved)
+    if isinstance(node, ast.Call):
+        return _call_name(node) in {"cwd", "home"} and not node.args
+    if not isinstance(node, (ast.Name, ast.Attribute)):
+        return False
+    name = node.id if isinstance(node, ast.Name) else node.attr
+    low = name.lower().lstrip("_")
+    if _ALL_CAPS.match(name) or name == "__file__" or low in SAFE_NAMES or low.endswith(("_dir", "_root", "_folder")):
+        return True
+    return isinstance(node, ast.Name) and name in resolved and not _is_data_name(name)
+
+
 def _vars_validated_by_positive_cond(test: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
     """Variables guaranteed safe inside the `if <test>:` body (e.g., `if is_within(root, p): ...`)."""
     out: set[str] = set()
@@ -333,9 +363,7 @@ def _vars_validated_by_positive_cond(test: ast.AST, resolved: Set[str] = frozens
         if isinstance(term, ast.Call):
             cname = _call_name(term)
             if cname in {"is_within", "is_safe_name", "_in_repo", "inside"}:
-                for a in term.args:
-                    if isinstance(a, ast.Name):
-                        out.add(a.id)
+                out |= _checked_arg(term)
             elif cname == "is_relative_to" and isinstance(term.func, ast.Attribute):
                 v = _is_resolved_path(term.func.value, resolved)
                 if v:
@@ -377,9 +405,7 @@ def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozense
                 if isinstance(target_arg, ast.Name):
                     out.add(target_arg.id)
             elif cname in {"is_within", "is_safe_name", "_in_repo", "inside"}:
-                for a in call.args:
-                    if isinstance(a, ast.Name):
-                        out.add(a.id)
+                out |= _checked_arg(call)
             elif cname == "is_relative_to" and isinstance(call.func, ast.Attribute):
                 v = _is_resolved_path(call.func.value, resolved)
                 if v:
@@ -390,9 +416,7 @@ def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozense
         if isinstance(term, ast.Call):
             cname = _call_name(term)
             if cname in POSITIVE_UNSAFE_PREDICATES:
-                for a in term.args:
-                    if isinstance(a, ast.Name):
-                        out.add(a.id)
+                out |= _checked_arg(term)
             elif cname == "is_absolute" and isinstance(term.func, ast.Attribute):
                 u = _unwrap_path(term.func.value)
                 if isinstance(u, ast.Name):
@@ -424,8 +448,8 @@ def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozense
                         u = _unwrap_path(a.value)
                         if isinstance(u, ast.Name) and u.id == b.id:
                             full_sep_checked.add(b.id)
-                    # `p.resolve().parent != root`
-                    if isinstance(a, ast.Attribute) and a.attr == "parent":
+                    # `p.resolve().parent != root`; held to another caller-supplied path, `p` is not confined
+                    if isinstance(a, ast.Attribute) and a.attr == "parent" and _is_trusted_dir(b, resolved):
                         v = _is_resolved_path(a.value, resolved)
                         if v:
                             out.add(v)

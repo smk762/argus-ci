@@ -435,7 +435,7 @@ read it.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `rules-ref` | `v1` | argus-ci ref the catalogue is read from. Keep it in step with the `@ref` you call. |
+| `rules-ref` | `job.workflow_sha` (fallback `v1`) | argus-ci ref the catalogue is read from; defaults to the commit the reusable workflow was called at. |
 | `paths` | `.` | Space-separated paths to scan. |
 
 Tool versions are pinned in the catalogue (`[tools]`). *Convention* rules enforce a code shape; the

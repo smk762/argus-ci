@@ -219,6 +219,54 @@ class Key(unittest.TestCase):
         self.assertEqual((Path(root) / "abcdef0123456789.txt").read_text(), "abcdef0123456789")
         self.assertEqual(indexnow.main(["key", root, "../x"]), 1)
 
+    def test_action_urls_step_never_fails_and_skips_empty_site(self):
+        import os
+        import re
+        import subprocess
+        import textwrap
+
+        action_path = Path(__file__).resolve().parent / "action.yml"
+        raw = action_path.read_text(encoding="utf-8")
+        m = re.search(r"id:\s*urls\b.*?run:\s*\|\n((?:        [^\n]*\n)+)", raw, re.DOTALL)
+        self.assertIsNotNone(m, "urls step run block not found")
+        script = textwrap.dedent(m.group(1))
+        with tempfile.TemporaryDirectory() as d:
+            gh_out = Path(d, "github_output.txt")
+            fake_action = Path(d, "fake_action")
+            fake_action.mkdir()
+            (fake_action / "indexnow.py").write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+            env_base = {
+                **os.environ,
+                "GITHUB_ACTION_PATH": str(action_path.parent),
+                "RUNNER_TEMP": d,
+                "GITHUB_OUTPUT": str(gh_out),
+                "SITE": "https://example.com",
+            }
+            # Failing URL extraction: never fails the job, records count=0
+            res_fail = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", script],
+                env={**env_base, "GITHUB_ACTION_PATH": str(fake_action), "DIR": d},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res_fail.returncode, 0, res_fail.stdout + res_fail.stderr)
+            self.assertIn("::warning::", res_fail.stdout)
+            self.assertIn("count=0", gh_out.read_text(encoding="utf-8").splitlines())
+            # Empty directory: exit 0, records count=0
+            empty_dir = Path(d, "empty")
+            empty_dir.mkdir()
+            gh_out.write_text("", encoding="utf-8")
+            res_empty = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", script],
+                env={**env_base, "DIR": str(empty_dir)},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res_empty.returncode, 0, res_empty.stdout + res_empty.stderr)
+            self.assertIn("count=0", gh_out.read_text(encoding="utf-8").splitlines())
+        for step_id in ("sent", "submit"):
+            sm = re.search(rf"-\s*if:\s*(.*)\n(?:.*\n){{0,6}}?\s*id:\s*{step_id}\b", raw)
+            self.assertIsNotNone(sm, f"step {step_id} not found")
+            self.assertIn("steps.urls.outputs.count != '0'", sm.group(1))
+
 
 if __name__ == "__main__":
     unittest.main()

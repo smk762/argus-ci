@@ -1125,5 +1125,50 @@ class Batch3Semgrep(unittest.TestCase):
         self.assertIn("bad rules", err.getvalue())
 
 
+class Batch5Semgrep(unittest.TestCase):
+    def test_flask_request_sources_reach_outbound_url(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-url-outbound")
+        code = (
+            "import requests\n"
+            "def f(request):\n"
+            "    requests.get(request.json['url'])\n"
+            "    requests.get(request.data)\n"
+            "    requests.get(request.get_data())\n"
+            "    requests.get(request.full_path)\n"
+            "    requests.get(request.view_args['url'])\n"
+            "    requests.get(request.base_url)\n"
+            "    requests.get(request.host)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [3, 4, 5, 6, 7, 8, 9])
+
+    def test_path_sinks_cover_keyword_args_and_os_fs_calls(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "import os\n"
+            "from fastapi import FastAPI\n"
+            "from fastapi.responses import FileResponse\n"
+            "from flask import send_file\n"
+            "app = FastAPI()\n"
+            "@app.get('/a')\n"
+            "def kw(p: str):\n"
+            "    open(file=p)\n"
+            "    FileResponse(path=p)\n"
+            "    send_file(path_or_file=p)\n"
+            "@app.get('/b')\n"
+            "def calls(p: str):\n"
+            "    os.stat(p)\n"
+            "    os.listdir(p)\n"
+            "    os.path.exists(p)\n"
+            "    os.makedirs(p)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [8, 9, 10, 13, 14, 15, 16])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,3 +1,5 @@
+import copy
+import dataclasses
 import hashlib
 import hmac
 import json
@@ -71,3 +73,17 @@ def _env_int(name: str, default: int) -> int:
 def _bool_env(name: str, default: bool) -> bool:
     value = os.getenv(name)
     return default if value is None else value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+# Copying a record under a write_* name moves no file: dataclasses.replace / copy.replace, and a `replace(**changes)`
+# method.
+def write_atomic_config(cfg):
+    return dataclasses.replace(cfg)
+
+
+def atomic_save_state(state):
+    return copy.replace(state)
+
+
+def write_settings_atomic(settings, **changes):
+    return settings.replace(**changes)

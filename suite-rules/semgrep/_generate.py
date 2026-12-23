@@ -85,15 +85,21 @@ _GUARD_FORMS = (
 
 # A statement in the guard's block that assigns $X, at any depth, and the code after it. A compound statement counts
 # from its top: a loop runs again with the new value, and the code after an `if` or a `with` sees it.
-_BODY = "    ...\n    $X = $V\n    ..."
-_ASSIGNED = (
-    "$X = $V\n...",
-    *(f"{head}\n{_BODY}\n..." for head in ("if $COND:", "for $I in $S:", "async for $I in $S:", "while $W:",
-                                           "with $W:", "with $W as $A:", "async with $W:", "async with $W as $A:")),
-    f"if $COND:\n    ...\nelse:\n{_BODY}\n...",
-    *(f"try:\n{_BODY}\n{h}\n    ...\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
-    *(f"try:\n    ...\n{h}\n{_BODY}\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
-)
+def _nested(stmt: str) -> tuple[str, ...]:
+    """`stmt` and the code after it, where `stmt` is a statement of the block or sits one level down in a compound
+    statement of it."""
+    body = f"    ...\n    {stmt}\n    ..."
+    return (
+        f"{stmt}\n...",
+        *(f"{head}\n{body}\n..." for head in ("if $COND:", "for $I in $S:", "async for $I in $S:", "while $W:",
+                                               "with $W:", "with $W as $A:", "async with $W:", "async with $W as $A:")),
+        f"if $COND:\n    ...\nelse:\n{body}\n...",
+        *(f"try:\n{body}\n{h}\n    ...\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
+        *(f"try:\n    ...\n{h}\n{body}\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
+    )
+
+
+_ASSIGNED = _nested("$X = $V")
 
 
 def _indent(text: str, n: int) -> str:
@@ -160,8 +166,16 @@ ALLOWLIST_NAME = (
 
 # A local assigned a non-empty literal container (`models = {"a.glb": 1}`) in the same function, not reassigned
 # before the check. An empty or module-level container (`cache = {}`) is filled at runtime, so it is no allow-list.
-# `(...)` would be any parenthesised expression, so a tuple is `($E, ...)`.
-_LITERALS = ("{$K: $V, ...}", "{$E, ...}", "[$E, ...]", "($E, ...)")
+# `(...)` would be any parenthesised expression, so a tuple is `($LE, ...)`. The names are the literal's own: one
+# shared with a pattern beside it (`$X = $V`, `except $E:`) would have to be the same code there.
+_LITERALS = ("{$LK: $LV, ...}", "{$LE, ...}", "[$LE, ...]", "($LE, ...)")
+# What makes a local `$C` something other than the literal it was assigned, besides a plain `$C = other`.
+_CONTAINER_CHANGES = ("$C += $V", "$C |= $V", "del $C")
+# A plain `$C = other` is also read at any depth, in any statement after the literal: _nested lists neither a `try`
+# whose handler names a tuple of exceptions, nor one with an `else`, nor a `match` arm. The region is the rest of
+# the literal's block, as before the check was ordered, so a reassignment after the check counts too. The literal's
+# names are this form's own, as _LITERALS' are.
+_REASSIGNED_AFTER = tuple(f"$C = {lit.replace('$L', '$R')}\n...\n$C = $NEW\n..." for lit in _LITERALS)
 
 
 # Rebinding forms inside an allow-list body beyond plain `$X = $V`.
@@ -240,12 +254,24 @@ def _in_allowlist_body() -> str:
 
     named = ("          - metavariable-regex:\n              metavariable: $C\n"
              f"              regex: '{ALLOWLIST_NAME}'")
+    # The literal is assigned in this function, ahead of the check: the read is in the code that follows `$C = <literal>`.
+    # An assignment after the check, or one only in the function at large, says nothing about `$C` at the check.
     local = ["          - pattern-either:"]
     local += [f"              - pattern-inside: |\n                  {d} $FN(...):\n                      ...\n"
               f"                      $C = {lit}\n                      ..."
               for lit in _LITERALS for d in ("def", "async def")]
-    local += [f"          - pattern-not-inside: |\n              $C = {lit}\n              ...\n              $C = $NEW\n"
-              "              ..." for lit in _LITERALS]
+    local += ["          - pattern-either:"]
+    local += [f"              - pattern-inside: |\n                  $C = {lit}\n                  ..." for lit in _LITERALS]
+    # And `$C` is still that literal: not past a statement that rebinds it to something else, augments it or deletes
+    # it, at the top of a block or one level down (_nested), nor after a reassignment at any depth
+    # (_REASSIGNED_AFTER). Another non-empty literal is still an allow-list.
+    local += ["          - pattern-not-inside:\n              patterns:\n                - pattern-either:"]
+    local += [f"                    - pattern-inside: |\n{_indent(form, 24)}"
+              for form in (*_nested("$C = $NEW"), *_REASSIGNED_AFTER)]
+    local += ["                - metavariable-pattern:\n                    metavariable: $NEW\n                    patterns:"]
+    local += [f"                      - pattern-not: \"{lit.replace('$L', '$N')}\"" for lit in _LITERALS]
+    local += ["          - pattern-not-inside:\n              pattern-either:"]
+    local += [f"                - pattern-inside: |\n{_indent(form, 20)}" for stmt in _CONTAINER_CHANGES for form in _nested(stmt)]
     return "\n".join([
         *block("The body of `if X in ALLOWED`, when that check dominates and the if has no else, and the container\n"
                "      # is an allow-list: a constant, an allow-named name or a literal. `if url in cache:` is not one.",
@@ -257,8 +283,10 @@ def _in_allowlist_body() -> str:
 
 # request-url-outbound's validators: callee names, anchored on the function's own name (the last dotted part).
 # Validators that raise on a bad value clear it by side effect; predicates only count inside a rejecting guard.
+# `_or_404` counts for a lookup only (`get_or_404`, `get_object_or_404`, `first_or_404`): the value named a stored
+# record or the call raised. `fetch_or_404(url)` and `load_or_404(url)` say nothing about the URL, and may fetch it.
 # The path rules don't trust names: they take argus_cortex.fs's functions only (_CORTEX_VALIDATORS).
-RAISING_VALIDATOR = r"^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|resolve_under\w*|\w+_or_404)$"
+RAISING_VALIDATOR = r"^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|resolve_under\w*|(get|find|lookup)(_\w+)?_or_404|(first|one)_or_404)$"
 PREDICATE = r"^(.*\.)?(is_\w*(safe|valid|allowed|permitted|within|under_root)\w*|\w+_is_(safe|valid|allowed)|allowed_\w+|\w+_(allowed|permitted))$"
 
 # Werkzeug's safe_join (and Flask's re-export) returns None for a path that leaves the root; it never raises.

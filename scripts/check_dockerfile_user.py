@@ -505,10 +505,10 @@ def _strip_run_flags(body: str) -> str:
         rest = body.lstrip()
         if not rest.startswith("--"):
             return rest
-        _word, sep, tail = rest.partition(" ")
-        if not sep:
+        parts = rest.split(None, 1)
+        if len(parts) < 2:
             return ""
-        body = tail
+        body = parts[1]
 
 
 def _argv(segment: str) -> list[str] | None:
@@ -613,6 +613,26 @@ def _created_in_argv(argv: list[str]) -> tuple[str, str | None] | None:
     return operands[0], uid
 
 
+def _shell_c_script(argv: list[str]) -> str | None:
+    """When *argv* is ``sh -c <script>`` (or bash/dash/ash/zsh with combined flags like ``-lc``), return *script*."""
+    if not argv or PurePosixPath(argv[0]).name not in {"sh", "bash", "dash", "ash", "zsh"}:
+        return None
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            return None
+        if not tok.startswith("-") or tok == "-":
+            return None
+        if "c" in tok[1:]:
+            return argv[i + 1] if i + 1 < len(argv) else None
+        if tok in {"-o", "+o"}:
+            i += 2
+            continue
+        i += 1
+    return None
+
+
 def created_users(instruction: str) -> list[tuple[str, str | None]]:
     """Users created by a RUN instruction: ``(username, uid or None)``, name as the only operand."""
     parts = instruction.split(None, 1)
@@ -621,9 +641,23 @@ def created_users(instruction: str) -> list[tuple[str, str | None]]:
     body = _strip_run_flags(parts[1])
     if not body:
         return []
-    segments = [body] if body.startswith("[") else _shell_parts(body)
     found: list[tuple[str, str | None]] = []
-    for segment in segments:
+    if body.startswith("["):
+        argv = _argv(body)
+        if not argv:
+            return []
+        script = _shell_c_script(argv)
+        if script is not None:
+            for segment in _shell_parts(script):
+                sub = _argv(segment)
+                if sub:
+                    created = _created_in_argv(sub)
+                    if created:
+                        found.append(created)
+            return found
+        created = _created_in_argv(argv)
+        return [created] if created else []
+    for segment in _shell_parts(body):
         argv = _argv(segment)
         if not argv:
             continue

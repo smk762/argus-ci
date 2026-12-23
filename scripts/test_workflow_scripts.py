@@ -102,6 +102,67 @@ class CalledCommitScripts(unittest.TestCase):
                 self.assertIn(f"chose {rel}", r.stdout)
 
 
+class DecisionsBody(unittest.TestCase):
+    """The ADR `decisions` job reads the PR's current body, and says so when it can't."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def run_step(self, gh: str) -> tuple[subprocess.CompletedProcess, str]:
+        """Run the step with *gh* as the `gh` command's script. Returns the result and the body decisions.py was given."""
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-check.yml").read_text(encoding="utf-8"))
+        run = next(s for s in wf["jobs"]["decisions"]["steps"] if s.get("name") == "A decision has a record")["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            for name, body in (("gh", gh), ("git", "echo base")):
+                (root / "bin" / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                (root / "bin" / name).chmod(0o755)
+            (root / "adr").mkdir()
+            (root / "adr/decisions.py").write_text("", encoding="utf-8")
+            env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "RUNNER_TEMP": tmp,
+                   "GITHUB_REPOSITORY": "smk762/argus-ci", "REPO": "smk762/argus-ci", "PR_NUMBER": "1",
+                   "BASE_REF": "dev", "EVENT_BODY": "as opened"}
+            r = subprocess.run(["bash", "-e", "-c", run], cwd=tmp, env=env, capture_output=True, text=True)
+            return r, (root / "pr-body.md").read_text(encoding="utf-8")
+
+    def test_the_current_body_is_used(self):
+        r, body = self.run_step("echo 'no-adr: a typo'")
+        self.assertEqual((r.returncode, body), (0, "no-adr: a typo\n"), r.stderr)
+        self.assertNotIn("::warning::", r.stdout)
+
+    def test_a_failed_read_warns_before_it_falls_back(self):
+        r, body = self.run_step("echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1")
+        self.assertEqual((r.returncode, body), (0, "as opened\n"), r.stderr)
+        self.assertIn("::warning::", r.stdout)
+        self.assertIn("HTTP 403", r.stdout)
+        self.assertIn("pull-requests: read", r.stdout)
+
+
+class Codeowners(unittest.TestCase):
+    """The review gate covers itself: a PR can't drop an owner, or change a workflow, without asking one."""
+
+    def test_the_gate_and_the_workflows_have_an_owner(self):
+        text = (Path(__file__).resolve().parent.parent / ".github/CODEOWNERS").read_text(encoding="utf-8")
+        owned = {line.split()[0]: line.split()[1:] for line in text.splitlines() if line.strip() and line[0] != "#"}
+        for path in ("/.github/", "/.github/CODEOWNERS", "/AGENTS.md", "/CLAUDE.md"):
+            self.assertTrue(owned.get(path), path)
+
+
+class ReadmeExamples(unittest.TestCase):
+    """An example that hands argus-ci a secret pins it: `v1` moves, and what it moves to runs with the secret."""
+
+    def test_no_example_passes_a_secret_to_a_moving_tag(self):
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+        checked = 0
+        for block in re.findall(r"```yaml\n(.*?)```", readme, re.DOTALL):
+            # Each `uses:` with what it is given: up to the next `uses:`.
+            for ref, given in re.findall(r"uses: (smk762/argus-ci/\S+)(.*?)(?=\buses:|\Z)", block, re.DOTALL):
+                if "secrets." in given:
+                    checked += 1
+                    self.assertFalse(ref.endswith("@v1"), ref)
+        self.assertGreaterEqual(checked, 3)
+
+
 class SuiteRulesBaseline(unittest.TestCase):
     """The base branch's baseline: absent is first adoption, any other git failure fails the step."""
 

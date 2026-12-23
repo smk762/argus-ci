@@ -171,6 +171,13 @@ rules:
           - pattern: await request.body()
           - pattern: request.stream()
           - pattern: request.get_json(...)
+          - pattern: request.json
+          - pattern: request.data
+          - pattern: request.get_data(...)
+          - pattern: request.base_url
+          - pattern: request.full_path
+          - pattern: request.host
+          - pattern: request.view_args
     pattern-sanitizers:
       - pattern: int(...)
       - pattern: float(...)

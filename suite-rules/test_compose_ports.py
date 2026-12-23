@@ -140,6 +140,22 @@ class Scan(unittest.TestCase):
             (root / "linked").symlink_to(outside_dir)
             self.assertEqual(compose_ports.scan(root, [], (), "compose-loopback"), [])
 
+    def test_marked_scalars_can_be_copied_and_pickled(self):
+        import copy
+        import pickle
+
+        mi = compose_ports.MarkedInt(8080, 12)
+        for rebuilt in (copy.copy(mi), copy.deepcopy(mi), pickle.loads(pickle.dumps(mi))):
+            self.assertIsInstance(rebuilt, compose_ports.MarkedInt)
+            self.assertEqual(int(rebuilt), 8080)
+            self.assertEqual(rebuilt.line, 12)
+
+        ms = compose_ports.MarkedStr("8080:80", 7)
+        for rebuilt in (copy.copy(ms), copy.deepcopy(ms), pickle.loads(pickle.dumps(ms))):
+            self.assertIsInstance(rebuilt, compose_ports.MarkedStr)
+            self.assertEqual(str(rebuilt), "8080:80")
+            self.assertEqual(rebuilt.line, 7)
+
 
 if __name__ == "__main__":
     unittest.main()

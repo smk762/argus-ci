@@ -48,7 +48,7 @@ class MarkedStr(str):
         return self
 
     def __getnewargs__(self) -> tuple[str, int]:  # copy and pickle rebuild with ``__new__``: give it the line too
-        return str(self), self.line
+        return (str(self), self.line)
 
 
 class MarkedInt(int):
@@ -60,7 +60,7 @@ class MarkedInt(int):
         return self
 
     def __getnewargs__(self) -> tuple[int, int]:
-        return int(self), self.line
+        return (int(self), self.line)
 
 
 class MarkedDict(dict):

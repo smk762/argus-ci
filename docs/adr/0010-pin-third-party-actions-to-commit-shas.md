@@ -40,8 +40,8 @@ github-actions PR into `dev`, and a bump reaches consumers with the next move of
 - Good: a repointed upstream tag can no longer change what the fleet runs.
 - Bad: a monthly Dependabot PR to review. Consumers pinning argus-ci itself to a SHA is not covered here.
   [ADR-0011](0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md) covers it: every workflow checks its
-  scripts out at `job.workflow_sha`, the commit it was called at, so a caller pinned to a SHA runs no moving code.
-  A caller on `@v1` still follows `v1`.
+  scripts out at `job.workflow_sha`, the commit it was called at, so a caller pinned to a SHA runs
+  argus-ci's code from that commit only. A caller on `@v1` still follows `v1`.
 
 ## When to revisit
 

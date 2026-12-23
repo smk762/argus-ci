@@ -645,11 +645,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         base = read_baseline(Path(a.base_baseline)) if a.base_baseline else None
         head = read_baseline(root / a.baseline)
+        base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
+        head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
-    head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
     rep = compare(hits, head, base, base_rules,
                   head_rules if head_rules is not None else frozenset(), frozenset(r.id for r in rules))
     by_rule = {r.id: r for r in rules}

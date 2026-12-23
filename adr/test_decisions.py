@@ -401,6 +401,26 @@ class Git(unittest.TestCase):
         self.assertIsInstance(seen[0], (int, float))
         self.assertGreater(seen[0], 0)
 
+    def test_dir_changes_detects_line_ending_only_changes(self):
+        base = Path(self.tmp, "base_eol")
+        head = Path(self.tmp, "head_eol")
+        base.mkdir()
+        head.mkdir()
+        (base / "a.txt").write_bytes(b"hello\n")
+        (head / "a.txt").write_bytes(b"hello\r\n")
+        self.assertEqual(decisions.dir_changes(base, head), [("a.txt", "hello\n", "hello\r\n")])
+
+    def test_dir_changes_detects_non_utf8_byte_changes(self):
+        base = Path(self.tmp, "base_bin")
+        head = Path(self.tmp, "head_bin")
+        base.mkdir()
+        head.mkdir()
+        (base / "blob.bin").write_bytes(b"\x80\xff")
+        (head / "blob.bin").write_bytes(b"\x81\xfe")
+        changes = decisions.dir_changes(base, head)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0][0], "blob.bin")
+
 
 if __name__ == "__main__":
     unittest.main()

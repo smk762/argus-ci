@@ -102,6 +102,7 @@ jobs:
           path: .argus-ci
           sparse-checkout: adr/check.py
           sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Check docs/adr
         env:
           EVENT: ${{ github.event_name }}
@@ -144,13 +145,14 @@ jobs:
           path: .argus-ci
           sparse-checkout: adr/decisions.py
           sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: A decision has a record
         env:
           BASE_REF: ${{ github.base_ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EVENT_BODY: ${{ github.event.pull_request.body }}
           REPO: ${{ github.repository }}
-          GH_TOKEN: ${{ github.token }}
+          PR_TOKEN: ${{ github.token }}
         run: |
           set -eu
           # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
@@ -161,7 +163,7 @@ jobs:
             exit 1
           fi
           # The body as it is now: the event's copy is frozen, so an edited body needs only a re-run.
-          body=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.body // ""' 2>/dev/null) || body=$EVENT_BODY
+          body=$(GH_TOKEN="$PR_TOKEN" gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.body // ""' 2>/dev/null) || body=$EVENT_BODY
           printf '%s\n' "$body" > "$RUNNER_TEMP/pr-body.md"
           python3 "$script" --base "$(git merge-base "origin/$BASE_REF" HEAD)" --repo "$REPO" \
             --body-file "$RUNNER_TEMP/pr-body.md"

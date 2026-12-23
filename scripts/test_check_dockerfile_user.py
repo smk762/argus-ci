@@ -1,4 +1,5 @@
 """check_dockerfile_user.py: the final stage is not root (argus-assay#87, argus-cull#157)."""
+import os
 import sys
 import tempfile
 import unittest
@@ -262,6 +263,31 @@ class PastMistakes(unittest.TestCase):
         self.assertEqual(len(found), 1, found)
         self.assertIn("no USER after its FROM", found[0])
         self.assertEqual(problems_text("FROM python:3.12-slim\r\nUSER 1000\r\n", "D"), [])
+
+    def test_an_unreadable_dockerfile_is_a_problem_and_does_not_stop_the_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a", "b", "z"):
+                (root / name).mkdir()
+            (root / "a" / "Dockerfile").symlink_to(root / "nowhere")
+            os.mkfifo(root / "b" / "Dockerfile")  # reading one would block
+            (root / "z" / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+            found = problems_tree(root)
+            self.assertEqual(len(found), 3, found)
+            self.assertIn("a/Dockerfile:1: cannot be read", found[0])
+            self.assertIn("b/Dockerfile:1: cannot be read", found[1])
+            self.assertIn("no USER", found[2])
+            self.assertEqual(main(["check", tmp]), 1)
+
+    def test_a_dockerfile_that_fails_to_open_is_a_problem(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text("FROM x\n", encoding="utf-8")
+            with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied")):
+                found = problems_tree(Path(tmp))
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("cannot be read: Permission denied", found[0])
 
     def test_backtick_escape_directive_is_honoured(self):
         swallowed = "# escape=`\nFROM python:3.12-slim\nRUN echo hi `\nUSER app\n"

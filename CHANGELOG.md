@@ -29,6 +29,13 @@ the Release page does not resolve relative ones.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
 - Suite rule `inter-path-join`: a check inside a `try` body (`if not inside(p): raise`, `safe_name(name)`) no longer
   holds in an `except` block, or after the `try` when a handler falls through (`except ValueError: pass`).
+- The ADR `decisions` check names the ports of a new compose service, and reads `__all__ = __all__ + ["x"]` and
+  `[*__all__, "x"]` as adding `x`.
+- `suite-check.yml` reports a Dependabot `updates: [...]` flow list, which its cooldown check cannot read, and a
+  Dockerfile it cannot read, instead of passing the one and stopping at the other.
+- `python-ci.yml`'s type check says so when it runs with no base branch to compare with (a push), so its ratchet did not
+  run.
+- `actions/indexnow` leaves out a page with a `noindex` for one search engine's crawler (`googlebot`, `bingbot`).
 - Suite rule `inter-path-join`: `is_within(root, p)` and the like clear only `p`, not the base it is held to, and
   `p.resolve().parent != d` clears `p` only when `d` is a directory by name (`root`, `*_dir`), a constant or a local
   assigned from a `.resolve()`, not another caller-supplied path.
@@ -42,6 +49,8 @@ the Release page does not resolve relative ones.
 - `python-ci.yml`'s type check fails when mypy exits 1 without naming a type error, instead of passing.
 - Suite rule `inter-path-join` no longer reports an earlier join for a comprehension's loop variable of the same name
   (`p = os.path.join(root, name)`, then `[open(p) for p in files]`).
+- `suite-check.yml`'s image `latest` check finds a `push: {tags: ...}` trigger behind another inline event that has a
+  `push` key of its own.
 - `suite-check.yml`'s ADR `decisions` job warns when it cannot read the pull request's current description (always so
   in a private repo) and checks the one from the event, instead of doing so silently.
 

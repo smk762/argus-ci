@@ -172,6 +172,19 @@ class Ratchet(unittest.TestCase):
             self.assertEqual(run("ratchet", "--root", tmp, "--base", "origin/nope")[0], 2)
             self.assertEqual(run("ratchet", "--root", tmp, "--base=--output=x")[0], 2)
 
+    def test_check_without_a_base_says_the_ratchet_did_not_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, "")
+            with mock.patch.object(check, "lint", return_value=0):
+                code, out, _ = run("check", "--root", tmp)
+                self.assertEqual(code, 0)
+                self.assertIn("ratchet did not run", out)
+                # An empty --base is a variable that expanded to nothing, not a push.
+                code, _, err = run("check", "--root", tmp, "--base", "")
+                self.assertEqual(code, 2)
+                self.assertIn("--base is empty", err)
+                self.assertNotIn("ratchet did not run", run("check", "--root", tmp, "--base", "dev")[1])
+
     def test_check_fails_on_a_grown_baseline_even_when_lint_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = self.repo(tmp, "")

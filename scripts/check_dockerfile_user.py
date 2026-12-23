@@ -717,6 +717,18 @@ def is_dockerfile(path: Path) -> bool:
     return name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
 
 
+def _problems_file(path: Path) -> list[str]:
+    """One file's problems. One that can't be read (a dangling link, a FIFO, no permission) is a problem of its own:
+    it must neither stop the scan nor pass unread."""
+    try:
+        if not path.is_file():  # reading a FIFO would block
+            return [f"{path.as_posix()}:1: cannot be read: not a regular file, or a link to nothing"]
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return [f"{path.as_posix()}:1: cannot be read: {exc.strerror or exc}"]
+    return problems_text(text, path.as_posix())
+
+
 def problems_tree(root: Path) -> list[str]:
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -724,7 +736,7 @@ def problems_tree(root: Path) -> list[str]:
         for name in sorted(filenames):
             path = Path(dirpath) / name
             if is_dockerfile(path):
-                found += problems_text(path.read_text(encoding="utf-8", errors="replace"), path.as_posix())
+                found += _problems_file(path)
     return found
 
 
@@ -733,7 +745,7 @@ def main(argv: list[str]) -> int:
     found: list[str] = []
     for target in targets:
         if target.is_file():
-            found += problems_text(target.read_text(encoding="utf-8", errors="replace"), target.as_posix())
+            found += _problems_file(target)
         elif target.is_dir():
             found += problems_tree(target)
         else:

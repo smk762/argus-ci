@@ -104,8 +104,8 @@ def _strip_comment(s: str) -> str:
 
 
 def _flow_items(rest: str) -> list[str]:
-    """The items of a flow sequence `[a, "b, c"]`: a comma inside quotes doesn't split an item."""
-    items, cur, quote, escaped = [], [], None, False
+    """The items of a flow sequence `[a, "b, c", {d: 1, e: 2}]`: a comma in quotes or nested brackets splits nothing."""
+    items, cur, quote, escaped, depth = [], [], None, False, 0
     inner = rest.strip()[1:-1]
     for i, ch in enumerate(inner):
         if quote:
@@ -115,9 +115,13 @@ def _flow_items(rest: str) -> list[str]:
                 escaped = True  # `\"` or `''`: an escaped quote, not the scalar's end
             elif ch == quote:
                 quote = None
-        elif ch in "\"'" and not "".join(cur).strip():
+        elif ch in "\"'" and (_opens_scalar(inner, i, True) if depth else not "".join(cur).strip()):
             quote = ch
-        elif ch == ",":
+        elif ch in "[{" and (depth or not "".join(cur).strip()):
+            depth += 1
+        elif ch in "]}" and depth:
+            depth -= 1
+        elif ch == "," and not depth:
             items.append("".join(cur))
             cur = []
             continue
@@ -258,7 +262,7 @@ def compose(path: str, old: str | None, new: str | None) -> list[str]:
     new_keys, new_items = yaml_entries(new)
     old_services, new_services = _under(old_keys, ("services",)), _under(new_keys, ("services",))
     out = [f"{path}: adds compose service `{s}`" for s in sorted(new_services - old_services)]
-    for s in sorted(new_services & old_services):
+    for s in sorted(new_services):  # a new service's ports are all added
         port_path = ("services", s, "ports")
         added = {i for p, i in new_items if p == port_path} - {i for p, i in old_items if p == port_path}
         out += [f"{path}: adds port `{p}` to service `{s}`" for p in sorted(added)]
@@ -370,6 +374,18 @@ def _all(text: str | None) -> set[str] | None:
     def is_all(node: ast.expr) -> bool:
         return isinstance(node, ast.Name) and node.id == "__all__"
 
+    def reassigned(node: ast.expr, current: set[str]) -> set[str]:
+        """The names *node*, built from `__all__` itself, holds: `__all__ + ["x"]`, `[*__all__, "x"]`. A part that
+        can't be followed (`+ more`) adds nothing."""
+        if is_all(node):
+            return current
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return reassigned(node.left, current) | reassigned(node.right, current)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return set().union(*(reassigned(e.value, current) if isinstance(e, ast.Starred)
+                                 else names(ast.List([e], ast.Load())) or set() for e in node.elts))
+        return names(node) or set()
+
     exports: set[str] | None = None
     # Every top-level assignment, `+=`, `.extend()`, `.append()`, `.insert()` and `.remove()`, in order. A mutation
     # that can't be followed (`+= sub.__all__`, `.clear()`) keeps the names read so far: names dropped from the
@@ -382,6 +398,8 @@ def _all(text: str | None) -> set[str] | None:
                     exports = value
                 elif exports is None or not any(is_all(n) for n in ast.walk(node.value)):
                     return None  # a non-literal replacement makes the export set unknown
+                else:
+                    exports = exports | reassigned(node.value, exports)
         elif isinstance(node, ast.AugAssign) and is_all(node.target):
             if exports is None:
                 return None
@@ -605,18 +623,22 @@ def git_changes(root: Path, base: str, head: str) -> list[Change]:
 
 
 def dir_changes(base: Path, head: Path) -> list[Change]:
-    def files(d: Path) -> dict[str, str]:
+    def files(d: Path) -> dict[str, bytes]:
         # A symlink is its target's name, as git stores it: reading through one would read outside the checkout.
-        out = {}
+        out: dict[str, bytes] = {}
         for dirpath, dirnames, filenames in os.walk(d):  # os.walk doesn't descend into a symlinked directory
             for name in filenames + [n for n in dirnames if os.path.islink(os.path.join(dirpath, n))]:
                 p = Path(dirpath, name)
-                out[p.relative_to(d).as_posix()] = (os.readlink(p) if p.is_symlink()
-                                                    else p.read_text(encoding="utf-8", errors="replace"))
+                out[p.relative_to(d).as_posix()] = (os.fsencode(os.readlink(p)) if p.is_symlink()
+                                                    else p.read_bytes())
         return out
 
+    def decode(raw: bytes | None) -> str | None:
+        return None if raw is None else raw.decode("utf-8", errors="replace")
+
     a, b = files(base), files(head)
-    return _with_rule_docs([(p, a.get(p), b.get(p)) for p in sorted(set(a) | set(b)) if a.get(p) != b.get(p)], b.get)
+    changes = [(p, decode(a.get(p)), decode(b.get(p))) for p in sorted(set(a) | set(b)) if a.get(p) != b.get(p)]
+    return _with_rule_docs(changes, lambda doc: decode(b.get(doc)))
 
 
 def main(argv: list[str] | None = None) -> int:

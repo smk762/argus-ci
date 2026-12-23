@@ -218,3 +218,15 @@ class Ownership(unittest.TestCase):
         timeout = run_mock.call_args.kwargs.get("timeout")
         self.assertIsInstance(timeout, (int, float))
         self.assertGreater(timeout, 0)
+
+    def test_readme_suite_rules_ref_default_matches_workflow(self):
+        import re
+        import yaml
+
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules.yml").read_text(encoding="utf-8"))
+        on_block = wf.get("on") or wf[True]
+        self.assertEqual(on_block["workflow_call"]["inputs"]["rules-ref"]["default"], "")
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        m = re.search(r"^\|\s*`rules-ref`\s*\|\s*([^|]+)\|", readme, re.MULTILINE)
+        self.assertIsNotNone(m)
+        self.assertIn("job.workflow_sha", m.group(1))

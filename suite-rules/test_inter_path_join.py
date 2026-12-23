@@ -630,6 +630,38 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(ipj.analyze_source(ok_sep), [])
         self.assertEqual(ipj.analyze_source(ok_abs_dotdot), [])
 
+    def test_a_containment_check_validates_the_path_not_its_base(self):
+        for check in (
+            "    if not is_within(name, rel):\n        raise ValueError\n",
+            "    if _escapes(name, rel):\n        raise ValueError\n",
+        ):
+            with self.subTest(check=check):
+                src = "def f(root, name, rel):\n" + check + "    return (root / {}).read_text()\n"
+                self.assertEqual(ipj.analyze_source(src.format("rel")), [])  # what was checked
+                self.assertTrue(ipj.analyze_source(src.format("name")))  # the base it was held to
+        # argus-mask faces.py: is_safe_name's second argument is the pattern the name must match.
+        self.assertEqual(ipj.analyze_source("def f(root, name):\n    if not is_safe_name(name, _FACE_ID):\n"
+                                            "        return False\n    return (root / name).is_dir()\n"), [])
+        positive = "def f(root, name, rel):\n    if inside(name, rel):\n        return (root / {}).read_text()\n"
+        self.assertEqual(ipj.analyze_source(positive.format("rel")), [])
+        self.assertTrue(ipj.analyze_source(positive.format("name")))
+
+    def test_a_parent_mismatch_counts_only_against_a_trusted_directory(self):
+        def hits(base: str, setup: str = "") -> list[ipj.Finding]:
+            return ipj.analyze_source(
+                f"def f(self, root, rel, target, settings):\n{setup}    p = (root / rel).resolve()\n"
+                f"    if p.parent != {base}:\n        raise ValueError\n    return p.read_text()\n")
+
+        for base in ("root", "root.resolve()", "Path(root)", "self.jobs_dir", "settings.data_dir.resolve()", "ROOT",
+                     "root / 'sub'", "Path.cwd()", "Path(__file__).parent"):
+            with self.subTest(base=base):
+                self.assertEqual(hits(base), [])
+        self.assertEqual(hits("here", "    here = root.resolve()\n"), [])
+        for base in ("target", "target.resolve()", "rel", "root / target", "pick(target)"):
+            with self.subTest(base=base):
+                self.assertTrue(hits(base))
+        self.assertTrue(hits("file_path", "    file_path = target.resolve()\n"))
+
     def test_dict_unpacking_is_not_treated_as_constant_iterable(self):
         for expr in ("{**name}", "{**name, 'k': 1}"):
             with self.subTest(expr=expr):
@@ -665,6 +697,49 @@ class OracleTest(unittest.TestCase):
         self.assertEqual([h.line for h in ipj.analyze_source(bad_items)], [3])
         self.assertEqual(ipj.analyze_source(ok_keys), [])
         self.assertEqual(ipj.analyze_source(ok_const), [])
+
+    def test_outside_root_requires_matching_root_in_neq(self):
+        bad = (
+            "from pathlib import Path\n"
+            "def f(root, name, other):\n"
+            "    p = (Path(root) / name).resolve()\n"
+            "    if root not in p.parents and p != other:\n"
+            "        raise ValueError\n"
+            "    return open(p)\n"
+        )
+        good = (
+            "from pathlib import Path\n"
+            "def f(root, name):\n"
+            "    p = (Path(root) / name).resolve()\n"
+            "    if root not in p.parents and p != root:\n"
+            "        raise ValueError\n"
+            "    return open(p)\n"
+        )
+        self.assertEqual(ipj._outside_root(ipj.ast.parse("root not in p.parents and p != other", mode="eval").body, {"p"}), None)
+        self.assertEqual(ipj._outside_root(ipj.ast.parse("root not in p.parents and p != root", mode="eval").body, {"p"}), "p")
+        self.assertEqual(ipj._outside_root(ipj.ast.parse("root not in p.parents and root != p", mode="eval").body, {"p"}), "p")
+        self.assertTrue(ipj.analyze_source(bad))
+        self.assertEqual(ipj.analyze_source(good), [])
+
+    def test_not_in_only_validates_against_allowlist_comparators(self):
+        for expr in ("x not in request.args", "x not in cache", "x not in DISALLOWED"):
+            with self.subTest(expr=expr):
+                test = ipj.ast.parse(expr, mode="eval").body
+                self.assertEqual(ipj._vars_validated_by_rejecting_if(test), set())
+        for expr in ("x not in ALLOWED", "x not in {'a', 'b'}", "x not in os.listdir(root)"):
+            with self.subTest(expr=expr):
+                test = ipj.ast.parse(expr, mode="eval").body
+                self.assertEqual(ipj._vars_validated_by_rejecting_if(test), {"x"})
+
+    def test_selected_files_deduplicates_symlinks_on_default_scan(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "real").mkdir()
+            target = root / "real" / "mod.py"
+            target.write_text("x = 1\n")
+            (root / "alias.py").symlink_to(target)
+            files = ipj._selected_files(root, [], ())
+            self.assertEqual(len(files), 1, files)
 
 
 if __name__ == "__main__":

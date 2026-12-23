@@ -313,17 +313,86 @@ def _is_resolved_path(node: ast.AST, resolved: Set[str] = frozenset()) -> str | 
     return None
 
 
+def _expr_key(node: ast.AST) -> str:
+    return ast.dump(node, include_attributes=False)
+
+
+_ALLOWLIST_NAME_RE = re.compile(
+    r"^(?!(?:DIS|DENY|BLOCK|FORBID|BAN|REJECT|UN)[A-Z0-9_]*)[A-Z][A-Z0-9_]*$"
+)
+
+
+def _is_allowlist_expr(node: ast.AST) -> bool:
+    """True when *node* is an UPPER_CASE constant, literal container, or directory listing."""
+    if isinstance(node, (ast.Set, ast.Tuple, ast.List, ast.Dict)):
+        return True
+    if isinstance(node, ast.Name):
+        return bool(_ALLOWLIST_NAME_RE.match(node.id))
+    if isinstance(node, ast.Attribute):
+        return bool(_ALLOWLIST_NAME_RE.match(node.attr))
+    if isinstance(node, ast.Call):
+        cname = _call_name(node)
+        if cname in {"frozenset", "set", "tuple"} and len(node.args) == 1:
+            return isinstance(node.args[0], (ast.Set, ast.Tuple, ast.List, ast.Dict))
+        if cname in {"listdir", "iterdir", "glob", "rglob"}:
+            return True
+    return False
+
+
 def _outside_root(term: ast.AST, resolved: Set[str]) -> str | None:
     """The resolved `<var>` in `root not in <var>.parents`, alone or with `and <var> != root`."""
     parts = [(t.ops[0], t.left, t.comparators[0]) for t in _and_terms(term)
              if isinstance(t, ast.Compare) and len(t.ops) == 1]
-    found = {_is_resolved_path(right.value, resolved) for op, _, right in parts
-             if isinstance(op, ast.NotIn) and isinstance(right, ast.Attribute) and right.attr == "parents"}
-    var = found.pop() if len(found) == 1 else None
+    not_in = [
+        (_is_resolved_path(right.value, resolved), _expr_key(left))
+        for op, left, right in parts
+        if isinstance(op, ast.NotIn) and isinstance(right, ast.Attribute) and right.attr == "parents"
+    ]
+    found = {v for v, _ in not_in if v is not None}
+    roots = {r for _, r in not_in}
+    if len(found) != 1 or len(roots) != 1:
+        return None
+    var = found.pop()
+    root_key = roots.pop()
     others = [(op, left, right) for op, left, right in parts if not isinstance(op, ast.NotIn)]
-    same = all(isinstance(op, ast.NotEq) and var in {_is_resolved_path(left, resolved), _is_resolved_path(right, resolved)}
-               for op, left, right in others)
+    same = all(
+        isinstance(op, ast.NotEq) and (
+            (_is_resolved_path(left, resolved) == var and _expr_key(right) == root_key)
+            or (_is_resolved_path(right, resolved) == var and _expr_key(left) == root_key)
+        )
+        for op, left, right in others
+    )
     return var if same and len(parts) == len(_and_terms(term)) == len(others) + 1 else None
+
+
+def _checked_arg(call: ast.Call) -> set[str]:
+    """The variable a predicate call checks: the first argument of `is_safe_name(x, PATTERN)`, the last positional one
+    of the others (`is_within(root, p)`, `_escapes(root, p)`), whose base says what `p` is held to, not that the base
+    itself is safe."""
+    arg = None
+    if call.args:
+        arg = call.args[0] if _call_name(call) == "is_safe_name" else call.args[-1]
+    return {arg.id} if isinstance(arg, ast.Name) else set()
+
+
+def _is_trusted_dir(node: ast.AST, resolved: Set[str]) -> bool:
+    """Whether *node* can be the root that `p.resolve().parent != <node>` holds `p` to: a directory by this rule's own
+    naming (`root`, `jobs_dir`, `self.root`, `ROOT`), a local assigned from a `.resolve()`, `Path.cwd()`, or a constant
+    subdirectory of one. A name that says it is data (`target`, `file_path`) is not, resolved or not."""
+    node = _unwrap_path(node)
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+        fixed = isinstance(node.right, ast.Constant) or (
+            isinstance(node.right, ast.Name) and bool(_ALL_CAPS.match(node.right.id)))
+        return fixed and _is_trusted_dir(node.left, resolved)
+    if isinstance(node, ast.Call):
+        return _call_name(node) in {"cwd", "home"} and not node.args
+    if not isinstance(node, (ast.Name, ast.Attribute)):
+        return False
+    name = node.id if isinstance(node, ast.Name) else node.attr
+    low = name.lower().lstrip("_")
+    if _ALL_CAPS.match(name) or name == "__file__" or low in SAFE_NAMES or low.endswith(("_dir", "_root", "_folder")):
+        return True
+    return isinstance(node, ast.Name) and name in resolved and not _is_data_name(name)
 
 
 def _vars_validated_by_positive_cond(test: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
@@ -333,9 +402,7 @@ def _vars_validated_by_positive_cond(test: ast.AST, resolved: Set[str] = frozens
         if isinstance(term, ast.Call):
             cname = _call_name(term)
             if cname in {"is_within", "is_safe_name", "_in_repo", "inside"}:
-                for a in term.args:
-                    if isinstance(a, ast.Name):
-                        out.add(a.id)
+                out |= _checked_arg(term)
             elif cname == "is_relative_to" and isinstance(term.func, ast.Attribute):
                 v = _is_resolved_path(term.func.value, resolved)
                 if v:
@@ -377,9 +444,7 @@ def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozense
                 if isinstance(target_arg, ast.Name):
                     out.add(target_arg.id)
             elif cname in {"is_within", "is_safe_name", "_in_repo", "inside"}:
-                for a in call.args:
-                    if isinstance(a, ast.Name):
-                        out.add(a.id)
+                out |= _checked_arg(call)
             elif cname == "is_relative_to" and isinstance(call.func, ast.Attribute):
                 v = _is_resolved_path(call.func.value, resolved)
                 if v:
@@ -390,9 +455,7 @@ def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozense
         if isinstance(term, ast.Call):
             cname = _call_name(term)
             if cname in POSITIVE_UNSAFE_PREDICATES:
-                for a in term.args:
-                    if isinstance(a, ast.Name):
-                        out.add(a.id)
+                out |= _checked_arg(term)
             elif cname == "is_absolute" and isinstance(term.func, ast.Attribute):
                 u = _unwrap_path(term.func.value)
                 if isinstance(u, ast.Name):
@@ -404,7 +467,7 @@ def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozense
             op = term.ops[0]
             left, right = term.left, term.comparators[0]
             # Allow-list: `x not in ALLOWED`
-            if isinstance(op, ast.NotIn) and isinstance(left, ast.Name):
+            if isinstance(op, ast.NotIn) and isinstance(left, ast.Name) and _is_allowlist_expr(right):
                 out.add(left.id)
             # Separator / parent checks: `"/" in x`, `".." in x` (or `".." in Path(x).parts`)
             elif isinstance(op, ast.In) and isinstance(left, ast.Constant) and isinstance(left.value, str):
@@ -424,8 +487,8 @@ def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozense
                         u = _unwrap_path(a.value)
                         if isinstance(u, ast.Name) and u.id == b.id:
                             full_sep_checked.add(b.id)
-                    # `p.resolve().parent != root`
-                    if isinstance(a, ast.Attribute) and a.attr == "parent":
+                    # `p.resolve().parent != root`; held to another caller-supplied path, `p` is not confined
+                    if isinstance(a, ast.Attribute) and a.attr == "parent" and _is_trusted_dir(b, resolved):
                         v = _is_resolved_path(a.value, resolved)
                         if v:
                             out.add(v)
@@ -1290,7 +1353,7 @@ def _selected_files(root: Path, paths: list[str], exclude: tuple[str, ...]) -> l
                 continue
             if not _is_excluded(frel, excl):
                 out.append((frel.as_posix(), fp))
-    return out
+    return sorted(set(out))
 
 
 def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -> list[tuple[str, int, str]]:

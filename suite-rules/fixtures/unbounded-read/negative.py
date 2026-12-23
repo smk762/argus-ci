@@ -54,3 +54,26 @@ async def optional_capped(file: UploadFile | None = None) -> bytes:
 def fetch_assigned_bounded(url: str) -> bytes:
     resp = urllib.request.urlopen(url, timeout=10)
     return resp.read(65536)
+
+
+@app.post("/stream-capped")
+async def stream_capped(request: Request) -> int:
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > 1 << 20:
+            raise ValueError("too large")
+        data += chunk
+    return len(data)
+
+
+@app.post("/stream-to-disk")
+async def stream_to_disk(request: Request) -> int:
+    n = 0
+    with open("/srv/upload.bin", "wb") as f:
+        async for chunk in request.stream():
+            n = max(n, f.write(chunk))
+    return n
+
+
+async def upstream_json(client, r) -> dict:
+    return await r.json()  # a client's response, not a route's request

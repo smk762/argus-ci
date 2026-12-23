@@ -727,6 +727,22 @@ class ExclusionScan(unittest.TestCase):
         self.assertEqual(self.hits("token-compare", "positive_type_and_token_fields.py"), 4)
         self.assertEqual(self.hits("token-compare", "positive_token_constants.py"), 4)
         self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_scheme_denylist.py"), 3)
+        self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_check_not_before.py"), 4)
+        self.assertEqual(self.hits("urllib-scheme-allowlist", "negative_check_before.py"), 0)
+
+    def test_unbounded_read_sees_every_whole_body_reader_of_a_route(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "unbounded-read")
+        head = "from fastapi import FastAPI, Request\n\napp = FastAPI()\n\n\n"
+        reads = ("await request.json()", "await request.form()", "await request.form(max_files=2)",
+                 "[c async for c in request.stream()]")
+        routes = [f'@app.post("/{n}")\nasync def r{n}(request: Request):\n    return {read}\n' for n, read in enumerate(reads)]
+        routes.append('@app.post("/named")\nasync def named(http_request: Request):\n    return await http_request.body()\n')
+        text = head + "\n\n".join(routes)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(text)
+            lines = sorted({h.line for h in check.run_semgrep([rule], Path(d), [])})
+        want = [n for n, line in enumerate(text.splitlines(), 1) if line.startswith("    return")]
+        self.assertEqual(lines, want)
 
     def test_admin_fail_open_leaves_only_a_whole_opt_out_then_raise_alone(self):
         self.assertEqual(self.hits("admin-fail-open", "negative.py"), 0)
@@ -1091,6 +1107,67 @@ class Batch3Semgrep(unittest.TestCase):
             Path(d, "app.py").write_text(code)
             hits = check.run_semgrep([rule], Path(d), [])
         self.assertEqual([h.line for h in hits], [12])
+
+    def test_malformed_baseline_in_baseline_rules_returns_usage_error(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "baseline.json").write_text('{"entries": []}', encoding="utf-8")
+            err = io.StringIO()
+            with mock.patch.object(check, "load_rules", return_value=([], {})), \
+                    mock.patch.object(check, "scan", return_value=[]), \
+                    mock.patch.object(check, "baseline_rules", side_effect=ValueError("bad rules")), \
+                    redirect_stderr(err):
+                code = check.main(["check", "--root", d, "--baseline", "baseline.json"])
+        self.assertEqual(code, 2)
+        self.assertIn("bad rules", err.getvalue())
+
+
+class Batch5Semgrep(unittest.TestCase):
+    def test_flask_request_sources_reach_outbound_url(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-url-outbound")
+        code = (
+            "import requests\n"
+            "def f(request):\n"
+            "    requests.get(request.json['url'])\n"
+            "    requests.get(request.data)\n"
+            "    requests.get(request.get_data())\n"
+            "    requests.get(request.full_path)\n"
+            "    requests.get(request.view_args['url'])\n"
+            "    requests.get(request.base_url)\n"
+            "    requests.get(request.host)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [3, 4, 5, 6, 7, 8, 9])
+
+    def test_path_sinks_cover_keyword_args_and_os_fs_calls(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "import os\n"
+            "from fastapi import FastAPI\n"
+            "from fastapi.responses import FileResponse\n"
+            "from flask import send_file\n"
+            "app = FastAPI()\n"
+            "@app.get('/a')\n"
+            "def kw(p: str):\n"
+            "    open(file=p)\n"
+            "    FileResponse(path=p)\n"
+            "    send_file(path_or_file=p)\n"
+            "@app.get('/b')\n"
+            "def calls(p: str):\n"
+            "    os.stat(p)\n"
+            "    os.listdir(p)\n"
+            "    os.path.exists(p)\n"
+            "    os.makedirs(p)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [8, 9, 10, 13, 14, 15, 16])
 
 
 if __name__ == "__main__":

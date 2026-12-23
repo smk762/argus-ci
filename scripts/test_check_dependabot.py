@@ -72,6 +72,20 @@ updates:
         self.assertEqual(problems("version: 2\n"), [])
         self.assertEqual(problems("updates: []\n"), [])
 
+    def test_a_flow_updates_list_is_reported_not_passed(self):
+        entry = "{package-ecosystem: pip, directory: /, schedule: {interval: weekly}}"
+        for text in (
+            f"version: 2\nupdates: [{entry}]\n",
+            f"version: 2\nupdates: [\n  {entry},\n  {entry}\n]\n",
+            f"version: 2\n'updates': [ # both\n{entry}]\n",
+        ):
+            found = problems(text)
+            self.assertEqual(len(found), 1, text)
+            self.assertIn(":2: `updates:` is a flow list", found[0])
+        for text in ("version: 2\nupdates: []\n", "version: 2\nupdates: [\n]\n", "version: 2\nupdates:\n",
+                     "x: 'updates: [a]'\n"):
+            self.assertEqual(problems(text), [], text)
+
     def test_cli_on_the_mint_fixtures(self):
         before = FIXTURES / "argus-mint-112-before.yml"
         after = FIXTURES / "argus-mint-112-after.yml"
@@ -142,6 +156,22 @@ updates:
         code, depth = _scan("patterns: ['a',", 0)
         self.assertEqual(depth, 1)
         self.assertEqual(_scan("  'b # c',\t'd # e'] # note", depth), ("  'b # c',\t'd # e']", 0))
+
+    def test_a_flow_collection_dedented_below_updates_does_not_end_the_section(self):
+        text = (
+            "updates:\n"
+            "  - package-ecosystem: pip\n"
+            "    groups: {a: {patterns: [\n"
+            '"x",\n'
+            '"y"\n'
+            "]}}\n"
+            "    cooldown: {default-days: 7}\n"
+            "  - package-ecosystem: npm\n"
+            "    directory: /\n"
+        )
+        found = problems(text)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("npm", found[0])
 
     def test_multiline_quoted_scalars_do_not_break_updates_parsing(self):
         text = (

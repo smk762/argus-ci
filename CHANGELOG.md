@@ -30,10 +30,16 @@ the Release page does not resolve relative ones.
 - Suite rule `inter-path-join`: `is_within(root, p)` and the like clear only `p`, not the base it is held to, and
   `p.resolve().parent != d` clears `p` only when `d` is a directory by name (`root`, `*_dir`), a constant or a local
   assigned from a `.resolve()`, not another caller-supplied path.
+- Suite rule `unbounded-read` sees `await request.json()`, `await request.form()` and a `request.stream()` that is
+  joined or added up with no check in the loop, in a route handler, and a `Request` parameter under any name.
+- Suite rule `urllib-scheme-allowlist`: a scheme check counts only when it leaves (`raise`, `return`, `continue`,
+  `break`, `sys.exit`) ahead of the call, in the call's block or one around it, not anywhere in the function.
 
 ### Fixed
 
 - `python-ci.yml`'s type check fails when mypy exits 1 without naming a type error, instead of passing.
+- `suite-check.yml`'s ADR `decisions` job warns when it cannot read the pull request's current description (always so
+  in a private repo) and checks the one from the event, instead of doing so silently.
 
 ## [1.4.0] - 2026-12-21
 

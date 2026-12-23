@@ -135,7 +135,9 @@ class DecisionsBody(unittest.TestCase):
         self.assertEqual((r.returncode, body), (0, "as opened\n"), r.stderr)
         self.assertIn("::warning::", r.stdout)
         self.assertIn("HTTP 403", r.stdout)
-        self.assertIn("pull-requests: read", r.stdout)
+        self.assertIn("push a commit", r.stdout)
+        # suite-check.yml's own `permissions:` caps the token, so a caller's grant can't be the way out.
+        self.assertNotIn("grant", r.stdout)
 
 
 class Codeowners(unittest.TestCase):

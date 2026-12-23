@@ -161,10 +161,11 @@ jobs:
             exit 1
           fi
           # The body as it is now: the event's copy is frozen, so an edited body needs only a re-run. Reading it takes
-          # `pull-requests: read` in a private repo. This job can't ask for that itself: a called workflow that wants
-          # more than its caller grants doesn't start at all, for every caller. So a failed read says so.
+          # `pull-requests: read` in a private repo, which this job never has. A caller's grant stops at this workflow's
+          # own `permissions:`, and asking for it here would stop the workflow starting for every caller that doesn't
+          # grant it. So a failed read says so.
           if ! body=$(gh api "repos/$REPO/pulls/$PR_NUMBER" --jq '.body // ""' 2>"$RUNNER_TEMP/pr-body.err"); then
-            echo "::warning::Cannot read the pull request's current description ($(tr '\r\n' '  ' < "$RUNNER_TEMP/pr-body.err")). Checking it as it was when this run was triggered: an ADR line added since is not seen, and a re-run does not help. Push a commit, or grant the calling job 'pull-requests: read'."
+            echo "::warning::Cannot read the pull request's current description ($(tr '\r\n' '  ' < "$RUNNER_TEMP/pr-body.err")). Checking it as it was when this run was triggered: an ADR line added since is not seen. In a private repo a re-run fails the same way, so push a commit to have the current description checked. Otherwise, re-run the job."
             body=$EVENT_BODY
           fi
           printf '%s\n' "$body" > "$RUNNER_TEMP/pr-body.md"

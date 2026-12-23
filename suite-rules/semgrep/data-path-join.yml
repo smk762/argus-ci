@@ -4406,7 +4406,7 @@ rules:
                     comparison: str($X) == str($Z)
           - metavariable-regex:
               metavariable: $C
-              regex: '^(?:(?:.*\.)?[A-Z][A-Z0-9_]*|(?:.*\.)?\w*(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
+              regex: '^(?:(?:.*\.)?(?!(?:DIS|DENY|BLOCK|FORBID|BAN|REJECT|UN)[A-Z0-9_]*)[A-Z][A-Z0-9_]*|(?:.*\.)?(?!\w*(?i:deny|block|forbid|ban|reject|dis|un))(?:[a-z0-9_]+_)?(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
           - pattern: $X
       # The same, when the container is a function's own non-empty literal, not reassigned since.
       - patterns:
@@ -5097,11 +5097,25 @@ rules:
         patterns:
           - pattern-either:
               - pattern: open($P, ...)
+              - pattern: open(file=$P, ...)
               - pattern: io.open($P, ...)
+              - pattern: io.open(file=$P, ...)
               - pattern: open(Path($P), ...)
               - pattern: os.open($P, ...)
+              - pattern: os.open(path=$P, ...)
               - pattern: os.remove($P)
               - pattern: os.unlink($P)
+              - pattern: os.stat($P, ...)
+              - pattern: os.lstat($P, ...)
+              - pattern: os.listdir($P, ...)
+              - pattern: os.scandir($P, ...)
+              - pattern: os.mkdir($P, ...)
+              - pattern: os.makedirs($P, ...)
+              - pattern: os.rmdir($P, ...)
+              - pattern: os.path.exists($P)
+              - pattern: os.path.isfile($P)
+              - pattern: os.path.isdir($P)
+              - pattern: os.path.islink($P)
               - pattern: os.rename($P, ...)
               - pattern: os.rename($A, $P, ...)
               - pattern: os.replace($P, ...)
@@ -5109,8 +5123,11 @@ rules:
               - pattern: shutil.$FN($P, ...)
               - pattern: shutil.$FN($A, $P, ...)
               - pattern: FileResponse($P, ...)
+              - pattern: FileResponse(path=$P, ...)
               - pattern: send_file($P, ...)
+              - pattern: send_file(path_or_file=$P, ...)
               - pattern: send_from_directory($D, $P, ...)
+              - pattern: send_from_directory(..., path=$P, ...)
               - pattern: os.path.exists($P)
               - pattern: os.path.isfile($P)
               - pattern: os.path.isdir($P)

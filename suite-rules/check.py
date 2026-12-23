@@ -390,13 +390,18 @@ def fixtures(rules: list[Rule] | None = None) -> list[dict]:
     one-file rule is.
     """
     rules = rules if rules is not None else load_rules()[0]
+    fixtures_root = (HERE / "fixtures").resolve()
     out = []
     for r in rules:
-        d = HERE / "fixtures" / r.id
-        pos, neg = _fixture_files(d, "positive"), _fixture_files(d, "negative")
-        pos_dirs, neg_dirs = _fixture_dirs(d, "positive"), _fixture_dirs(d, "negative")
+        d = (fixtures_root / r.id).resolve()
         res = {"rule": r.id, "class": r.cls, "kind": r.kind, "tool": r.tool, "ok": False, "positive_hits": 0, "negative_hits": 0,
                "note": ""}
+        if not d.is_relative_to(fixtures_root) or d == fixtures_root:
+            res["note"] = f"invalid rule id outside fixtures root: {r.id}"
+            out.append(res)
+            continue
+        pos, neg = _fixture_files(d, "positive"), _fixture_files(d, "negative")
+        pos_dirs, neg_dirs = _fixture_dirs(d, "positive"), _fixture_dirs(d, "negative")
         if not (pos or pos_dirs) or not (neg or neg_dirs):
             res["note"] = "needs a positive and a negative fixture"
             out.append(res)
@@ -640,11 +645,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         base = read_baseline(Path(a.base_baseline)) if a.base_baseline else None
         head = read_baseline(root / a.baseline)
+        base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
+        head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
-    head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
     rep = compare(hits, head, base, base_rules,
                   head_rules if head_rules is not None else frozenset(), frozenset(r.id for r in rules))
     by_rule = {r.id: r for r in rules}

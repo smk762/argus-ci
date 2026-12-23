@@ -3,6 +3,7 @@ import ast
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -367,6 +368,14 @@ class Generate(unittest.TestCase):
         for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root"):
             self.assertTrue(predicate.match(name), name)
 
+    def test_allowlist_name_rejects_denylist_containers(self):
+        import re
+        rx = re.compile(_generate.ALLOWLIST_NAME)
+        for bad in ("DISALLOWED", "DENY_ALLOW_LIST", "BLOCKED", "FORBIDDEN_HOSTS", "disallowed_hosts", "unpermitted"):
+            self.assertIsNone(rx.match(bad), bad)
+        for good in ("ALLOWED", "ALLOWED_HOSTS", "allowed_hosts", "permitted", "settings.ALLOWED_HOSTS"):
+            self.assertIsNotNone(rx.match(good), good)
+
     def test_no_sanitizer_clears_a_value_without_a_check(self):
         san = _generate.SANITIZERS
         # A bare resolve(), an unguarded membership test or a bare commonpath() checks nothing.
@@ -643,7 +652,7 @@ class TokenCompare(unittest.TestCase):
     def regexes(self):
         import re
         text = (check.HERE / "semgrep" / "token-compare.yml").read_text()
-        found = re.findall(r"^\s+regex: '(.*)'$", text, re.MULTILINE)
+        found = re.findall(r"metavariable: \$[AB]\n\s+regex: '(.*)'$", text, re.MULTILINE)
         self.assertEqual(len(found), 2)
         self.assertEqual(found[0], found[1])  # $A and $B read one regex
         return re.compile(found[0])
@@ -663,9 +672,90 @@ class TokenCompare(unittest.TestCase):
             self.assertFalse(rx.match(name), name)
 
 
+class RuleExclusions(unittest.TestCase):
+    """What the two rules let pass, read from their regexes, so this holds without semgrep too."""
+
+    def regex(self, rule: str, metavariable: str) -> re.Pattern[str]:
+        text = (check.HERE / "semgrep" / f"{rule}.yml").read_text()
+        found = set(re.findall(rf"metavariable: {re.escape(metavariable)}\n\s+regex: '(.*)'$", text, re.MULTILINE))
+        self.assertEqual(len(found), 1, found)  # every use of it reads one regex
+        return re.compile(found.pop().replace("''", "'"))
+
+    def test_only_a_capitalised_member_of_a_token_module_is_a_lexer_constant(self):
+        module, member = self.regex("token-compare", "$M"), self.regex("token-compare", "$C")
+        for name in ("token", "tokenize"):
+            self.assertTrue(module.match(name), name)
+        for name in ("settings", "self", "access_token", "tokenizer", "Token", "tokens", "settings.tokens"):
+            self.assertFalse(module.match(name), name)
+        self.assertTrue(member.match("COMMENT"))
+        for name in ("value", "secret", "_raw"):
+            self.assertFalse(member.match(name), name)
+
+    def test_a_type_or_kind_is_compared_with_a_token_or_enum_constant(self):
+        rx = self.regex("token-compare", "$L")
+        for name in ("Token.COMMA", "lexer.Token.COMMA", "tokens.OP", "Token.Comment.Single", "TOKEN_COMMA",
+                     "lexer.TOKEN_COMMA", "AuthMethod.BEARER", "models.Credential.API_KEY"):
+            self.assertTrue(rx.match(name), name)
+        for name in ("api_token", "token.value", "API_TOKEN", "settings.API_TOKEN", "client_secret", "Settings.api_token"):
+            self.assertFalse(rx.match(name), name)
+
+    def test_only_http_and_https_are_a_scheme_allowlist(self):
+        rx = self.regex("urllib-scheme-allowlist", "$SCHEMES")
+        for ok in ('("http", "https")', "{'https', 'http'}", '["https"]', 'frozenset({"http", "https"})',
+                   "SCHEMES", "config.SCHEMES"):
+            self.assertTrue(rx.match(ok), ok)
+        for bad in ('("ftp",)', '("http", "https", "file")', '{"file"}', "()", 'frozenset({"data"})'):
+            self.assertFalse(rx.match(bad), bad)
+
+
 def _semgrep_available() -> bool:
     import shutil
     return bool(os.environ.get("SEMGREP")) or shutil.which("semgrep") is not None
+
+
+@unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+class ExclusionScan(unittest.TestCase):
+    """A positive fixture passes on one hit, so this counts the functions the rule reports in it."""
+
+    def hits(self, rule_id: str, fixture: str) -> int:
+        rule = next(r for r in check.load_rules()[0] if r.id == rule_id)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "mod.py").write_text((check.HERE / "fixtures" / rule_id / fixture).read_text())
+            return len(check.run_semgrep([rule], Path(d), []))
+
+    def test_every_function_in_the_new_positive_fixtures_is_a_hit(self):
+        self.assertEqual(self.hits("token-compare", "positive_type_and_token_fields.py"), 4)
+        self.assertEqual(self.hits("token-compare", "positive_token_constants.py"), 4)
+        self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_scheme_denylist.py"), 3)
+        self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_check_not_before.py"), 4)
+        self.assertEqual(self.hits("urllib-scheme-allowlist", "negative_check_before.py"), 0)
+
+    def test_unbounded_read_sees_every_whole_body_reader_of_a_route(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "unbounded-read")
+        head = "from fastapi import FastAPI, Request\n\napp = FastAPI()\n\n\n"
+        reads = ("await request.json()", "await request.form()", "await request.form(max_files=2)",
+                 "[c async for c in request.stream()]")
+        routes = [f'@app.post("/{n}")\nasync def r{n}(request: Request):\n    return {read}\n' for n, read in enumerate(reads)]
+        routes.append('@app.post("/named")\nasync def named(http_request: Request):\n    return await http_request.body()\n')
+        text = head + "\n\n".join(routes)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(text)
+            lines = sorted({h.line for h in check.run_semgrep([rule], Path(d), [])})
+        want = [n for n, line in enumerate(text.splitlines(), 1) if line.startswith("    return")]
+        self.assertEqual(lines, want)
+
+    def test_admin_fail_open_leaves_only_a_whole_opt_out_then_raise_alone(self):
+        self.assertEqual(self.hits("admin-fail-open", "negative.py"), 0)
+        rule = next(r for r in check.load_rules()[0] if r.id == "admin-fail-open")
+        text = (check.HERE / "fixtures" / "admin-fail-open" / "positive.py").read_text()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "mod.py").write_text(text)
+            lines = {h.line for h in check.run_semgrep([rule], Path(d), [])}
+        found = {f.name for f in ast.walk(ast.parse(text)) if isinstance(f, ast.FunctionDef)
+                 and any(f.lineno <= n <= f.end_lineno for n in lines)}
+        for name in ("check_caller", "open_before_the_opt_out", "open_after_the_opt_out", "open_in_the_else",
+                     "open_on_a_call_that_is_no_opt_out", "open_on_a_method_of_an_opt_out_object"):
+            self.assertIn(name, found)
 
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
@@ -964,6 +1054,120 @@ class PathAndTimeout(unittest.TestCase):
         timeout = run_mock.call_args.kwargs.get("timeout")
         self.assertIsInstance(timeout, (int, float))
         self.assertGreater(timeout, 0)
+
+    def test_fixtures_refuses_rule_id_escaping_fixtures_root(self):
+        for bad_id in ("../escape", "/tmp/evil"):
+            rule = check.Rule(
+                id=bad_id, cls="test", tool="ruff", severity="MEDIUM", message="desc", codes=("E",), kind="guard"
+            )
+            res = check.fixtures([rule])
+            self.assertEqual(len(res), 1)
+            self.assertFalse(res[0]["ok"])
+            self.assertIn("outside fixtures root", res[0]["note"])
+
+
+class Batch3Semgrep(unittest.TestCase):
+    def test_cortex_util_copy_ignores_unrelated_cortex_calls(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "cortex-util-copy")
+        code = (
+            "import argus_cortex\n"
+            "from datetime import datetime, timezone\n\n"
+            "def utc_now():\n"
+            "    argus_cortex.other()\n"
+            "    return datetime.now(timezone.utc)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual([h.line for h in hits], [4])
+
+    def test_url_validator_does_not_clear_taint_when_result_is_captured_or_branched(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-url-outbound")
+        code = (
+            "import requests\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n"
+            "@app.get('/a')\ndef captured(url: str):\n    ok = validate_url(url)\n    requests.get(url)\n\n"
+            "@app.get('/b')\ndef branched(url: str):\n    if validate_url(url):\n        pass\n    requests.get(url)\n\n"
+            "@app.get('/c')\ndef standalone(url: str):\n    validate_url(url)\n    requests.get(url)\n\n"
+            "@app.get('/d')\ndef returned(url: str):\n    requests.get(validate_url(url))\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [9, 15])
+
+    def test_disallowed_container_does_not_sanitize_path_body(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "from pathlib import Path\nfrom fastapi import FastAPI\n\n"
+            "app = FastAPI()\nROOT = Path('/srv')\nDISALLOWED = {'secret'}\nALLOWED = {'ok'}\n\n"
+            "@app.get('/bad')\ndef bad(name: str):\n    if name in DISALLOWED:\n        return open(ROOT / name).read()\n\n"
+            "@app.get('/good')\ndef good(name: str):\n    if name in ALLOWED:\n        return open(ROOT / name).read()\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual([h.line for h in hits], [12])
+
+    def test_malformed_baseline_in_baseline_rules_returns_usage_error(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "baseline.json").write_text('{"entries": []}', encoding="utf-8")
+            err = io.StringIO()
+            with mock.patch.object(check, "load_rules", return_value=([], {})), \
+                    mock.patch.object(check, "scan", return_value=[]), \
+                    mock.patch.object(check, "baseline_rules", side_effect=ValueError("bad rules")), \
+                    redirect_stderr(err):
+                code = check.main(["check", "--root", d, "--baseline", "baseline.json"])
+        self.assertEqual(code, 2)
+        self.assertIn("bad rules", err.getvalue())
+
+
+class Batch5Semgrep(unittest.TestCase):
+    def test_flask_request_sources_reach_outbound_url(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-url-outbound")
+        code = (
+            "import requests\n"
+            "def f(request):\n"
+            "    requests.get(request.json['url'])\n"
+            "    requests.get(request.data)\n"
+            "    requests.get(request.get_data())\n"
+            "    requests.get(request.full_path)\n"
+            "    requests.get(request.view_args['url'])\n"
+            "    requests.get(request.base_url)\n"
+            "    requests.get(request.host)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [3, 4, 5, 6, 7, 8, 9])
+
+    def test_path_sinks_cover_keyword_args_and_os_fs_calls(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "import os\n"
+            "from fastapi import FastAPI\n"
+            "from fastapi.responses import FileResponse\n"
+            "from flask import send_file\n"
+            "app = FastAPI()\n"
+            "@app.get('/a')\n"
+            "def kw(p: str):\n"
+            "    open(file=p)\n"
+            "    FileResponse(path=p)\n"
+            "    send_file(path_or_file=p)\n"
+            "@app.get('/b')\n"
+            "def calls(p: str):\n"
+            "    os.stat(p)\n"
+            "    os.listdir(p)\n"
+            "    os.path.exists(p)\n"
+            "    os.makedirs(p)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [8, 9, 10, 13, 14, 15, 16])
 
 
 if __name__ == "__main__":

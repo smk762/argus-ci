@@ -157,12 +157,51 @@ def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
     return "".join(out), unresolved
 
 
+def _split_words(rest: str) -> list[str]:
+    """Split *rest* on whitespace outside quotes, keeping quotes intact."""
+    words: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(rest):
+        ch = rest[i]
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(rest):
+            buf.append(rest[i : i + 2])
+            i += 2
+            continue
+        if quote == '"':
+            buf.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch.isspace():
+            if buf:
+                words.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        words.append("".join(buf))
+    return words
+
+
 def _assignments(rest: str, *, legacy: bool = False) -> list[tuple[str, str | None]]:
     """``ARG``/``ENV`` operands as ``(name, raw value or None)``: ``A=1 B="x y"``, ``A``, or ``ENV A 1``."""
-    try:
-        words = shlex.split(rest, posix=False)
-    except ValueError:
-        words = rest.split()
+    words = _split_words(rest)
     if legacy and words and "=" not in words[0] and len(words) > 1:
         return [(words[0], " ".join(words[1:]))]  # the legacy `ENV NAME value` form
     out: list[tuple[str, str | None]] = []
@@ -212,7 +251,22 @@ _HEREDOC_QUOTED = re.compile(r"""\s*(?:'([^'\s]+)'|"([^"\s]+)")""")
 _HEREDOC_WORD = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_<])")
 
 
-def _heredoc_openers(inst: str) -> list[tuple[str, bool]]:
+_DIRECTIVE = re.compile(r"^\s*#\s*([A-Za-z]+)\s*=\s*(.*)$")
+
+
+def _escape_char(lines: list[str]) -> str:
+    """The Dockerfile escape character from leading parser directives (``\\`` or `` ` ``)."""
+    for raw in lines:
+        m = _DIRECTIVE.match(raw)
+        if m is None:
+            break
+        if m.group(1).lower() == "escape":
+            val = m.group(2).strip()
+            return val if val in ("\\", "`") else "\\"
+    return "\\"
+
+
+def _heredoc_openers(inst: str, esc: str = "\\") -> list[tuple[str, bool]]:
     """``(delimiter, strip_tabs)`` for BuildKit heredocs opened by a ``RUN`` or ``COPY`` instruction."""
     parts = inst.split(None, 1)
     if len(parts) < 2 or parts[0].upper() not in ("RUN", "COPY"):
@@ -228,7 +282,7 @@ def _heredoc_openers(inst: str) -> list[tuple[str, bool]]:
                 quote = None
             i += 1
             continue
-        if ch == "\\" and i + 1 < len(body):
+        if ch == esc and i + 1 < len(body):
             i += 2
             continue
         if quote == '"':
@@ -267,19 +321,19 @@ def _heredoc_openers(inst: str) -> list[tuple[str, bool]]:
 
 
 def _logical(text: str) -> list[tuple[int, str]]:
-    """Instructions with ``\\`` continuations joined, each with its first line number.
+    """Instructions with escape continuations joined, each with its first line number.
 
     Docker splits on ``\\n`` and strips a trailing ``\\r``, so a continuation is joined across LF
     and CRLF while a lone ``\\r`` mid-line stays in the instruction. Comment and blank lines inside
     a continuation are dropped and do not end it. BuildKit heredoc bodies are skipped up to their
-    matching terminator.
+    matching terminator. A leading ``# escape=` `` parser directive switches the continuation char.
     """
+    raw_lines = [r[:-1] if r.endswith("\r") else r for r in text.split("\n")]
+    esc = _escape_char(raw_lines)
     out: list[tuple[int, str]] = []
     buf, start = "", 0
     heredocs: list[tuple[str, bool]] = []
-    for n, raw in enumerate(text.split("\n"), 1):
-        if raw.endswith("\r"):
-            raw = raw[:-1]
+    for n, raw in enumerate(raw_lines, 1):
         if heredocs:
             delim, strip_tabs = heredocs[0]
             if (raw.lstrip("\t") if strip_tabs else raw) == delim:
@@ -290,12 +344,12 @@ def _logical(text: str) -> list[tuple[int, str]]:
         code = _code(raw)
         if buf and not code.strip():
             continue  # Docker drops comment and blank lines inside a continuation; the instruction goes on
-        if code.endswith("\\"):
+        if code.endswith(esc):
             buf += code[:-1] + " "
             continue
         inst = (buf + code).strip()
         out.append((start, inst))
-        heredocs.extend(_heredoc_openers(inst))
+        heredocs.extend(_heredoc_openers(inst, esc))
         buf = ""
     if buf:
         out.append((start, buf.strip()))

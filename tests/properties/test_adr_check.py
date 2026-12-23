@@ -27,7 +27,7 @@ def adrs(draw) -> tuple[list[str], str]:
     lines = [f"status: accepted{draw(st.sampled_from(['', '  # accepted, or superseded']))}",
              f"date: {draw(st.dates()).isoformat()}",
              f"deciders: [{draw(st.sampled_from(['smk', 'smk, a bot', '"a, b"']))}]",
-             f"supersedes: {draw(numbers)}", f"superseded-by: {draw(numbers)}", "tags: [ci]"]
+             f"supersedes: {draw(numbers)}", "superseded-by: []", "tags: [ci]"]
     lines = draw(st.permutations(lines))
     return lines, f"\n# 0003. Use a thing\n\n{draw(body_text)}\n"
 

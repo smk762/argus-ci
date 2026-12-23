@@ -263,6 +263,22 @@ class PastMistakes(unittest.TestCase):
         self.assertIn("no USER after its FROM", found[0])
         self.assertEqual(problems_text("FROM python:3.12-slim\r\nUSER 1000\r\n", "D"), [])
 
+    def test_backtick_escape_directive_is_honoured(self):
+        swallowed = "# escape=`\nFROM python:3.12-slim\nRUN echo hi `\nUSER app\n"
+        self.assertIsNone(final_user(swallowed)[0])
+        self.assertIn("runs as root", " ".join(problems_text(swallowed, "D")))
+        valid = "# escape=`\nFROM python:3.12-slim\nRUN useradd -u 1000 app `\n && echo ok\nUSER app\n"
+        self.assertEqual(problems_text(valid, "D"), [])
+        late = "\n# escape=`\nFROM python:3.12-slim\nRUN echo hi `\nUSER app\n"
+        self.assertEqual(final_user(late)[0], "app")
+
+    def test_assignments_keep_quoted_spaces_together(self):
+        from check_dockerfile_user import _assignments
+
+        self.assertEqual(_assignments('A=1 B="x y"'), [("A", "1"), ("B", '"x y"')])
+        df = 'FROM debian\nENV LABEL="hello world" USER_NAME=app\nRUN useradd -u 1000 app\nUSER $USER_NAME\n'
+        self.assertEqual(problems_text(df, "D"), [])
+
     def test_heredoc_bodies_are_not_parsed_as_instructions(self):
         for text in (
             "FROM python:3.12-slim\nRUN <<EOF\nUSER app\nEOF\n",

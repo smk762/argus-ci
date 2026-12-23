@@ -164,6 +164,36 @@ class ImageLatest(unittest.TestCase):
             self.assertIn("not sure", found[0], enable)
             self.assertNotIn("dash check", found[0], enable)
 
+    def test_strip_comment_handles_apostrophes_and_escaped_quotes(self):
+        from check_image_latest import _strip_comment
+
+        self.assertEqual(_strip_comment("note: Don't break # comment"), "note: Don't break")
+        self.assertEqual(_strip_comment('title: "say \\"hi\\" # keep" # drop'), 'title: "say \\"hi\\" # keep"')
+        self.assertEqual(_strip_comment("title: 'it''s # keep' # drop"), "title: 'it''s # keep'")
+
+    def test_tag_triggered_only_matches_tags_under_push(self):
+        dispatch = (
+            "on:\n"
+            "  workflow_dispatch:\n"
+            "    inputs:\n"
+            "      tags:\n"
+            "        description: 'tags to build'\n"
+        )
+        self.assertFalse(tag_triggered(dispatch))
+        block = (
+            "on:\n"
+            "  push:\n"
+            "    branches:\n"
+            "      - main\n"
+            "    description: |\n"
+            "      tags:\n"
+            "        - 'v*'\n"
+        )
+        self.assertFalse(tag_triggered(block))
+        inline_dispatch = "on: {workflow_dispatch: {inputs: {tags: {type: string}}}}\n"
+        self.assertFalse(tag_triggered(inline_dispatch))
+        self.assertTrue(tag_triggered("on:\n  push:\n    tags:\n      - 'v*'\n"))
+
     def test_a_missing_path_fails(self):
         self.assertEqual(main(["check", str(FIXTURES / "no-such.yml")]), 2)
 

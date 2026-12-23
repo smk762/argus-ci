@@ -53,27 +53,110 @@ _FIX = (
 )
 
 
+_KEY_LINE = re.compile(r"""^(['"]?)([A-Za-z0-9_-]+)\1\s*:(.*)$""")
+_BLOCK_SCALAR = re.compile(r"""[|>][+-]?[1-9]?$""")
+
+
+def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
+    """Whether a quote or flow bracket at s[i] starts a YAML value (not a mid-word apostrophe)."""
+    while True:
+        before = s[:i].rstrip()
+        if not before:
+            return True
+        if before[-1] in "[{":
+            i = len(before) - 1
+            continue
+        if before[-1] == "-" and i > len(before):
+            prefix = before[:-1].rstrip()
+            if not prefix or (prefix[-1] == "-" and len(before) - 1 > len(prefix)):
+                i = len(before) - 1
+                continue
+            return False
+        return (before[-1] == "," and in_flow) or (before[-1] == ":" and i > len(before))
+
+
 def _strip_comment(line: str) -> str:
-    """Drop a trailing YAML comment. A ``#`` inside quotes stays."""
+    """Drop a trailing YAML comment. A ``#`` inside quotes stays; apostrophes in plain scalars do not open one."""
     out: list[str] = []
     quote: str | None = None
-    for i, ch in enumerate(line):
+    depth = 0
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote == '"' and ch == "\\":
+            out.append(line[i : i + 2])
+            i += 2
+            continue
+        if quote == "'" and ch == "'" and line[i + 1 : i + 2] == "'":
+            out.append("''")
+            i += 2
+            continue
         if quote:
             if ch == quote:
                 quote = None
-        elif ch in "\"'":
+        elif ch in "\"'" and _opens_scalar(line, i, depth > 0):
             quote = ch
+        elif ch in "[{" and _opens_scalar(line, i, depth > 0):
+            depth += 1
+        elif ch in "]}" and depth:
+            depth -= 1
         elif ch == "#" and (i == 0 or line[i - 1].isspace()):
             break
         out.append(ch)
+        i += 1
     return "".join(out).rstrip()
 
 
+def _inline_push_has_tags(rest: str) -> bool:
+    """True if an inline ``on:`` flow mapping defines ``tags:`` directly under ``push:``."""
+    m = re.search(r"""([{,]\s*)(['"]?)push\2\s*:\s*\{""", rest)
+    if m is None:
+        return False
+    start = m.end() - 1
+    depth = 0
+    quote: str | None = None
+    i = start
+    while i < len(rest):
+        ch = rest[i]
+        if quote == '"' and ch == "\\":
+            i += 2
+            continue
+        if quote == "'" and ch == "'" and rest[i + 1 : i + 2] == "'":
+            i += 2
+            continue
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in "\"'" and _opens_scalar(rest, i, True):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                inner = rest[start : i + 1]
+                return bool(_INLINE_TAGS_KEY.search(inner))
+        i += 1
+    return False
+
+
 def tag_triggered(text: str) -> bool:
-    """True when the workflow's ``on:`` block pushes tags (``tags:`` under ``on``)."""
+    """True when the workflow's ``on:`` block pushes tags (``tags:`` directly under ``on.push``)."""
     in_on = False
+    event_indent: int | None = None
+    current_event: str | None = None
+    push_child_indent: int | None = None
+    block_indent: int | None = None
     for raw in text.splitlines():
-        code = _strip_comment(raw.expandtabs(2))
+        expanded = raw.expandtabs(2)
+        if block_indent is not None:
+            if not expanded.strip():
+                continue
+            raw_indent = len(expanded) - len(expanded.lstrip(" "))
+            if raw_indent > block_indent:
+                continue
+            block_indent = None
+        code = _strip_comment(expanded)
         if not code.strip():
             continue
         indent = len(code) - len(code.lstrip(" "))
@@ -81,15 +164,33 @@ def tag_triggered(text: str) -> bool:
         if not in_on:
             match = _ON_KEY.match(stripped) if indent == 0 else None
             if match is None:
+                if _BLOCK_SCALAR.search(stripped):
+                    block_indent = indent
                 continue
             in_on = True
-            if _INLINE_TAGS_KEY.search(match.group(2)):
+            rest = match.group(2).strip()
+            if rest.startswith("{") and _inline_push_has_tags(rest):
                 return True
+            if rest and _BLOCK_SCALAR.search(rest):
+                block_indent = indent
             continue
         if indent <= 0:
             break
-        if _TAGS_KEY.match(stripped):
-            return True
+        if _BLOCK_SCALAR.search(stripped):
+            block_indent = indent
+        if event_indent is None or indent <= event_indent:
+            event_indent = indent
+            km = _KEY_LINE.match(stripped)
+            current_event = km.group(2) if km else None
+            push_child_indent = None
+            if current_event == "push" and km and _INLINE_TAGS_KEY.search(km.group(3)):
+                return True
+            continue
+        if current_event == "push":
+            if push_child_indent is None:
+                push_child_indent = indent
+            if indent == push_child_indent and _TAGS_KEY.match(stripped):
+                return True
     return False
 
 

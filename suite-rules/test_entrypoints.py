@@ -197,6 +197,29 @@ class Imports(unittest.TestCase):
         })
         self.assertEqual(hits, [])
 
+    def _ignoring_a_submodule(self, line: str) -> list[tuple[str, str]]:
+        return _repo({
+            "src/widget/__init__.py": "",
+            "src/widget/lib.py": line,
+            "src/widget/cli/__init__.py": "def main():\n    return 1\n",
+            "src/widget/cli/fmt.py": "VALUE = 1\n",
+            "src/widget/cli/run.py": "VALUE = 1\n",
+            ".importlinter": _contract("widget.lib", "widget.cli",
+                                       "ignore_imports =\n            widget.lib -> widget.cli.fmt"),
+        })
+
+    def test_ignoring_a_submodule_does_not_ignore_its_package(self):
+        lines = ("import widget.cli\n", "from widget import cli\n", "from widget.cli import main\n",
+                 "from .cli import main\n", "from widget.cli import fmt, main\n", "from widget.cli import run\n")
+        missed = [line for line in lines if len(self._ignoring_a_submodule(line)) != 1]
+        self.assertEqual(missed, [])
+
+    def test_every_way_to_import_the_ignored_submodule_is_ignored(self):
+        lines = ("import widget.cli.fmt\n", "from widget.cli import fmt\n", "from widget.cli.fmt import VALUE\n",
+                 "from .cli import fmt\n", "from .cli.fmt import VALUE\n")
+        reported = [line for line in lines if self._ignoring_a_submodule(line)]
+        self.assertEqual(reported, [])
+
     def test_a_flat_layout_uses_the_root_package(self):
         self.assertEqual(_repo({
             "widget/__init__.py": "",
@@ -204,6 +227,14 @@ class Imports(unittest.TestCase):
             "widget/cli.py": "",
             ".importlinter": _contract("widget.lib", "widget.cli"),
         }), [])
+        hits = _repo({
+            "widget/__init__.py": "",
+            "widget/lib.py": "import widget.cli\n",
+            "widget/cli.py": "",
+            ".importlinter": _contract("widget.lib", "widget.cli"),
+        })
+        self.assertEqual(len(hits), 1)
+        self.assertTrue(hits[0][0].endswith("widget/lib.py"), hits)
 
     def test_importing_a_name_called_server_is_not_the_module(self):
         self.assertEqual(_repo({
@@ -213,6 +244,45 @@ class Imports(unittest.TestCase):
             "src/widget/cli.py": "",
             ".importlinter": _contract("widget.lib\n            widget.helpers", "widget.cli"),
         }), [])
+
+    def test_broken_importlinter_in_flat_layout_is_reported(self):
+        hits = _repo({
+            "widget/__init__.py": "",
+            "widget/lib.py": "VALUE = 1\n",
+            "widget/cli.py": "",
+            ".importlinter": "[not-closed\n",
+        })
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][0], ".importlinter")
+
+    def test_layers_ghost_check_accepts_public_and_private_modules(self):
+        with tempfile.TemporaryDirectory() as d:
+            pkg_root = Path(d, "widget")
+            pkg_root.mkdir()
+            (pkg_root / "__init__.py").write_text("")
+            pkg = entrypoints.Package("widget", pkg_root)
+            pkg.public.add("widget.cli")
+            parser = entrypoints._parser(
+                "[importlinter:contract:entrypoints-on-top]\n"
+                "name = entry points on top\n"
+                "type = layers\n"
+                "containers =\n"
+                "    widget\n"
+                "layers =\n"
+                "    cli\n"
+            )
+            self.assertEqual(entrypoints._ghost_entry_problems(pkg, parser), [])
+
+    def test_silence_comment_does_not_match_rule_id_prefix(self):
+        for comment in ("# nosemgrep: entrypoints-on-top-extra", "# noqa: entrypoints-on-top.v2"):
+            with self.subTest(comment):
+                self.assertFalse(entrypoints._silenced([comment], "entrypoints-on-top", 1))
+        self.assertTrue(entrypoints._silenced(["# nosemgrep: entrypoints-on-top"], "entrypoints-on-top", 1))
+
+    def test_selected_normalises_dotdot_and_ignores_root_escape(self):
+        self.assertTrue(entrypoints._selected("pkg/mod.py", ["pkg/../pkg/mod.py"]))
+        self.assertTrue(entrypoints._selected("pkg/mod.py", ["./a/../pkg"]))
+        self.assertFalse(entrypoints._selected("pkg/mod.py", ["../outside/pkg"]))
 
 
 if __name__ == "__main__":

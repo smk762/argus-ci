@@ -544,6 +544,280 @@ class OracleTest(unittest.TestCase):
         )
         self.assertTrue(ipj.analyze_source(branch_src))
 
+    def test_silence_regex_does_not_match_rule_id_prefix_or_miss_trailing_dash(self):
+        self.assertFalse(ipj._silenced(["# nosemgrep: path-join-legacy"], "path-join", 1))
+        self.assertFalse(ipj._silenced(["# noqa: path-join.v2"], "path-join", 1))
+        self.assertTrue(ipj._silenced(["# nosemgrep: path-join"], "path-join", 1))
+        self.assertTrue(ipj._silenced(["# nosemgrep: foo-"], "foo-", 1))
+
+    def test_backslash_only_check_does_not_clear_posix_paths(self):
+        src = (
+            "def f(root, name):\n"
+            "    if '\\\\' in name or '..' in name:\n"
+            "        raise ValueError\n"
+            "    return (root / name).read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+
+    def test_nested_base_join_in_join_joinpath_and_path(self):
+        for expr in (
+            "os.path.join(os.path.join(root, name), 'f')",
+            "Path(Path(root, name), 'f')",
+            "(root / name).joinpath('f')",
+        ):
+            with self.subTest(expr=expr):
+                src = (
+                    "import os\nfrom pathlib import Path\n"
+                    f"def f(root, name):\n    open({expr})\n"
+                )
+                self.assertTrue(ipj.analyze_source(src))
+
+    def test_passthru_guard_detection_is_flow_sensitive(self):
+        src = (
+            "def pick(path, cond):\n"
+            "    if cond:\n"
+            "        return path\n"
+            "    if not is_within(path):\n"
+            "        raise ValueError\n"
+            "    return path\n"
+        )
+        fn = __import__("ast").parse(src).body[0]
+        self.assertEqual(ipj._fn_passthru_params(fn), {0})
+
+    def test_pass4_only_flags_the_class_method_actually_used_in_a_sink(self):
+        src = (
+            "class A:\n"
+            "    def build(self, root, name):\n"
+            "        return root / name\n"
+            "    def run(self, root, name):\n"
+            "        return self.build(root, name).read_text()\n"
+            "class B:\n"
+            "    def build(self, root, name):\n"
+            "        return root / name\n"
+        )
+        hits = ipj.analyze_source(src)
+        self.assertEqual([h.line for h in hits], [3])
+
+    def test_unreadable_file_emits_finding_instead_of_silent_skip(self):
+        with tempfile.TemporaryDirectory() as d:
+            bad = Path(d, "bad.py")
+            bad.write_bytes(b"\xff\xfe\x00invalid utf-8")
+            hits = ipj.scan(Path(d), [], (), "inter-path-join")
+        self.assertEqual(len(hits), 1)
+        self.assertEqual(hits[0][0], "bad.py")
+        self.assertIn("cannot read file", hits[0][2])
+
+    def test_multi_step_div_recurses_into_wrapped_and_call_joins(self):
+        for expr in (
+            "Path(root / name) / 'x'",
+            "str(root / name) / 'x'",
+            "root.joinpath(name) / 'x'",
+            "os.path.join(root, name) / 'x'",
+            "Path(root, name) / 'x'",
+        ):
+            with self.subTest(expr=expr):
+                src = (
+                    "import os\nfrom pathlib import Path\n"
+                    f"def f(root, name):\n    open({expr})\n"
+                )
+                self.assertEqual([h.line for h in ipj.analyze_source(src)], [4])
+
+    def test_comprehension_target_shadows_outer_tainted_name(self):
+        silent_const = (
+            "CONSTANT_DIRS = ('a', 'b')\n"
+            "def f(root, name):\n"
+            "    return [open(root / name) for name in CONSTANT_DIRS]\n"
+        )
+        silent_lit = (
+            "def f(root, name):\n"
+            "    return [open(root / name) for name in ('a', 'b')]\n"
+        )
+        still_fires = (
+            "def f(root, name):\n"
+            "    return [open(root / name) for _ in ('a',)]\n"
+        )
+        self.assertEqual(ipj.analyze_source(silent_const), [])
+        self.assertEqual(ipj.analyze_source(silent_lit), [])
+        self.assertEqual([h.line for h in ipj.analyze_source(still_fires)], [2])
+
+    def test_passthru_function_tracks_keyword_arguments(self):
+        src_kw = (
+            "def pick(base, name):\n"
+            "    return name\n"
+            "def f(root, filename):\n"
+            "    open(root / pick(root, name=filename))\n"
+        )
+        src_kwonly = (
+            "def pick_kw(*, name):\n"
+            "    return name\n"
+            "def f(root, filename):\n"
+            "    open(root / pick_kw(name=filename))\n"
+        )
+        src_posonly = (
+            "def pick_pos(name, /):\n"
+            "    return name\n"
+            "def f(root, filename):\n"
+            "    open(root / pick_pos('fixed', name=filename))\n"
+        )
+        self.assertEqual([h.line for h in ipj.analyze_source(src_kw)], [4])
+        self.assertEqual([h.line for h in ipj.analyze_source(src_kwonly)], [4])
+        self.assertEqual(ipj.analyze_source(src_posonly), [])
+
+    def test_taint_propagates_through_pathlib_div_operator(self):
+        src_div = (
+            "from pathlib import Path\n"
+            "def f(root, req):\n"
+            "    open(root / (Path('sub') / req['path']))\n"
+        )
+        src_join = (
+            "import os\nfrom pathlib import Path\n"
+            "def f(root, req):\n"
+            "    open(os.path.join(root, Path('sub') / req['path']))\n"
+        )
+        src_numeric = (
+            "def f(root, size):\n"
+            "    open(root / str(size / 1024))\n"
+        )
+        self.assertEqual([h.line for h in ipj.analyze_source(src_div)], [3])
+        self.assertEqual([h.line for h in ipj.analyze_source(src_join)], [4])
+        self.assertEqual(ipj.analyze_source(src_numeric), [])
+
+    def test_startswith_dot_requires_full_separator_check_not_is_absolute(self):
+        bad = (
+            "from pathlib import Path\n"
+            "def f(root, name):\n"
+            "    if Path(name).is_absolute() or name.startswith('.'):\n"
+            "        raise ValueError\n"
+            "    return (root / name).read_text()\n"
+        )
+        ok_sep = (
+            "def f(root, name):\n"
+            "    if '/' in name or name.startswith('.'):\n"
+            "        raise ValueError\n"
+            "    return (root / name).read_text()\n"
+        )
+        ok_abs_dotdot = (
+            "from pathlib import Path\n"
+            "def f(root, name):\n"
+            "    if Path(name).is_absolute() or '..' in Path(name).parts:\n"
+            "        raise ValueError\n"
+            "    return (root / name).read_text()\n"
+        )
+        self.assertEqual([h.line for h in ipj.analyze_source(bad)], [5])
+        self.assertEqual(ipj.analyze_source(ok_sep), [])
+        self.assertEqual(ipj.analyze_source(ok_abs_dotdot), [])
+
+    def test_a_containment_check_validates_the_path_not_its_base(self):
+        for check in (
+            "    if not is_within(name, rel):\n        raise ValueError\n",
+            "    if _escapes(name, rel):\n        raise ValueError\n",
+        ):
+            with self.subTest(check=check):
+                src = "def f(root, name, rel):\n" + check + "    return (root / {}).read_text()\n"
+                self.assertEqual(ipj.analyze_source(src.format("rel")), [])  # what was checked
+                self.assertTrue(ipj.analyze_source(src.format("name")))  # the base it was held to
+        # argus-mask faces.py: is_safe_name's second argument is the pattern the name must match.
+        self.assertEqual(ipj.analyze_source("def f(root, name):\n    if not is_safe_name(name, _FACE_ID):\n"
+                                            "        return False\n    return (root / name).is_dir()\n"), [])
+        positive = "def f(root, name, rel):\n    if inside(name, rel):\n        return (root / {}).read_text()\n"
+        self.assertEqual(ipj.analyze_source(positive.format("rel")), [])
+        self.assertTrue(ipj.analyze_source(positive.format("name")))
+
+    def test_a_parent_mismatch_counts_only_against_a_trusted_directory(self):
+        def hits(base: str, setup: str = "") -> list[ipj.Finding]:
+            return ipj.analyze_source(
+                f"def f(self, root, rel, target, settings):\n{setup}    p = (root / rel).resolve()\n"
+                f"    if p.parent != {base}:\n        raise ValueError\n    return p.read_text()\n")
+
+        for base in ("root", "root.resolve()", "Path(root)", "self.jobs_dir", "settings.data_dir.resolve()", "ROOT",
+                     "root / 'sub'", "Path.cwd()", "Path(__file__).parent"):
+            with self.subTest(base=base):
+                self.assertEqual(hits(base), [])
+        self.assertEqual(hits("here", "    here = root.resolve()\n"), [])
+        for base in ("target", "target.resolve()", "rel", "root / target", "pick(target)"):
+            with self.subTest(base=base):
+                self.assertTrue(hits(base))
+        self.assertTrue(hits("file_path", "    file_path = target.resolve()\n"))
+
+    def test_dict_unpacking_is_not_treated_as_constant_iterable(self):
+        for expr in ("{**name}", "{**name, 'k': 1}"):
+            with self.subTest(expr=expr):
+                src = (
+                    "def f(root, name):\n"
+                    f"    for filename in {expr}:\n"
+                    "        open(root / filename)\n"
+                )
+                self.assertEqual([h.line for h in ipj.analyze_source(src)], [3])
+
+    def test_dict_values_and_items_check_non_constant_values(self):
+        bad_values = (
+            "def f(root, name):\n"
+            "    for v in {'a': name}.values():\n"
+            "        open(root / v)\n"
+        )
+        bad_items = (
+            "def f(root, name):\n"
+            "    for k, v in {'a': name}.items():\n"
+            "        open(root / v)\n"
+        )
+        ok_keys = (
+            "def f(root, name):\n"
+            "    for k in {'a': name}:\n"
+            "        open(root / k)\n"
+        )
+        ok_const = (
+            "def f(root, name):\n"
+            "    for v in {'a': 'fixed'}.values():\n"
+            "        open(root / v)\n"
+        )
+        self.assertEqual([h.line for h in ipj.analyze_source(bad_values)], [3])
+        self.assertEqual([h.line for h in ipj.analyze_source(bad_items)], [3])
+        self.assertEqual(ipj.analyze_source(ok_keys), [])
+        self.assertEqual(ipj.analyze_source(ok_const), [])
+
+    def test_outside_root_requires_matching_root_in_neq(self):
+        bad = (
+            "from pathlib import Path\n"
+            "def f(root, name, other):\n"
+            "    p = (Path(root) / name).resolve()\n"
+            "    if root not in p.parents and p != other:\n"
+            "        raise ValueError\n"
+            "    return open(p)\n"
+        )
+        good = (
+            "from pathlib import Path\n"
+            "def f(root, name):\n"
+            "    p = (Path(root) / name).resolve()\n"
+            "    if root not in p.parents and p != root:\n"
+            "        raise ValueError\n"
+            "    return open(p)\n"
+        )
+        self.assertEqual(ipj._outside_root(ipj.ast.parse("root not in p.parents and p != other", mode="eval").body, {"p"}), None)
+        self.assertEqual(ipj._outside_root(ipj.ast.parse("root not in p.parents and p != root", mode="eval").body, {"p"}), "p")
+        self.assertEqual(ipj._outside_root(ipj.ast.parse("root not in p.parents and root != p", mode="eval").body, {"p"}), "p")
+        self.assertTrue(ipj.analyze_source(bad))
+        self.assertEqual(ipj.analyze_source(good), [])
+
+    def test_not_in_only_validates_against_allowlist_comparators(self):
+        for expr in ("x not in request.args", "x not in cache", "x not in DISALLOWED"):
+            with self.subTest(expr=expr):
+                test = ipj.ast.parse(expr, mode="eval").body
+                self.assertEqual(ipj._vars_validated_by_rejecting_if(test), set())
+        for expr in ("x not in ALLOWED", "x not in {'a', 'b'}", "x not in os.listdir(root)"):
+            with self.subTest(expr=expr):
+                test = ipj.ast.parse(expr, mode="eval").body
+                self.assertEqual(ipj._vars_validated_by_rejecting_if(test), {"x"})
+
+    def test_selected_files_deduplicates_symlinks_on_default_scan(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "real").mkdir()
+            target = root / "real" / "mod.py"
+            target.write_text("x = 1\n")
+            (root / "alias.py").symlink_to(target)
+            files = ipj._selected_files(root, [], ())
+            self.assertEqual(len(files), 1, files)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -23,6 +23,7 @@ grown baseline, 2 on a usage, mypy or git error.
 from __future__ import annotations
 
 import argparse
+import re
 import subprocess
 import sys
 from collections import defaultdict
@@ -52,21 +53,29 @@ def parse_baseline(text: str) -> set[str]:
     return entries
 
 
-def errors_by_file(output: str) -> dict[str, list[str]]:
-    """mypy's ``path:line[:col]: error: ...`` lines, by file. A note is not an error.
+_DIAG = re.compile(r"^(?P<path>.+?):\d+(?::\d+)*:\s*(?P<kind>error|note|warning):")
+_SUMMARY = re.compile(r"^(?:Success: no issues found\b|Found \d+ errors? in \d+ files?\b)")
 
-    An error line with no file (``error: ...`` about the invocation or the config) raises: it
-    means mypy did not check the tree, and passing would be failing open.
+
+def errors_by_file(output: str) -> dict[str, list[str]]:
+    """mypy's ``path:line[:col]: error: ...`` lines, by file. A note or warning is not an error.
+
+    Any non-empty line that is neither a file-scoped diagnostic nor a mypy summary raises: it
+    means mypy did not check the tree (config/CLI error or unexpected output), and passing would
+    be failing open.
     """
     found: dict[str, list[str]] = defaultdict(list)
     for line in output.splitlines():
-        if line.startswith("error:"):
-            raise ValueError(f"mypy did not check the tree: {line}")
-        head, sep, _ = line.partition(": error:")
-        if not sep:
+        stripped = line.strip()
+        if not stripped:
             continue
-        path = head.split(":", 1)[0]
-        found[normalize(path)].append(line)
+        if _SUMMARY.match(stripped):
+            continue
+        m = _DIAG.match(line)
+        if m is None:
+            raise ValueError(f"mypy did not check the tree: {line}")
+        if m.group("kind") == "error":
+            found[normalize(m.group("path"))].append(line)
     return dict(found)
 
 
@@ -105,8 +114,10 @@ def lint(root: Path, paths: list[str]) -> int:
             return 2
     base_file = root / BASELINE
     baseline = parse_baseline(base_file.read_text(encoding="utf-8")) if base_file.is_file() else set()
-    _code, output = run_mypy(root, paths)
+    code, output = run_mypy(root, paths)
     errors = errors_by_file(output)
+    if code and not errors:
+        raise ValueError(f"mypy exited {code} but reported no type error:\n{output}".rstrip())
     new, stale = judge(errors, baseline)
     if new:
         print(f"Type errors in {len({ln.split(':', 1)[0] for ln in new})} file(s) outside {BASELINE}:")

@@ -57,6 +57,13 @@ def sources() -> str:
         "          - pattern: await request.body()",
         "          - pattern: request.stream()",
         "          - pattern: request.get_json(...)",
+        "          - pattern: request.json",
+        "          - pattern: request.data",
+        "          - pattern: request.get_data(...)",
+        "          - pattern: request.base_url",
+        "          - pattern: request.full_path",
+        "          - pattern: request.host",
+        "          - pattern: request.view_args",
     ]
     return "\n".join(lines)
 
@@ -145,7 +152,11 @@ _NORMALISED = "\n          - metavariable-regex:\n              metavariable: $N
 # What `C` in `if X in C:` must look like for its body to count as checked: an UPPER_CASE constant
 # (`ALLOWED`, `settings.ALLOWED_HOSTS`), a name that says it is an allow-list (`allowed_hosts`, `permitted`), or a
 # literal container. A cache, a `seen` set or a list loaded at runtime holds whatever was put in it.
-ALLOWLIST_NAME = r"^(?:(?:.*\.)?[A-Z][A-Z0-9_]*|(?:.*\.)?\w*(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$"
+ALLOWLIST_NAME = (
+    r"^(?:(?:.*\.)?(?!(?:DIS|DENY|BLOCK|FORBID|BAN|REJECT|UN)[A-Z0-9_]*)[A-Z][A-Z0-9_]*"
+    r"|(?:.*\.)?(?!\w*(?i:deny|block|forbid|ban|reject|dis|un))(?:[a-z0-9_]+_)?(?i:allow|permit)\w*"
+    r"|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$"
+)
 
 # A local assigned a non-empty literal container (`models = {"a.glb": 1}`) in the same function, not reassigned
 # before the check. An empty or module-level container (`cache = {}`) is filled at runtime, so it is no allow-list.
@@ -256,11 +267,23 @@ WERKZEUG_SAFE_JOIN = ("werkzeug.utils.safe_join", "werkzeug.security.safe_join",
 
 _FS = "argus_cortex.fs"
 
-# The URL rule's validators, by name: a validator that raises on a bad value clears it from then on.
-_NAMED_VALIDATORS = """      # A validator that raises on a bad value clears it from then on.
+# The URL rule's validators, by name: by-side-effect clearing only applies to calls whose return value
+# is not captured or branched on (an expression statement or direct argument, not `ok = validate_url(url)`
+# or `if validate_url(url):`).
+_NAMED_VALIDATORS = """      # A validator call that raises on a bad value clears its argument from then on.
+      # Excluded when captured (`ok = validate_url(url)`), branched on (`if validate_url(url):`), or returned.
       - by-side-effect: true
         patterns:
           - pattern: $F(..., $X, ...)
+          - pattern-not-inside: $Y = $F(..., $X, ...)
+          - pattern-not-inside: '$Y: $T = $F(..., $X, ...)'
+          - pattern-not-inside: |
+              if $F(..., $X, ...):
+                  ...
+          - pattern-not-inside: |
+              if not $F(..., $X, ...):
+                  ...
+          - pattern-not-inside: return $F(..., $X, ...)
           - metavariable-regex:
               metavariable: $F
               regex: """ + RAISING_VALIDATOR + "\n" + "\n".join(
@@ -468,11 +491,25 @@ def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, ex
       # before touching the filesystem.
 """ + head + """          - pattern-either:
               - pattern: open($P, ...)
+              - pattern: open(file=$P, ...)
               - pattern: io.open($P, ...)
+              - pattern: io.open(file=$P, ...)
               - pattern: open(Path($P), ...)
               - pattern: os.open($P, ...)
+              - pattern: os.open(path=$P, ...)
               - pattern: os.remove($P)
               - pattern: os.unlink($P)
+              - pattern: os.stat($P, ...)
+              - pattern: os.lstat($P, ...)
+              - pattern: os.listdir($P, ...)
+              - pattern: os.scandir($P, ...)
+              - pattern: os.mkdir($P, ...)
+              - pattern: os.makedirs($P, ...)
+              - pattern: os.rmdir($P, ...)
+              - pattern: os.path.exists($P)
+              - pattern: os.path.isfile($P)
+              - pattern: os.path.isdir($P)
+              - pattern: os.path.islink($P)
               - pattern: os.rename($P, ...)
               - pattern: os.rename($A, $P, ...)
               - pattern: os.replace($P, ...)
@@ -480,8 +517,11 @@ def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, ex
               - pattern: shutil.$FN($P, ...)
               - pattern: shutil.$FN($A, $P, ...)
               - pattern: FileResponse($P, ...)
+              - pattern: FileResponse(path=$P, ...)
               - pattern: send_file($P, ...)
+              - pattern: send_file(path_or_file=$P, ...)
               - pattern: send_from_directory($D, $P, ...)
+              - pattern: send_from_directory(..., path=$P, ...)
 """ + ("              - pattern: Path($P).$M(...)\n" if any_path_method else "") + "".join(f"              - pattern: {e}\n" for e in extra) + """              - patterns:
                   - pattern: $P.$M(...)
                   - metavariable-regex:

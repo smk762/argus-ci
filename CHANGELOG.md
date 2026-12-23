@@ -14,6 +14,33 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Changed
+
+- Suite rule `token-compare` sees a secret compared with a `.type` or `.kind` attribute, or with a field of an object
+  named `token` (`provided == token.value`). Only lexer and enum constants are still left alone: `token.OP`,
+  and `Token.COMMA`, `TOKEN_COMMA` or `AuthMethod.BEARER` compared with a `.type` or `.kind`.
+- Suite rule `urllib-scheme-allowlist` no longer takes `scheme not in (...)` for a check when the literal collection
+  holds anything but `http` and `https`.
+- Suite rule `entrypoints-on-top`: an `ignore_imports` line for a submodule (`widget.lib -> widget.cli.fmt`) no longer
+  ignores an import of its package (`widget.cli`).
+- Suite rule `admin-fail-open` leaves alone an `if not <token>:` branch that holds only an `if opt_out():` that returns
+  and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
+  does not check what it allows.
+- The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
+- Suite rule `inter-path-join`: `is_within(root, p)` and the like clear only `p`, not the base it is held to, and
+  `p.resolve().parent != d` clears `p` only when `d` is a directory by name (`root`, `*_dir`), a constant or a local
+  assigned from a `.resolve()`, not another caller-supplied path.
+- Suite rule `unbounded-read` sees `await request.json()`, `await request.form()` and a `request.stream()` that is
+  joined or added up with no check in the loop, in a route handler, and a `Request` parameter under any name.
+- Suite rule `urllib-scheme-allowlist`: a scheme check counts only when it leaves (`raise`, `return`, `continue`,
+  `break`, `sys.exit`) ahead of the call, in the call's block or one around it, not anywhere in the function.
+
+### Fixed
+
+- `python-ci.yml`'s type check fails when mypy exits 1 without naming a type error, instead of passing.
+- `suite-check.yml`'s ADR `decisions` job warns when it cannot read the pull request's current description (always so
+  in a private repo) and checks the one from the event, instead of doing so silently.
+
 ## [1.4.0] - 2026-12-21
 
 ### Added

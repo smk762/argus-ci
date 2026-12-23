@@ -32,6 +32,7 @@ from __future__ import annotations
 import ast
 import configparser
 import os
+import posixpath
 import re
 from pathlib import Path, PurePosixPath
 
@@ -41,7 +42,7 @@ _SKIP = {"__pycache__", ".git"}
 
 
 def _silence(rule_id: str) -> re.Pattern[str]:
-    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}\b")
+    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}(?![\w.-])")
 
 
 def _silenced(lines: list[str], rule_id: str, *numbers: int) -> bool:
@@ -54,9 +55,11 @@ def _selected(rel: str, paths: list[str]) -> bool:
         return True
     rel = PurePosixPath(rel).as_posix()
     for raw in paths:
-        wanted = raw.strip().replace("\\", "/").removeprefix("./")
+        wanted = posixpath.normpath(raw.strip().replace("\\", "/").removeprefix("./"))
         if wanted in ("", "."):
             return True
+        if wanted == ".." or wanted.startswith("../"):
+            continue
         if rel == wanted or rel.startswith(wanted.rstrip("/") + "/"):
             return True
     return False
@@ -211,6 +214,29 @@ def _entry_import(pkg: Package, rel: PurePosixPath, node: ast.AST) -> str | None
     return None
 
 
+def _imports(pkg: Package, rel: PurePosixPath, node: ast.Import | ast.ImportFrom) -> list[str]:
+    """Every entry-point module the statement imports, named as import-linter names it.
+
+    ``from widget.cli import sub`` imports ``widget.cli.sub`` when that is a module, else ``widget.cli``.
+    """
+    if isinstance(node, ast.Import):
+        names = [alias.name.split(".") for alias in node.names]
+    else:
+        if node.level:
+            inner = _relative_parts(rel, node.level, node.module or "")
+            base = None if inner is None else [pkg.name, *inner]
+        else:
+            base = (node.module or "").split(".")
+        if base is None or base[0] != pkg.name:
+            return []
+        names = []
+        for alias in node.names:
+            path = pkg.root.joinpath(*base[1:], alias.name)
+            is_module = path.with_name(alias.name + ".py").is_file() or path.is_dir()
+            names.append([*base, alias.name] if is_module else base)
+    return [".".join(n) for n in names if len(n) >= 2 and n[0] == pkg.name and n[1] in pkg.entry_stems]
+
+
 def _ignored(importer: str, imported: str, ignores: list[tuple[str, str]]) -> bool:
     """An ``ignore_imports`` line covers this direct import, the way a contract baseline does.
 
@@ -218,7 +244,7 @@ def _ignored(importer: str, imported: str, ignores: list[tuple[str, str]]) -> bo
     """
     for left, right in ignores:
         importer_hit = importer == left or importer.startswith(left + ".")
-        imported_hit = imported == right or imported.startswith(right + ".") or right.startswith(imported + ".")
+        imported_hit = imported == right or imported.startswith(right + ".")
         if importer_hit and imported_hit:
             return True
     return False
@@ -435,7 +461,7 @@ def _import_hits(pkg: Package, root: Path, exclude: tuple[str, ...], ignores: li
                             break
                 elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0 and node.module.startswith(pkg.name + "."):
                     target = node.module
-                if _ignored(importer, target, ignores):
+                if all(_ignored(importer, name, ignores) for name in _imports(pkg, pure, node) or [target]):
                     continue
                 by_line.setdefault(node.lineno, target)
             for line, target in sorted(by_line.items()):
@@ -467,6 +493,10 @@ def _root_names(parser: configparser.ConfigParser | None) -> list[str]:
     return names
 
 
+def _module_exists(pkg: Package, name: str) -> bool:
+    return name in pkg.entries or name in pkg.public or name in pkg.private
+
+
 def _ghost_entry_problems(pkg: Package, parser: configparser.ConfigParser) -> list[str]:
     """A contract that names cli/server/__main__ before the file exists. import-linter errors on it.
 
@@ -480,7 +510,7 @@ def _ghost_entry_problems(pkg: Package, parser: configparser.ConfigParser) -> li
     if kind == "forbidden":
         for name in _items(parser.get(CONTRACT, "forbidden_modules", fallback="")):
             stem = name.split(".")[-1]
-            if stem in ENTRY_NAMES and name not in pkg.entries and name not in pkg.public and name not in pkg.private:
+            if stem in ENTRY_NAMES and not _module_exists(pkg, name):
                 ghosts.append(name)
     elif kind == "layers":
         containers = _items(parser.get(CONTRACT, "containers", fallback=""))
@@ -497,7 +527,7 @@ def _ghost_entry_problems(pkg: Package, parser: configparser.ConfigParser) -> li
                     continue
                 resolved = _resolve(container, name)
                 stem = resolved.split(".")[-1]
-                if stem in ENTRY_NAMES and resolved not in pkg.entries:
+                if stem in ENTRY_NAMES and not _module_exists(pkg, resolved):
                     ghosts.append(resolved)
     if not ghosts:
         return []
@@ -513,11 +543,11 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
     packages = _packages(root, _root_names(parser))
     interesting = {name: pkg for name, pkg in packages.items() if pkg.entries}
     has_contract = parser is not None and parser.has_section(CONTRACT)
-    if not interesting and not has_contract:
+    if not broken and not interesting and not has_contract:
         return []
     hits: list[tuple[str, int, str]] = []
     if broken:
-        hits.extend(_broken_config(root, paths, rule_id, interesting))
+        hits.extend(_broken_config(root, paths, rule_id))
         for pkg in interesting.values():
             for rel, line, detail in _import_hits(pkg, root, exclude, [], rule_id):
                 if _selected(rel, paths):
@@ -542,10 +572,7 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
     return hits
 
 
-def _broken_config(root: Path, paths: list[str], rule_id: str,
-                   packages: dict[str, Package]) -> list[tuple[str, int, str]]:
-    if not packages:
-        return []
+def _broken_config(root: Path, paths: list[str], rule_id: str) -> list[tuple[str, int, str]]:
     rel = ".importlinter"
     if not _selected(rel, paths):
         return []

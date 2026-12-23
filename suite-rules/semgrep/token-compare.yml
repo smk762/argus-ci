@@ -45,24 +45,39 @@ rules:
       - pattern-not: '"..." != $B'
       - pattern-not: $A == None
       - pattern-not: $A != None
-      # A token's type or kind compared with a constant is lexing, not a secret check (#114):
-      # `tok.type == tokenize.COMMENT`, `tok.kind == TokenKind.NAME`.
-      - pattern-not: $X.type == $Y
-      - pattern-not: $Y == $X.type
-      - pattern-not: $X.type != $Y
-      - pattern-not: $Y != $X.type
-      - pattern-not: $X.kind == $Y
-      - pattern-not: $Y == $X.kind
-      - pattern-not: $X.kind != $Y
-      - pattern-not: $Y != $X.kind
-      - pattern-not: $X == token.$C
-      - pattern-not: token.$C == $X
-      - pattern-not: $X != token.$C
-      - pattern-not: token.$C != $X
-      - pattern-not: $X == tokenize.$C
-      - pattern-not: tokenize.$C == $X
-      - pattern-not: $X != tokenize.$C
-      - pattern-not: tokenize.$C != $X
+      # A comparison with a lexer or enum constant is not a secret check (#114). Three shapes count:
+      #   * a capitalised member of the stdlib `token` or `tokenize` module, against anything: `kind == token.OP`.
+      #     `token.value` is a credential's field;
+      #   * a `.type`, `.kind` or `.exact_type` attribute against a constant named for tokens: `tok.type == Token.COMMA`,
+      #     `tok.type == TOKEN_COMMA`. Against anything else, `settings.tokens.ADMIN` is a credential;
+      #   * the same attribute against an upper-case member of a class, an enum: `auth.type == AuthMethod.BEARER`.
+      #     `settings.API_TOKEN` and a bare `API_TOKEN` are still secrets.
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: $X == $M.$C
+                - pattern: $M.$C == $X
+                - pattern: $X != $M.$C
+                - pattern: $M.$C != $X
+            - metavariable-regex:
+                metavariable: $M
+                regex: '^(?:token|tokenize)$'
+            - metavariable-regex:
+                metavariable: $C
+                regex: '^[A-Z]\w*$'
+      - pattern-not:
+          patterns:
+            - pattern-either:
+                - pattern: $X.$K == $L
+                - pattern: $L == $X.$K
+                - pattern: $X.$K != $L
+                - pattern: $L != $X.$K
+            - metavariable-regex:
+                metavariable: $K
+                regex: '^(?:type|kind|exact_type)$'
+            - metavariable-regex:
+                metavariable: $L
+                regex: '^(?:\w+\.)*(?:(?:[tT]okens?|tokenize)(?:\.[A-Z]\w*)+|TOKEN_[A-Z0-9_]+|[A-Z]\w*\.[A-Z][A-Z0-9_]*)$'
       # SQL filters compare in the database, not in Python.
       - pattern-not-inside: $Q.where(...)
       - pattern-not-inside: $Q.filter(...)

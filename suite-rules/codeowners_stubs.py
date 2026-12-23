@@ -119,7 +119,7 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
             regex += re.escape(ch)
     if escaped or in_class:
         raise ValueError(f"CODEOWNERS pattern cannot be read: {pattern}")
-    if directory:
+    if directory and not body.endswith("/**"):
         regex += "/"
     elif one_level:
         regex += r"\Z"

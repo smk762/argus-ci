@@ -97,7 +97,18 @@ class Yaml(unittest.TestCase):
         self.assertEqual(decisions._strip_comment('title: "use \\"x\\" # not a comment"'),
                          'title: "use \\"x\\" # not a comment"')
         self.assertEqual(decisions._strip_comment("note: Don't vendor  # ports: [9]"), "note: Don't vendor")
-        self.assertNotIn(("note",), {p for p, _ in items})
+        self.assertNotIn(("ports",), {p for p, _ in items})
+        self.assertNotIn("9", {i for _, i in items})
+
+    def test_prose_dash_before_apostrophe_does_not_open_quote(self):
+        self.assertEqual(
+            decisions._strip_comment("title: Rework parser - 'tis simpler # comment"),
+            "title: Rework parser - 'tis simpler",
+        )
+        self.assertEqual(
+            decisions._strip_comment("  - 'a # b' # comment"),
+            "  - 'a # b'",
+        )
 
     def test_a_doubled_single_quote_does_not_end_the_scalar(self):
         self.assertEqual(decisions._strip_comment("    command: 'echo it''s # done'  # c"),
@@ -114,7 +125,7 @@ class Yaml(unittest.TestCase):
     def test_a_block_scalar_in_a_list_item_is_skipped(self):
         keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
         self.assertEqual(keys, {("steps",), ("steps", "run")})
-        self.assertEqual({i for _, i in items}, {"run: |"})
+        self.assertEqual({i for _, i in items}, set())
 
     def test_a_list_items_anchor_tag_or_block_indicator_is_not_its_value(self):
         _, items = decisions.yaml_entries("a:\n  - &first foo\n  - !!str bar\n  - >-\n    folded\n  - baz\n")
@@ -211,10 +222,22 @@ class All(unittest.TestCase):
         self.assertEqual(decisions.public_api("src/pkg/mod.py", old, new),
                          ["src/pkg/mod.py: removes `b` from `pkg.mod.__all__`"])
 
+    def test_removing_the_whole_all_is_reported_but_an_unreadable_one_is_not(self):
+        old = '__all__ = ["a", "b"]\n'
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", old, "a = 1\n"),
+                         ["src/pkg/mod.py: removes `pkg.mod.__all__`"])
+        for new in ("__all__ = names()\n", "from ._impl import __all__\n", "def broken(:\n"):
+            with self.subTest(new):
+                self.assertEqual(decisions.public_api("src/pkg/mod.py", old, new), [])
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", "__all__ = []\n", "a = 1\n"), [])
+
     def test_a_non_list_all_is_unknown(self):
         for src in ("__all__ = None\n", "__all__ = 5\n", '__all__ = ("name")\n', "__all__ = {[1]}\n"):
             with self.subTest(src):
                 self.assertIsNone(decisions._all(src))
+
+    def test_a_non_literal_reassignment_makes_all_unknown(self):
+        self.assertIsNone(decisions._all('__all__ = ["a"]\n__all__ = _build()\n'))
 
 
 class Nevers(unittest.TestCase):

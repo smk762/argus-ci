@@ -171,14 +171,31 @@ rules:
           - pattern: await request.body()
           - pattern: request.stream()
           - pattern: request.get_json(...)
+          - pattern: request.json
+          - pattern: request.data
+          - pattern: request.get_data(...)
+          - pattern: request.base_url
+          - pattern: request.full_path
+          - pattern: request.host
+          - pattern: request.view_args
     pattern-sanitizers:
       - pattern: int(...)
       - pattern: float(...)
       # basename('..') and Path('..').name are '..', so neither confines a path.
-      # A validator that raises on a bad value clears it from then on.
+      # A validator call that raises on a bad value clears its argument from then on.
+      # Excluded when captured (`ok = validate_url(url)`), branched on (`if validate_url(url):`), or returned.
       - by-side-effect: true
         patterns:
           - pattern: $F(..., $X, ...)
+          - pattern-not-inside: $Y = $F(..., $X, ...)
+          - pattern-not-inside: '$Y: $T = $F(..., $X, ...)'
+          - pattern-not-inside: |
+              if $F(..., $X, ...):
+                  ...
+          - pattern-not-inside: |
+              if not $F(..., $X, ...):
+                  ...
+          - pattern-not-inside: return $F(..., $X, ...)
           - metavariable-regex:
               metavariable: $F
               regex: ^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|resolve_under\w*|\w+_or_404)$
@@ -4035,7 +4052,7 @@ rules:
                     comparison: str($X) == str($Z)
           - metavariable-regex:
               metavariable: $C
-              regex: '^(?:(?:.*\.)?[A-Z][A-Z0-9_]*|(?:.*\.)?\w*(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
+              regex: '^(?:(?:.*\.)?(?!(?:DIS|DENY|BLOCK|FORBID|BAN|REJECT|UN)[A-Z0-9_]*)[A-Z][A-Z0-9_]*|(?:.*\.)?(?!\w*(?i:deny|block|forbid|ban|reject|dis|un))(?:[a-z0-9_]+_)?(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
           - pattern: $X
       # The same, when the container is a function's own non-empty literal, not reassigned since.
       - patterns:

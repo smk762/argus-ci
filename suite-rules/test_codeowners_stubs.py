@@ -41,6 +41,10 @@ class Patterns(unittest.TestCase):
         self.assertTrue(directory.matches(MDC))
         self.assertTrue(one_level.matches(MDC))
         self.assertFalse(one_level.matches(".cursor/rules/extra/other.mdc"))
+        glob_dir = codeowners_stubs.parse_codeowners("docs/**/ @smk762\n")[0]
+        self.assertTrue(glob_dir.matches("docs/readme.md"))
+        self.assertTrue(glob_dir.matches("docs/a/b.py"))
+        self.assertFalse(glob_dir.matches("docs-other/readme.md"))
 
     def test_a_comment_and_a_bare_word_are_not_owners(self):
         self.assertEqual(codeowners_stubs.parse_codeowners("# /AGENTS.md @smk762\n").__len__(), 0)

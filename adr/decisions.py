@@ -13,7 +13,7 @@ The triggers, read from the diff between REF and HEAD (this list is their only s
     number goes up. Within a list (`oneOf` branches) a major counts as bumped when it goes away and a higher one is
     there; a branch added beside the old ones, or the branches reordered, is not a bump;
   * a public module removed under `src/` (no path part starting with `_`), or a name removed from a module's
-    `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
+    `__all__`, or the whole `__all__` removed. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
     which argus-realms imports) adding a public module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
     ADR-0002), so adding one is a refactor, not a decision;
   * a "Must never happen" statement removed or reworded: a row of the root CLAUDE.md's "Must never happen" table, or
@@ -61,15 +61,22 @@ _KEY = re.compile(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s"'#:]|:(?=\S))(?
 
 def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
     """Whether a quote (or a flow collection's bracket) at s[i] starts a value: after `key: `, `- `, `[`, `{`, or a
-    `,` inside a flow collection (*in_flow*); not mid-word as the apostrophe in `Don't`. A `[` or `{` opens a flow
-    collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing."""
+    `,` inside a flow collection (*in_flow*); not mid-word as the apostrophe in `Don't` or after a prose dash. A `[`
+    or `{` opens a flow collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing."""
     while True:
         before = s[:i].rstrip()
         if not before:
             return True
-        if before[-1] not in "[{":
-            return (before[-1] == "," and in_flow) or (before[-1] in ":-" and i > len(before))
-        i = len(before) - 1  # the bracket: is it where a value starts?
+        if before[-1] in "[{":
+            i = len(before) - 1  # the bracket: is it where a value starts?
+            continue
+        if before[-1] == "-" and i > len(before):
+            prefix = before[:-1].rstrip()
+            if not prefix or (prefix[-1] == "-" and len(before) - 1 > len(prefix)):
+                i = len(before) - 1
+                continue
+            return False
+        return (before[-1] == "," and in_flow) or (before[-1] == ":" and i > len(before))
 
 
 def _strip_comment(s: str) -> str:
@@ -153,7 +160,8 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
         """Record each open item that a line at `indent` has backed out of (all of them for -1)."""
         while open_items and indent < open_items[-1][1]:
             parent, _, pairs = open_items.pop()
-            items.add((parent, ", ".join(sorted(pairs))))
+            if pairs:
+                items.add((parent, ", ".join(sorted(pairs))))
     for raw in text.split("\n"):
         line = _strip_comment(raw)
         if not line.strip():
@@ -190,7 +198,7 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             stack.pop()
         path = (*(k for _, k in stack), key)
         keys.add(path)
-        if open_items and indent == open_items[-1][1]:
+        if open_items and indent == open_items[-1][1] and rest[:1] not in ("|", ">"):
             open_items[-1][2].append(f"{key}: {_unquote(rest)}".rstrip())
         if rest.startswith("[") and rest.endswith("]"):
             items.update((path, item) for item in _flow_items(rest))
@@ -372,8 +380,8 @@ def _all(text: str | None) -> set[str] | None:
             if any(is_all(t) for t in targets) and node.value is not None:  # `__all__: list[str]` declares only
                 if (value := names(node.value)) is not None:
                     exports = value
-                elif exports is None:
-                    return None  # the first assignment isn't a literal: the export set is unknown
+                elif exports is None or not any(is_all(n) for n in ast.walk(node.value)):
+                    return None  # a non-literal replacement makes the export set unknown
         elif isinstance(node, ast.AugAssign) and is_all(node.target):
             if exports is None:
                 return None
@@ -400,6 +408,16 @@ by every stage; argus-atlas by argus-realms (`argus-atlas>=0.4.1,<0.5`, its chun
 another repo's pyproject depends on it."""
 
 
+def _has_no_all(text: str) -> bool:
+    """*text* parses and never mentions `__all__`. An `__all__` that can't be read is not a missing one."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    return not any((isinstance(n, ast.Name) and n.id == "__all__")
+                   or (isinstance(n, ast.alias) and "__all__" in (n.name, n.asname)) for n in ast.walk(tree))
+
+
 def public_api(path: str, old: str | None, new: str | None, *, library: bool = False) -> list[str]:
     module = _module(path)
     if module is None:
@@ -409,6 +427,8 @@ def public_api(path: str, old: str | None, new: str | None, *, library: bool = F
     if new is None:
         return [f"{path}: removes public module `{module}`"]
     before, after = _all(old), _all(new)
+    if before and after is None and _has_no_all(new):
+        return [f"{path}: removes `{module}.__all__`"]
     if before is None or after is None:
         return []
     return [f"{path}: removes `{name}` from `{module}.__all__`" for name in sorted(before - after)]

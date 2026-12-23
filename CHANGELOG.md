@@ -6,7 +6,10 @@ suite-check jobs and the composite actions.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A new or wider suite rule is not marked breaking, though it
 can fail a caller that has hits: a baseline takes a new rule's hits once
-([ADR-0005](docs/adr/0005-a-new-rules-hits-may-enter-a-baseline-once.md)).
+([ADR-0005](docs/adr/0005-a-new-rules-hits-may-enter-a-baseline-once.md)). A changed input default is not marked
+breaking either: a caller keeps working but behaves differently (`scripts/check_workflows.py` warns on one and fails
+only an input that is removed, retyped or newly required), and the entry under Changed says what a caller that
+relied on the old value must set.
 
 Before tagging `v1.MINOR.PATCH`, move the Unreleased notes under `## [1.MINOR.PATCH] - YYYY-MM-DD`: the tag's GitHub
 Release takes its notes from that section, and `release-tag.yml` fails without one. Links in a section are absolute, since
@@ -45,6 +48,8 @@ the Release page does not resolve relative ones.
 ### Fixed
 
 - `python-ci.yml`'s type check fails when mypy exits 1 without naming a type error, instead of passing.
+- `release-tag.yml` checks a release tag's `Bolt-Commit` digest as well as its `Bolt-Tree`: it verified with
+  `--tree-only`, which skips the commit digest ADR-0013 asks for. The job now fetches the tag's history to do it.
 - `suite-check.yml`'s image `latest` check finds a `push: {tags: ...}` trigger behind another inline event that has a
   `push` key of its own.
 - `suite-check.yml`'s ADR `decisions` job warns when it cannot read the pull request's current description (always so

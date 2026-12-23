@@ -227,6 +227,20 @@ class ReleaseNotes(unittest.TestCase):
         self.assertEqual(self.JOBS["github-release"]["needs"], "signed")
         self.assertEqual([n for n, j in self.JOBS.items() if "permissions" in j], ["github-release"])
 
+    def test_the_tag_is_verified_in_full_over_its_whole_history(self):
+        # `--tree-only` checks Bolt-Tree and skips Bolt-Commit. The full check reads the commit's ancestors, so
+        # the tag's history has to be fetched: git-bolt refuses a shallow clone.
+        steps = self.JOBS["signed"]["steps"]
+        verify = next(s["run"] for s in steps if s.get("name") == "git bolt verify tag")
+        self.assertIn('git bolt verify tag "$TAG"', verify)
+        self.assertNotIn("--tree-only", verify)
+        self.assertNotIn("--allow-unsigned", verify)
+        fetch = next(s["run"] for s in steps if s.get("name", "").startswith("Fetch the tag"))
+        self.assertIn("--unshallow", fetch)
+        self.assertNotIn("--depth", fetch)
+        self.assertLess(steps.index(next(s for s in steps if s.get("run") == fetch)),
+                        steps.index(next(s for s in steps if s.get("run") == verify)))
+
     def test_the_notes_are_that_versions_section(self):
         log = "# Changelog\n\n## [Unreleased]\n\n- next\n\n## [1.10.0] - 2026-01-02\n\n- ten\n\n## [1.1.0] - 2026-01-01\n\n- one\n"
         self.assertEqual(self.notes(log, "v1.10.0"), (0, "\n- ten\n\n"))

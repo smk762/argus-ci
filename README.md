@@ -165,7 +165,8 @@ passes when it does any of these:
 - gives a reason in its body: `no-adr: <reason>`. The reason is printed as a notice, so it's logged.
 
 Otherwise the job fails and lists the triggers. The job reads the PR body when it runs, so after editing
-the body, re-run the job. `adr/fixtures/decisions/` holds fixture PRs that should and shouldn't trip it.
+the body, re-run the job. In a private repo it can't read the current body (it warns), so push a commit
+instead. `adr/fixtures/decisions/` holds fixture PRs that should and shouldn't trip it.
 
 ## `docs-check.yml`
 
@@ -201,7 +202,8 @@ on:
 
 jobs:
   docs:
-    uses: smk762/argus-ci/.github/workflows/docs-check.yml@v1
+    # it gets a secret, so pin it (Versioning)
+    uses: smk762/argus-ci/.github/workflows/docs-check.yml@<sha> # v1.4.0
     with:
       cli-module: argus_curator.cli   # omit for a package without a CLI
       cli-name: argus-curator
@@ -601,7 +603,8 @@ jobs:
     concurrency: { group: "pages-${{ github.ref }}", cancel-in-progress: true }
     steps:
       - id: plan
-        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        # it gets the deploy token (Versioning)
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.4.0
         with:
           step: check
           prod-from: tag
@@ -612,7 +615,8 @@ jobs:
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}", persist-credentials: false }
       # ... the repo's own build, each step `if: steps.plan.outputs.go == 'true'` ...
       - if: steps.plan.outputs.go == 'true'
-        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        # it gets the deploy token (Versioning)
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.4.0
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
@@ -633,12 +637,12 @@ Sends a static site's pages to [IndexNow](https://www.indexnow.org/) (Bing, Yand
 deploy, so they are crawled without waiting for a sitemap read. Call it twice in the deploy job, gated like the upload:
 
 ```yaml
-      - uses: smk762/argus-ci/.github/actions/indexnow@v1
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.4.0
         with: { step: key, dir: web/out }           # before the upload: writes web/out/<key>.txt
 
       # ... wrangler pages deploy web/out ...
 
-      - uses: smk762/argus-ci/.github/actions/indexnow@v1
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.4.0
         with: { step: submit, dir: web/out, site: https://quarry.dragonhound.dev }
 ```
 
@@ -713,7 +717,9 @@ Callers pin a release by commit SHA, with the tag as a comment, and let Dependab
 uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.0.0
 ```
 
-`@v1` still works and follows every release. Either way, a reusable workflow reads its scripts
+`@v1` still works and follows every release, but don't use it in a job that passes argus-ci a secret or a deploy
+credential (`pages-deploy`, `docs-check` with `denylist`): `v1` moves, and whatever it moves to runs with that secret.
+Either way, a reusable workflow reads its scripts
 (`branch-rules/`, `adr/`, `import-contracts/`, the suite-rules catalogue) from the commit it was called at
 (`job.workflow_sha`), so a pinned caller never runs newer checks than its pin. Breaking changes to inputs get a new
 major (`v2.0.0`, then `v2`).

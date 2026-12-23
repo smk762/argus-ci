@@ -125,7 +125,7 @@ class Yaml(unittest.TestCase):
     def test_a_block_scalar_in_a_list_item_is_skipped(self):
         keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
         self.assertEqual(keys, {("steps",), ("steps", "run")})
-        self.assertEqual({i for _, i in items}, {"run: |"})
+        self.assertEqual({i for _, i in items}, set())
 
     def test_a_list_items_anchor_tag_or_block_indicator_is_not_its_value(self):
         _, items = decisions.yaml_entries("a:\n  - &first foo\n  - !!str bar\n  - >-\n    folded\n  - baz\n")

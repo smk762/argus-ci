@@ -584,6 +584,38 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(ipj.analyze_source(ok_sep), [])
         self.assertEqual(ipj.analyze_source(ok_abs_dotdot), [])
 
+    def test_a_containment_check_validates_the_path_not_its_base(self):
+        for check in (
+            "    if not is_within(name, rel):\n        raise ValueError\n",
+            "    if _escapes(name, rel):\n        raise ValueError\n",
+        ):
+            with self.subTest(check=check):
+                src = "def f(root, name, rel):\n" + check + "    return (root / {}).read_text()\n"
+                self.assertEqual(ipj.analyze_source(src.format("rel")), [])  # what was checked
+                self.assertTrue(ipj.analyze_source(src.format("name")))  # the base it was held to
+        # argus-mask faces.py: is_safe_name's second argument is the pattern the name must match.
+        self.assertEqual(ipj.analyze_source("def f(root, name):\n    if not is_safe_name(name, _FACE_ID):\n"
+                                            "        return False\n    return (root / name).is_dir()\n"), [])
+        positive = "def f(root, name, rel):\n    if inside(name, rel):\n        return (root / {}).read_text()\n"
+        self.assertEqual(ipj.analyze_source(positive.format("rel")), [])
+        self.assertTrue(ipj.analyze_source(positive.format("name")))
+
+    def test_a_parent_mismatch_counts_only_against_a_trusted_directory(self):
+        def hits(base: str, setup: str = "") -> list[ipj.Finding]:
+            return ipj.analyze_source(
+                f"def f(self, root, rel, target, settings):\n{setup}    p = (root / rel).resolve()\n"
+                f"    if p.parent != {base}:\n        raise ValueError\n    return p.read_text()\n")
+
+        for base in ("root", "root.resolve()", "Path(root)", "self.jobs_dir", "settings.data_dir.resolve()", "ROOT",
+                     "root / 'sub'", "Path.cwd()", "Path(__file__).parent"):
+            with self.subTest(base=base):
+                self.assertEqual(hits(base), [])
+        self.assertEqual(hits("here", "    here = root.resolve()\n"), [])
+        for base in ("target", "target.resolve()", "rel", "root / target", "pick(target)"):
+            with self.subTest(base=base):
+                self.assertTrue(hits(base))
+        self.assertTrue(hits("file_path", "    file_path = target.resolve()\n"))
+
     def test_dict_unpacking_is_not_treated_as_constant_iterable(self):
         for expr in ("{**name}", "{**name, 'k': 1}"):
             with self.subTest(expr=expr):

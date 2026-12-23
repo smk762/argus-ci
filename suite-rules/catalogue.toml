@@ -152,7 +152,7 @@ id = "unbounded-read"
 class = "unbounded_resource"
 tool = "semgrep"
 # ai-code-auditor#771: the helper-shaped part of unbounded_resource. Outside data read whole into memory without a
-# byte cap (await request.body() in a route handler, await upload.read() on an UploadFile, urlopen(...).read(),
+# byte cap (await request.body(), .json() or .form(), or a joined .stream(), in a route handler, await upload.read() on an UploadFile, urlopen(...).read(),
 # ZipFile.read(...) and TarFile.extractfile(...).read()). Moves callers onto argus_cortex.limits (read_body /
 # server.BodyCap, read_upload, read_response, read_member) or argus_cortex.net.fetch. A handler already behind BodyCap
 # or an operator-bounded stream takes a reasoned `# nosemgrep: unbounded-read`.

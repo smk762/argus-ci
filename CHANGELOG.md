@@ -27,6 +27,13 @@ the Release page does not resolve relative ones.
   and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
   does not check what it allows.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
+- The ADR `decisions` check names the ports of a new compose service, and reads `__all__ = __all__ + ["x"]` and
+  `[*__all__, "x"]` as adding `x`.
+- `suite-check.yml` reports a Dependabot `updates: [...]` flow list, which its cooldown check cannot read, and a
+  Dockerfile it cannot read, instead of passing the one and stopping at the other.
+- `python-ci.yml`'s type check says so when it runs with no base branch to compare with (a push), so its ratchet did not
+  run.
+- `actions/indexnow` leaves out a page with a `noindex` for one search engine's crawler (`googlebot`, `bingbot`).
 - Suite rule `inter-path-join`: `is_within(root, p)` and the like clear only `p`, not the base it is held to, and
   `p.resolve().parent != d` clears `p` only when `d` is a directory by name (`root`, `*_dir`), a constant or a local
   assigned from a `.resolve()`, not another caller-supplied path.
@@ -38,6 +45,8 @@ the Release page does not resolve relative ones.
 ### Fixed
 
 - `python-ci.yml`'s type check fails when mypy exits 1 without naming a type error, instead of passing.
+- `suite-check.yml`'s image `latest` check finds a `push: {tags: ...}` trigger behind another inline event that has a
+  `push` key of its own.
 - `suite-check.yml`'s ADR `decisions` job warns when it cannot read the pull request's current description (always so
   in a private repo) and checks the one from the event, instead of doing so silently.
 

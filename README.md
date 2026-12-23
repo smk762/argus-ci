@@ -654,7 +654,7 @@ deploy, so they are crawled without waiting for a sitemap read. Call it twice in
 | `key` | dragonhound.dev's key | Public by design: IndexNow checks `<site>/<key>.txt` |
 
 It sends every `.html` page in `dir` except 404 pages, `_`/`.` directories, fragments with no `<html>` and `noindex`
-pages, using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
+pages (`robots`, or one engine's crawler such as `googlebot` or `bingbot`), using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
 most once a day (an actions cache entry), and never fails the job: a refusal is a warning, retried next deploy.
 
 ## `branch-rules.yml`

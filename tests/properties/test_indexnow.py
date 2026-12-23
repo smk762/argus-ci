@@ -16,6 +16,9 @@ from support import load  # noqa: E402
 ix = load(".github/actions/indexnow/indexnow.py", "indexnow")
 
 
+ROBOTS = {"robots", "googlebot", "bingbot", "msnbot", "yandex", "yandexbot", "seznambot", "naverbot", "yeti"}
+
+
 class _Robots(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
@@ -23,7 +26,7 @@ class _Robots(HTMLParser):
 
     def handle_starttag(self, tag, attrs):  # noqa: ANN001 - HTMLParser's signature
         a = {k: v or "" for k, v in attrs}
-        if tag == "meta" and a.get("name", "").strip().lower() == "robots":
+        if tag == "meta" and a.get("name", "").strip().lower() in ROBOTS:
             self.noindex |= bool(set(re.split(r"[\s,]+", a.get("content", "").lower())) & {"noindex", "none"})
 
     handle_startendtag = handle_starttag
@@ -73,7 +76,7 @@ def attribute(name: str, value: str, quoting: str, entity: bool) -> str:
 
 @st.composite
 def meta_tags(draw) -> str:
-    attrs = [("name", draw(st.sampled_from(["robots", "ROBOTS", "Robots", " robots ", "googlebot", "viewport"]))),
+    attrs = [("name", draw(st.sampled_from(["robots", "ROBOTS", "Robots", " robots ", "googlebot", "BingBot", "viewport"]))),
              ("content", draw(content))]
     attrs += [(n, draw(extra_value)) for n in draw(st.lists(st.sampled_from(["data-x", "id", "lang", "class"]),
                                                              unique=True, max_size=2))]

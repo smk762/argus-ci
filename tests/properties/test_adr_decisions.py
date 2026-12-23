@@ -112,6 +112,8 @@ class Compose(unittest.TestCase):
             want = f"adds port `{port}` to service `{name}`"
         got = dec.compose("docker-compose.yml", compose_text(svcs), compose_text(new))
         self.assertIn(f"docker-compose.yml: {want}", got)
+        for port in set(new[name]) - set(svcs.get(name, [])):  # a new service's ports too
+            self.assertIn(f"docker-compose.yml: adds port `{port}` to service `{name}`", got)
 
     @given(services)
     def test_an_unchanged_file_never_triggers(self, svcs: dict[str, list[str]]) -> None:

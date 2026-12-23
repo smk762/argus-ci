@@ -111,7 +111,11 @@ _INLINE_PUSH_KEY = re.compile(r"""(['"]?)push\1\s*:\s*(?=\{)""")
 
 
 def _flow_end(text: str, start: int) -> int:
-    """The index just past the flow collection that opens at ``text[start]``, or ``len(text)`` when it stays open."""
+    """The index just past the flow collection that opens at ``text[start]``, or ``len(text)`` when it stays open.
+
+    Every unquoted bracket counts, with or without a space before it (``branches:[dev]``, ``&a {...}``): inside a flow
+    collection a plain scalar can't hold one.
+    """
     depth = 0
     quote: str | None = None
     i = start
@@ -128,7 +132,7 @@ def _flow_end(text: str, start: int) -> int:
                 quote = None
         elif ch in "\"'" and _opens_scalar(text, i, True):
             quote = ch
-        elif ch in "[{" and (i == start or _opens_scalar(text, i, True)):
+        elif ch in "[{":
             depth += 1
         elif ch in "]}":
             depth -= 1
@@ -174,7 +178,7 @@ def _inline_push_has_tags(rest: str) -> bool:
                     return True
                 i = end
                 continue
-        if ch in "[{" and _opens_scalar(rest, i, True):
+        if ch in "[{":
             i = _flow_end(rest, i)
             continue
         if ch in "\"'" and _opens_scalar(rest, i, True):

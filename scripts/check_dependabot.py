@@ -6,7 +6,8 @@ argus-mint#112, argus-handbook#62, argus-safelight#116, argus-survey#97 and argu
 each added a ``cooldown:`` block to every ``updates:`` entry so Dependabot waits before
 proposing it. This check fails an entry that still has none. ``cooldown`` has to be a mapping
 on the entry itself (a sibling of ``schedule``); a comment, a scalar, or a key nested under
-``schedule`` does not count. A repo with no ``.github/dependabot.yml`` (or ``.yaml``) has nothing to check;
+``schedule`` does not count. An ``updates:`` list in flow style (``[{...}]``) fails too: the check reads
+block style only, and must not pass entries it did not read. A repo with no ``.github/dependabot.yml`` (or ``.yaml``) has nothing to check;
 a path that does not exist is an error.
 
 Usage: check_dependabot.py [ROOT | FILE]
@@ -52,8 +53,13 @@ def _scan(line: str, depth: int) -> tuple[str, int]:
 
     Only inside a flow collection (a ``[`` or ``{`` where a node starts) do ``[``, ``{`` and ``,`` open a quote.
     """
+    code, depth, _ = _scan_state(line, depth)
+    return code, depth
+
+
+def _scan_state(line: str, depth: int, quote: str | None = None) -> tuple[str, int, str | None]:
+    """Like ``_scan``, also carrying an open single/double quote across lines."""
     out: list[str] = []
-    quote: str | None = None
     i = 0
     while i < len(line):
         ch = line[i]
@@ -78,7 +84,33 @@ def _scan(line: str, depth: int) -> tuple[str, int]:
             break
         out.append(ch)
         i += 1
-    return "".join(out).rstrip(), depth
+    return "".join(out).rstrip(), depth, quote
+
+
+_FLOW_UPDATES = re.compile(r"""^(['"]?)updates\1\s*:\s*(?:[&!]\S*\s+)*(\[.*)$""")
+
+
+def _flow_updates(text: str) -> int | None:
+    """The 1-based line of a top-level ``updates: [...]`` in flow style that holds an entry, or None.
+
+    ``_entries`` reads block style only, so its empty answer for such a list means "not read", not "no entries".
+    """
+    lines = text.splitlines()
+    depth, quote = 0, None
+    for i, raw in enumerate(lines):
+        nested = depth > 0 or quote is not None
+        code, depth, quote = _scan_state(raw.expandtabs(2), depth, quote)
+        found = None if nested else _FLOW_UPDATES.match(code)
+        if found is None:
+            continue
+        held = found.group(2)[1:]
+        for more in lines[i + 1 :]:
+            if depth == 0 and quote is None:
+                break
+            code, depth, quote = _scan_state(more.expandtabs(2), depth, quote)
+            held += code
+        return None if held.strip().startswith("]") else i + 1
+    return None
 
 
 def _is_item(text: str) -> bool:
@@ -92,9 +124,11 @@ def _entries(text: str) -> list[tuple[int, list[tuple[int, int, str]]]]:
     start: int | None = None
     base = 0
     depth = 0  # a flow collection can go on over several lines
+    quote: str | None = None
     for i, raw in enumerate(lines):
-        code, depth = _scan(raw.expandtabs(2), depth)
-        if not code.strip():
+        prev_quote, prev_depth = quote, depth
+        code, depth, quote = _scan_state(raw.expandtabs(2), depth, quote)
+        if prev_quote is not None or prev_depth > 0 or not code.strip():
             continue
         indent = len(code) - len(code.lstrip(" "))
         if code.strip() == "updates:" or code.strip().startswith("updates:"):
@@ -104,7 +138,11 @@ def _entries(text: str) -> list[tuple[int, list[tuple[int, int, str]]]]:
         return []
     body: list[tuple[int, int | None, str]] = []
     for i in range(start + 1, len(lines)):
-        code, depth = _scan(lines[i].expandtabs(2), depth)
+        prev_quote, prev_depth = quote, depth
+        code, depth, quote = _scan_state(lines[i].expandtabs(2), depth, quote)
+        if prev_quote is not None or prev_depth > 0:
+            body.append((i + 1, None, ""))
+            continue
         if not code.strip():
             body.append((i + 1, None, ""))
             continue
@@ -173,6 +211,10 @@ def _ecosystem(entry: list[tuple[int, int, str]]) -> str:
 def problems(text: str, path: str = ".github/dependabot.yml") -> list[str]:
     """One message per update entry that has no ``cooldown:`` block."""
     out = []
+    flow = _flow_updates(text)
+    if flow is not None:
+        out.append(f"{path}:{flow}: `updates:` is a flow list (`[...]`), which this check cannot read; "
+                   "write each entry in block style (`- package-ecosystem: ...`)")
     for lineno, entry in _entries(text):
         if not _has_cooldown(entry):
             out.append(f"{path}:{lineno}: update entry `{_ecosystem(entry)}` has no `cooldown:` block")

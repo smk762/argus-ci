@@ -19,7 +19,9 @@ rules:
         - "conftest.py"
         - "src/argus_cortex/limits.py"
     pattern-either:
-      # 1. Unbounded request body in a route handler
+      # 1. Unbounded request body in a route handler: body(), json() and form() each read all of it, and so does a
+      # stream() that is joined, or added up in a loop with no `if` to stop it. The receiver is a parameter annotated
+      # Request, whatever its name, or one named request / req. (`def` covers `async def`, see 2.)
       - patterns:
           - pattern-inside: |
               @$APP.$METHOD(...)
@@ -28,10 +30,50 @@ rules:
           - metavariable-regex:
               metavariable: $METHOD
               regex: ^(post|put|patch|delete|api_route|route)$
-          - pattern: await $REQ.body()
-          - metavariable-regex:
-              metavariable: $REQ
-              regex: ^(request|req)$
+          - pattern-either:
+              - pattern: await $REQ.body()
+              - pattern: await $REQ.json()
+              - pattern: await $REQ.form(...)
+              - patterns:
+                  - pattern: $REQ.stream()
+                  - pattern-either:
+                      - pattern-inside: "[$E async for $C in $REQ.stream()]"
+                      - pattern-inside: "[$E async for $C in $REQ.stream() if $COND]"
+              - patterns:
+                  - pattern: $REQ.stream()
+                  - pattern-either:
+                      - pattern-inside: |
+                          async for $C in $REQ.stream():
+                            ...
+                            $B += $C
+                      - pattern-inside: |
+                          async for $C in $REQ.stream():
+                            ...
+                            $B.extend($C)
+                      - pattern-inside: |
+                          async for $C in $REQ.stream():
+                            ...
+                            $B.append($C)
+                  - pattern-not-inside: |
+                      async for $C in $REQ.stream():
+                        ...
+                        if $COND:
+                          ...
+                        ...
+          - pattern-either:
+              - patterns:
+                  - pattern-inside: |
+                      def $FUNC(...):
+                        ...
+                  - metavariable-regex:
+                      metavariable: $REQ
+                      regex: ^(request|req)$
+              - pattern-inside: |
+                  def $FUNC(..., $REQ: Request, ...):
+                    ...
+              - pattern-inside: |
+                  def $FUNC(..., $REQ: $MOD.Request, ...):
+                    ...
       # 2. Unbounded UploadFile.read() with no size cap
       - patterns:
           - pattern: await $U.read()

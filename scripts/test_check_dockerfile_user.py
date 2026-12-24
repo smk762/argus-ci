@@ -1,4 +1,5 @@
 """check_dockerfile_user.py: the final stage is not root (argus-assay#87, argus-cull#157)."""
+import os
 import sys
 import tempfile
 import unittest
@@ -33,15 +34,23 @@ class FinalStage(unittest.TestCase):
         self.assertTrue(problems_text("FROM python:3.12-slim\nUSER root\n", "D"))
         self.assertEqual(problems_text("FROM python:3.12-slim\nUSER 1000:1000\n", "D"), [])
 
-    def test_official_postgres_is_not_treated_as_root(self):
-        # argus-realms db/Dockerfile on dev: FROM postgres:16-bookworm, no USER. The official
-        # image runs as postgres. A later USER root still fails, and a non-library copy does not pass.
+    def test_official_postgres_is_an_explicit_nonroot_allowlist(self):
+        # argus-realms db/Dockerfile on dev: FROM postgres:16-bookworm, no USER. The official image
+        # starts as root and its entrypoint drops to postgres; `_NONROOT_OFFICIAL` is the allowlist
+        # that credits that drop. A later USER root still fails, and a non-library copy does not pass.
         text = (FIXTURES / "argus-realms-db.Dockerfile").read_text(encoding="utf-8")
         self.assertEqual(final_user(text)[0], "postgres")
         self.assertEqual(problems_text(text, "db/Dockerfile"), [])
         self.assertEqual(final_user("FROM docker.io/library/postgres:16-bookworm\n")[0], "postgres")
         self.assertTrue(problems_text("FROM postgres:16-bookworm\nUSER root\n", "D"))
         self.assertTrue(problems_text("FROM ghcr.io/example/postgres:16\n", "D"))
+        src = Path(__file__).resolve().parent.joinpath("check_dockerfile_user.py").read_text(encoding="utf-8")
+        self.assertIn("entrypoint drops to", src)
+
+    def test_postgres_allowlist_docstring_says_the_image_starts_as_root(self):
+        src = Path(__file__).resolve().parent.joinpath("check_dockerfile_user.py").read_text(encoding="utf-8")
+        self.assertIn("starts as root", src)
+        self.assertIn("entrypoint drops to", src)
 
     def test_a_user_before_an_external_from_does_not_count(self):
         text = "FROM node:22-alpine AS build\nUSER node\nFROM node:22-alpine\nCMD [\"npm\", \"start\"]\n"
@@ -254,6 +263,155 @@ class PastMistakes(unittest.TestCase):
         self.assertEqual(problems_text(text, "D"), [])
         joined = [line for _, line in _logical(text) if line.upper().startswith("RUN")]
         self.assertEqual(joined[1], "RUN a    && b")
+
+    def test_lone_cr_is_not_a_line_break(self):
+        text = "FROM python:3.12-slim\nRUN true \rUSER app\n"
+        self.assertIsNone(final_user(text)[0])
+        found = problems_text(text, "D")
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("no USER after its FROM", found[0])
+        self.assertEqual(problems_text("FROM python:3.12-slim\r\nUSER 1000\r\n", "D"), [])
+
+    def test_an_unreadable_dockerfile_is_a_problem_and_does_not_stop_the_scan(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("a", "b", "z"):
+                (root / name).mkdir()
+            (root / "a" / "Dockerfile").symlink_to(root / "nowhere")
+            os.mkfifo(root / "b" / "Dockerfile")  # reading one would block
+            (root / "z" / "Dockerfile").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+            found = problems_tree(root)
+            self.assertEqual(len(found), 3, found)
+            self.assertIn("a/Dockerfile:1: cannot be read", found[0])
+            self.assertIn("b/Dockerfile:1: cannot be read", found[1])
+            self.assertIn("no USER", found[2])
+            self.assertEqual(main(["check", tmp]), 1)
+
+    def test_a_dockerfile_that_fails_to_open_is_a_problem(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "Dockerfile").write_text("FROM x\n", encoding="utf-8")
+            with mock.patch.object(Path, "read_text", side_effect=PermissionError(13, "Permission denied")):
+                found = problems_tree(Path(tmp))
+            self.assertEqual(len(found), 1, found)
+            self.assertIn("cannot be read: Permission denied", found[0])
+
+    def test_backtick_escape_directive_is_honoured(self):
+        swallowed = "# escape=`\nFROM python:3.12-slim\nRUN echo hi `\nUSER app\n"
+        self.assertIsNone(final_user(swallowed)[0])
+        self.assertIn("runs as root", " ".join(problems_text(swallowed, "D")))
+        valid = "# escape=`\nFROM python:3.12-slim\nRUN useradd -u 1000 app `\n && echo ok\nUSER app\n"
+        self.assertEqual(problems_text(valid, "D"), [])
+        late = "\n# escape=`\nFROM python:3.12-slim\nRUN echo hi `\nUSER app\n"
+        self.assertEqual(final_user(late)[0], "app")
+
+    def test_assignments_keep_quoted_spaces_together(self):
+        from check_dockerfile_user import _assignments
+
+        self.assertEqual(_assignments('A=1 B="x y"'), [("A", "1"), ("B", '"x y"')])
+        df = 'FROM debian\nENV LABEL="hello world" USER_NAME=app\nRUN useradd -u 1000 app\nUSER $USER_NAME\n'
+        self.assertEqual(problems_text(df, "D"), [])
+
+    def test_heredoc_bodies_are_not_parsed_as_instructions(self):
+        for text in (
+            "FROM python:3.12-slim\nRUN <<EOF\nUSER app\nEOF\n",
+            "FROM python:3.12-slim\nCOPY <<'EOF' /etc/conf\nUSER 1000\nEOF\n",
+            "FROM python:3.12-slim\nRUN <<-EOF\n\tUSER 1000\n\tEOF\n",
+            "FROM python:3.12-slim\nCOPY <<A <<B /dst/\nUSER 1000\nA\nUSER 1001\nB\n",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(final_user(text)[0])
+                found = problems_text(text, "D")
+                self.assertEqual(len(found), 1, found)
+                self.assertIn("no USER after its FROM", found[0])
+        for text in (
+            'FROM python:3.12-slim\nRUN echo "<<EOF"\nUSER 1000\n',
+            "FROM python:3.12-slim\nRUN grep x <<<EOF\nUSER 1000\n",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(problems_text(text, "D"), [])
+
+    def test_multi_name_arg_is_not_legacy_env(self):
+        text = "ARG UID=1000\nARG GID=1000\nFROM python:3.12-slim\nARG UID GID\nUSER ${UID}:${GID}\n"
+        self.assertEqual(final_user(text)[0], "1000:1000")
+        self.assertEqual(problems_text(text, "D"), [])
+        missing = problems_text("FROM python:3.12-slim\nARG UID GID\nUSER $UID\n", "D")
+        self.assertEqual(len(missing), 1, missing)
+        self.assertIn("$UID", missing[0])
+        self.assertNotIn("GID", missing[0])
+
+    def test_from_image_expands_global_args(self):
+        self.assertEqual(problems_text("ARG BASE=postgres:16-bookworm\nFROM ${BASE}\n", "D"), [])
+        parent_stage = (
+            "ARG STAGE=runtime\n"
+            "FROM python:3.12-slim AS runtime\n"
+            "RUN useradd -u 1000 app\n"
+            "USER app\n"
+            "FROM $STAGE AS final\n"
+        )
+        self.assertEqual(final_user(parent_stage)[0], "app")
+        self.assertEqual(problems_text(parent_stage, "D"), [])
+        unresolved = problems_text("ARG BASE\nFROM $BASE\n", "D")
+        self.assertEqual(len(unresolved), 1, unresolved)
+        self.assertIn("$BASE", unresolved[0])
+        self.assertEqual(problems_text("ARG BASE\nFROM $BASE\nUSER 1000\n", "D"), [])
+
+    def test_strip_run_flags_handles_tab_and_newline_separators(self):
+        from check_dockerfile_user import _strip_run_flags
+
+        for sep in ("\t", "\n"):
+            with self.subTest(sep=repr(sep)):
+                self.assertEqual(
+                    _strip_run_flags(f"--mount=type=cache,target=/root{sep}useradd -u 1000 app"),
+                    "useradd -u 1000 app",
+                )
+        df = "FROM python:3.12-slim\nRUN --mount=type=cache,target=/root\tuseradd -u 1000 app\nUSER app\n"
+        self.assertEqual(problems_text(df, "D"), [])
+
+    def test_exec_form_shell_c_splits_chained_useradd_commands(self):
+        df_sh = (
+            "FROM python:3.12-slim\n"
+            'RUN ["sh", "-c", "useradd -u 1000 app && useradd -u 1001 other"]\n'
+            "USER app\n"
+        )
+        df_bash = (
+            "FROM python:3.12-slim\n"
+            'RUN ["/bin/bash", "-lc", "apt-get update && useradd app"]\n'
+            "USER app\n"
+        )
+        self.assertEqual(problems_text(df_sh, "D"), [])
+        self.assertEqual(problems_text(df_bash, "D"), [])
+
+    def test_backslash_escapes_keep_find_semicolons_and_quoted_operators_together(self):
+        from check_dockerfile_user import _shell_parts
+        self.assertEqual(_shell_parts(r"find . -exec chmod g+w {} \;"), [r"find . -exec chmod g+w {} \;"])
+        self.assertEqual(_shell_parts(r'echo "a\"; b" && true'), [r'echo "a\"; b"', "true"])
+
+    def test_shell_c_script_skips_long_options_containing_c(self):
+        from check_dockerfile_user import _shell_c_script
+
+        self.assertEqual(_shell_c_script(["bash", "--norc", "-c", "useradd app"]), "useradd app")
+        self.assertEqual(_shell_c_script(["bash", "--rcfile", "/dev/null", "-lc", "id"]), "id")
+        self.assertIsNone(_shell_c_script(["bash", "--norc", "script.sh"]))
+
+    def test_expand_default_and_alternate_words_recursively(self):
+        from check_dockerfile_user import _expand
+
+        self.assertEqual(_expand("${A:-$B}", {"B": "app"}), ("app", None))
+        self.assertEqual(_expand("${A:-$B}", {}), ("", "B"))
+        self.assertEqual(_expand('${A:-"app"}', {}), ("app", None))
+        self.assertEqual(_expand("${A:+$B}", {"A": "1", "B": "app"}), ("app", None))
+        self.assertEqual(_expand("${A:+$B}", {"A": ""}), ("", None))
+        df = (
+            "FROM python:3.12-slim\n"
+            "ARG FALLBACK=app\n"
+            "ARG CUSTOM\n"
+            "RUN useradd app\n"
+            "USER ${CUSTOM:-$FALLBACK}\n"
+        )
+        self.assertEqual(final_user(df)[0], "app")
+        self.assertEqual(problems_text(df, "D"), [])
 
 
 if __name__ == "__main__":

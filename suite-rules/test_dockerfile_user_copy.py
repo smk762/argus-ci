@@ -70,6 +70,54 @@ class Walk(unittest.TestCase):
         hits = check.scan(REPO, rules=[rule])
         self.assertEqual([(h.path, h.line, h.detail) for h in hits], [])
 
+    def test_backslash_escapes_inside_triple_quoted_strings_do_not_close_early(self):
+        word = _word()
+        src = (
+            'FIXTURE = """FROM python:3.12\n'
+            r'RUN echo \"""' + '\n'
+            f'assert line.startswith("{word} ")\n'
+            '"""\n'
+            'def parse(lines):\n'
+            f'    return [ln for ln in lines if ln.split()[0].upper() == "{word}"]\n'
+        )
+        hits = dockerfile_user_copy._line_hits(src, ".py", "dockerfile-user-copy")
+        self.assertEqual([line for line, _sig in hits], [6])
+
+    def test_form_feed_does_not_shift_ast_line_numbers(self):
+        word = _word()
+        silenced = (
+            'SEP = "\f"\n'
+            'def parse(lines):  # nosemgrep: dockerfile-user-copy intentional test\n'
+            f'    return [ln for ln in lines if ln.split()[0].upper() == "{word}"]\n'
+        )
+        self.assertEqual(dockerfile_user_copy._line_hits(silenced, ".py", "dockerfile-user-copy"), [])
+        unsilenced = (
+            'SEP = "\f"\n'
+            'def parse(lines):\n'
+            f'    return [ln for ln in lines if ln.split()[0].upper() == "{word}"]\n'
+        )
+        hits = dockerfile_user_copy._line_hits(unsilenced, ".py", "dockerfile-user-copy")
+        self.assertEqual([line for line, _sig in hits], [3])
+
+    def test_a_template_literal_spans_lines(self):
+        # `dist/*` inside the literal is not a comment that hides the copy below it.
+        text = ('const df = `FROM alpine\nCOPY dist/* /app/\nRUN [ "$1" == "@" ]\n`;\n'
+                'const f = (l) => l === "@";\n').replace("@", "USER")
+        hits = dockerfile_user_copy._line_hits(text, ".ts", "dockerfile-user-copy")
+        self.assertEqual([line for line, _sig in hits], [5])
+
+    def test_an_unclosed_quote_does_not_hide_a_later_parser_copy(self):
+        # An unmatched quote used to run until a later quote. If that span held FROM and a
+        # newline it was treated as a Dockerfile fixture and blanked, hiding the parser copy.
+        src = _keyword_source()
+        text = "note = 'FROM scratch\n" + src + "x = 'end'\n"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tests").mkdir()
+            (root / "tests" / "test_quote.py").write_text(text)
+            hits = dockerfile_user_copy.scan(root, [], ("tests", "fixtures"), "dockerfile-user-copy")
+        self.assertTrue(hits, hits)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -41,13 +41,13 @@ class Judge(unittest.TestCase):
     def test_on_tags_only_the_accepted_guard_or_false_passes(self, enable: str, quoting: str) -> None:
         spec = quoting.format(f"type=raw,value=latest,enable={enable}")
         found = il.problems(ON_TAGS + f"            {spec}\n")
-        if not found:
-            self.assertTrue(_passes_by_oracle(enable), enable)
+        self.assertEqual(bool(found), not _passes_by_oracle(enable), enable)
 
     @given(st.one_of(st.none(), enables), st.booleans())
     def test_passes_exactly_when_accepted_or_false(self, enable: str | None, on_tags: bool) -> None:
-        if on_tags and il._judge(enable, on_tags) is None:
-            self.assertTrue(il._accepted(enable) or il._constant(enable) is False, enable)
+        if on_tags:
+            expected = bool(enable) and (il._accepted(enable) or il._constant(enable) is False)
+            self.assertEqual(il._judge(enable, on_tags) is None, expected, enable)
 
     @given(ws, ws, ws, ws, ws, ws, st.sampled_from(["", "  - ", '  - "', "  - '"]))
     @example(" ", " ", " ", " ", " ", " ", '  - "')  # a YAML-quoted list item: its closing quote is not the guard's

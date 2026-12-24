@@ -39,6 +39,7 @@ from pathlib import Path
 import yaml
 
 WORKFLOWS = Path(".github/workflows")
+GIT_TIMEOUT = 60
 
 
 def _call(doc: object) -> dict | None:
@@ -53,6 +54,14 @@ def _call(doc: object) -> dict | None:
     return None
 
 
+def _load_yaml(text: str, label: str):
+    """Parse YAML, raising ValueError that names *label* instead of an uncaught traceback."""
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{label}: YAML parse error: {exc}") from exc
+
+
 def _at(base: str, path: Path) -> dict | None:
     """The `workflow_call` block of *path* at *base*; None when it is not reusable there or not there at all.
 
@@ -62,10 +71,11 @@ def _at(base: str, path: Path) -> dict | None:
     if path.is_absolute():
         raise ValueError(f"{path}: give the path relative to the repository root")
     spec = f"{base}:{path.as_posix()}"
-    r = subprocess.run(["git", "show", spec], capture_output=True, text=True)
+    r = subprocess.run(["git", "show", spec], capture_output=True, text=True, timeout=GIT_TIMEOUT)
     if r.returncode == 0:
-        return _call(yaml.safe_load(r.stdout))
-    listed = subprocess.run(["git", "ls-tree", "--name-only", base, "--", path.as_posix()], capture_output=True, text=True)
+        return _call(_load_yaml(r.stdout, spec))
+    listed = subprocess.run(["git", "ls-tree", "--name-only", base, "--", path.as_posix()],
+                            capture_output=True, text=True, timeout=GIT_TIMEOUT)
     if listed.returncode == 0 and not listed.stdout.strip():
         return None  # absent at base: a new workflow
     raise RuntimeError(f"git show {spec} failed: {(r.stderr or listed.stderr).strip()}")
@@ -134,6 +144,7 @@ def templated_runs(name: str, doc: object) -> list[str]:
 
 _SHA = re.compile(r"@[0-9a-f]{40}$")
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
+_ARGUS_CI_TAG = re.compile(r"@v[1-9]\d*$")
 
 
 def _movable(ref: str) -> str | None:
@@ -144,7 +155,7 @@ def _movable(ref: str) -> str | None:
         if _DIGEST.search(ref):
             return None
         return f"`{ref}` is not pinned to an image digest (`docker://image@sha256:<64 hex>`)"
-    if ref.startswith("smk762/argus-ci/"):
+    if ref.startswith("smk762/argus-ci/") and _ARGUS_CI_TAG.search(ref):
         return None  # consumers pin @v1; the scripts follow that tag (ADR-0011)
     if _SHA.search(ref):
         return None
@@ -184,7 +195,7 @@ def pin_errors(root: Path) -> list[str]:
     errors = []
     for path in pin_files(root):
         name = path.as_posix() if root.is_file() else path.relative_to(root).as_posix()
-        errors += unpinned(name, yaml.safe_load(path.read_text(encoding="utf-8")))
+        errors += unpinned(name, _load_yaml(path.read_text(encoding="utf-8"), name))
     return errors
 
 
@@ -192,30 +203,55 @@ def _pins(target: Path) -> int:
     if not target.exists():
         print(f"::error::{target} does not exist")
         return 2
-    errors = pin_errors(target)
+    try:
+        errors = pin_errors(target)
+    except ValueError as exc:
+        print(f"::error::{exc}")
+        return 2
     for error in errors:
         print(f"::error::{error}")
     print(f"{len(errors)} unpinned action ref(s)")
     return 1 if errors else 0
 
 
+def _listed(base: str) -> list[str]:
+    """The file names in `.github/workflows` at *base*. A RuntimeError when git can't list them or lists none: an
+    empty list would skip the compatibility check for every workflow."""
+    r = subprocess.run(["git", "ls-tree", "-z", "--name-only", f"{base}:{WORKFLOWS.as_posix()}"],
+                       capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    if r.returncode:
+        raise RuntimeError(f"cannot list {WORKFLOWS.as_posix()} at {base}: {r.stderr.strip()}")
+    names = sorted(name for name in r.stdout.split("\0") if name)
+    if not names:  # git exits 0 for an empty tree (a missing directory is the nonzero exit above)
+        raise RuntimeError(f"cannot list {WORKFLOWS.as_posix()} at {base}: it holds no files there")
+    return names
+
+
 def main(argv: list[str]) -> int:
     if argv and argv[0] == "--pins":
         return _pins(Path(argv[1] if len(argv) > 1 else "."))
     base = argv[0] if argv else "v1"
-    if subprocess.run(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"], capture_output=True).returncode:
+    if subprocess.run(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"],
+                      capture_output=True, timeout=GIT_TIMEOUT).returncode:
         print(f"::error::{base} is not fetched; check out with fetch-depth: 0 (tags included)")
         return 2
-    listed = subprocess.run(["git", "ls-tree", "--name-only", f"{base}:{WORKFLOWS.as_posix()}"],
-                            capture_output=True, text=True).stdout.split()
+    try:
+        listed = _listed(base)
+    except RuntimeError as exc:
+        print(f"::error::{exc}")
+        return 2
     errors, warnings = [], []
-    for path in sorted(WORKFLOWS.glob("*.y*ml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        errors += hygiene(path.name, doc) + unpinned(path.name, doc) + templated_runs(path.name, doc)
-    for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        errors += unpinned(path.as_posix(), doc) + templated_runs(path.as_posix(), doc)
-    for fname in sorted(listed):
+    try:
+        for path in sorted(WORKFLOWS.glob("*.y*ml")):
+            doc = _load_yaml(path.read_text(encoding="utf-8"), path.name)
+            errors += hygiene(path.name, doc) + unpinned(path.name, doc) + templated_runs(path.name, doc)
+        for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
+            doc = _load_yaml(path.read_text(encoding="utf-8"), path.as_posix())
+            errors += unpinned(path.as_posix(), doc) + templated_runs(path.as_posix(), doc)
+    except ValueError as exc:
+        print(f"::error::{exc}")
+        return 2
+    for fname in listed:
         path = WORKFLOWS / fname
         try:
             old = _at(base, path)
@@ -227,7 +263,11 @@ def main(argv: list[str]) -> int:
         if not path.is_file():
             errors.append(f"{fname}: a reusable workflow at {base} was removed")
             continue
-        new = _call(yaml.safe_load(path.read_text(encoding="utf-8")))
+        try:
+            new = _call(_load_yaml(path.read_text(encoding="utf-8"), fname))
+        except ValueError as exc:
+            print(f"::error::{exc}")
+            return 2
         if new is None:
             errors.append(f"{fname}: no longer `on: workflow_call`")
             continue

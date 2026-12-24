@@ -6,8 +6,9 @@
   indexnow.py submit SITE KEY URLFILE    wait for SITE/KEY.txt to be live, then send the URLs in URLFILE
 
 A page is indexable unless it is a 404 page, lives under a `_` or `.` directory (`_next/`), is a fragment with no
-`<html>`, or has a robots `noindex`. Its URL is its canonical, resolved against the page, when that is on the same host; a canonical on
-another host drops the page. `x/index.html` is `/x/` and `x/y.html` is `/x/y`, as Pages serves them.
+`<html>`, or has a `noindex` for all robots or for one search engine's crawler (`googlebot`, `bingbot`: ROBOTS). Its
+URL is its canonical, resolved against the page, when that is on the same host; a canonical on another host drops the
+page. `x/index.html` is `/x/` and `x/y.html` is `/x/y`, as Pages serves them.
 
 submit exits 3 when nothing was accepted, after printing a warning; the action turns that into a retry on the
 next deploy, never a failed job.
@@ -27,6 +28,7 @@ from urllib.parse import urljoin, urlsplit
 
 ENDPOINT = "https://api.indexnow.org/indexnow"
 MAX_URLS = 10_000  # IndexNow's per-request limit: submit sends batches of this size
+MAX_KEY_BYTES = 4096  # IndexNow keys are 8-128 ASCII chars; caps oversized responses or SPA fallbacks
 # urlopen does not wrap every failure: a dropped connection while reading the status line is an http.client error or
 # an OSError (ConnectionResetError, RemoteDisconnected). Any of them is "not sent", never a crashed step.
 NET_ERRORS = (OSError, http.client.HTTPException)
@@ -38,12 +40,18 @@ CANONICAL = re.compile(r"<link[^>]+rel=[\"']canonical[\"'][^>]*>", re.I)
 HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)
 
 
+# The meta names whose `noindex` counts: every robot, the crawlers of engines IndexNow feeds (one request reaches them
+# all, so a page hidden from any is sent to none), and Google's. IndexNow doesn't feed Google, but a page its author
+# hides there is not one to announce elsewhere.
+ROBOTS = frozenset({"robots", "googlebot", "bingbot", "msnbot", "yandex", "yandexbot", "seznambot", "naverbot", "yeti"})
+
+
 def noindex(html: str) -> bool:
-    """A robots meta tag says noindex (or `none`), whatever order its attributes come in."""
+    """A robots meta tag (ROBOTS) says noindex (or `none`), whatever order its attributes come in."""
     for tag in META.finditer(html):
         attrs = {m.group(1).lower(): htmllib.unescape(next(v for v in m.group(2, 3, 4) if v is not None))
                  for m in ATTR.finditer(tag.group(0))}
-        if attrs.get("name", "").strip().lower() != "robots":
+        if attrs.get("name", "").strip().lower() not in ROBOTS:
             continue
         if set(re.split(r"[\s,]+", attrs.get("content", "").lower())) & {"noindex", "none"}:
             return True
@@ -61,7 +69,9 @@ def page_url(rel: Path, site: str) -> str:
 
 def urls(root: Path, site: str) -> list[str]:
     site = site.rstrip("/")
-    host = urlsplit(site).netloc.lower()
+    site_parts = urlsplit(site)
+    site_scheme = site_parts.scheme.lower()
+    host = site_parts.netloc.lower()
     found: set[str] = set()
     for path in sorted(root.rglob("*.html")):
         rel = path.relative_to(root)
@@ -77,13 +87,37 @@ def urls(root: Path, site: str) -> list[str]:
         href = HREF.search(tag.group(0)) if tag else None
         if href:
             # A relative (`/x/`) or scheme-relative (`//host/x`) canonical is resolved against the page, so it is
-            # submitted as the absolute URL IndexNow needs; hosts compare case-insensitively.
+            # submitted as the absolute URL IndexNow needs; scheme and host must match the site, fragments dropped.
             parts = urlsplit(urljoin(url, htmllib.unescape(href.group(1))))
-            if parts.netloc.lower() != host:
+            if parts.scheme.lower() != site_scheme or parts.netloc.lower() != host:
                 continue
-            url = parts._replace(netloc=parts.netloc.lower()).geturl()  # one URL per page, on the `host` field's host
+            url = parts._replace(scheme=site_scheme, netloc=parts.netloc.lower(), fragment="").geturl()
         found.add(url)
     return sorted(found)
+
+
+class _HttpOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urlsplit(newurl).scheme.lower() not in ("http", "https"):
+            raise urllib.error.URLError(f"refusing redirect to non-http(s) scheme: {newurl!r}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _build_http_opener() -> urllib.request.OpenerDirector:
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.ProxyHandler(),
+        urllib.request.HTTPHandler(),
+        urllib.request.HTTPSHandler(),
+        _HttpOnlyRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.HTTPDefaultErrorHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
+_OPENER = _build_http_opener()
 
 
 def _get(url: str) -> str | None:
@@ -91,8 +125,11 @@ def _get(url: str) -> str | None:
     if urlsplit(url).scheme not in ("http", "https"):
         return None
     try:
-        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "argus-ci-indexnow"}), timeout=15) as r:
-            return r.read().decode("utf-8", "replace")
+        with _OPENER.open(urllib.request.Request(url, headers={"User-Agent": "argus-ci-indexnow"}), timeout=15) as r:
+            data = r.read(MAX_KEY_BYTES + 1)
+            if len(data) > MAX_KEY_BYTES:
+                return None
+            return data.decode("utf-8", "replace")
     except NET_ERRORS:  # URLError and TimeoutError are OSErrors
         return None
 
@@ -134,7 +171,7 @@ def _post(site: str, key: str, key_url: str, batch: list[str]) -> bool:
     req = urllib.request.Request(ENDPOINT, data=body, method="POST",
                                  headers={"Content-Type": "application/json; charset=utf-8"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with _OPENER.open(req, timeout=30) as r:
             status = r.status
     except urllib.error.HTTPError as e:
         status = e.code

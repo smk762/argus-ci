@@ -2,9 +2,11 @@
 """Fail a Dockerfile whose final stage runs as root, or as a named user it never creates.
 
 An external ``FROM`` starts as root: the base image's own USER is not in this file, so it cannot
-be credited, except the official library images in ``_NONROOT_OFFICIAL``. ``postgres`` runs as
-``postgres``; argus-realms ``db/Dockerfile`` is ``FROM postgres:16-bookworm`` with no USER of its
-own. A same-named image on any other registry does not get that credit. ``FROM`` a stage built
+be credited, except the official library images in ``_NONROOT_OFFICIAL``. The official ``postgres``
+image starts as root and its entrypoint drops to ``postgres``; that drop is the allowlist, not a
+claim that the container's first process is unprivileged. argus-realms ``db/Dockerfile`` is
+``FROM postgres:16-bookworm`` with no USER of its own. A same-named image on any other registry
+does not get that credit. ``FROM`` a stage built
 earlier in the same file keeps the user that stage ended with (argus-forge's final stage is
 ``FROM runtime-base``, and runtime-base already did ``USER forge``).
 
@@ -146,9 +148,17 @@ def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
         value = scope.get(name)
         modifier, alt = m.group(2), m.group(3) or ""
         if modifier == ":-":
-            out.append(value if value else alt)
+            if value:
+                out.append(value)
+            else:
+                alt_val, alt_missing = _expand(alt, scope)
+                out.append(alt_val)
+                unresolved = unresolved or alt_missing
         elif modifier == ":+":
-            out.append(alt if value else "")
+            if value:
+                alt_val, alt_missing = _expand(alt, scope)
+                out.append(alt_val)
+                unresolved = unresolved or alt_missing
         elif value is None:
             unresolved = unresolved or name
         else:
@@ -157,13 +167,52 @@ def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
     return "".join(out), unresolved
 
 
-def _assignments(rest: str) -> list[tuple[str, str | None]]:
+def _split_words(rest: str) -> list[str]:
+    """Split *rest* on whitespace outside quotes, keeping quotes intact."""
+    words: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(rest):
+        ch = rest[i]
+        if quote == "'":
+            buf.append(ch)
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(rest):
+            buf.append(rest[i : i + 2])
+            i += 2
+            continue
+        if quote == '"':
+            buf.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch.isspace():
+            if buf:
+                words.append("".join(buf))
+                buf = []
+            i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        words.append("".join(buf))
+    return words
+
+
+def _assignments(rest: str, *, legacy: bool = False) -> list[tuple[str, str | None]]:
     """``ARG``/``ENV`` operands as ``(name, raw value or None)``: ``A=1 B="x y"``, ``A``, or ``ENV A 1``."""
-    try:
-        words = shlex.split(rest, posix=False)
-    except ValueError:
-        words = rest.split()
-    if words and "=" not in words[0] and len(words) > 1:
+    words = _split_words(rest)
+    if legacy and words and "=" not in words[0] and len(words) > 1:
         return [(words[0], " ".join(words[1:]))]  # the legacy `ENV NAME value` form
     out: list[tuple[str, str | None]] = []
     for w in words:
@@ -208,25 +257,109 @@ def _code(line: str) -> str:
     return "".join(out).rstrip()
 
 
+_HEREDOC_QUOTED = re.compile(r"""\s*(?:'([^'\s]+)'|"([^"\s]+)")""")
+_HEREDOC_WORD = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?![A-Za-z0-9_<])")
+
+
+_DIRECTIVE = re.compile(r"^\s*#\s*([A-Za-z]+)\s*=\s*(.*)$")
+
+
+def _escape_char(lines: list[str]) -> str:
+    """The Dockerfile escape character from leading parser directives (``\\`` or `` ` ``)."""
+    for raw in lines:
+        m = _DIRECTIVE.match(raw)
+        if m is None:
+            break
+        if m.group(1).lower() == "escape":
+            val = m.group(2).strip()
+            return val if val in ("\\", "`") else "\\"
+    return "\\"
+
+
+def _heredoc_openers(inst: str, esc: str = "\\") -> list[tuple[str, bool]]:
+    """``(delimiter, strip_tabs)`` for BuildKit heredocs opened by a ``RUN`` or ``COPY`` instruction."""
+    parts = inst.split(None, 1)
+    if len(parts) < 2 or parts[0].upper() not in ("RUN", "COPY"):
+        return []
+    body = parts[1]
+    out: list[tuple[str, bool]] = []
+    quote: str | None = None
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if quote == "'":
+            if ch == "'":
+                quote = None
+            i += 1
+            continue
+        if ch == esc and i + 1 < len(body):
+            i += 2
+            continue
+        if quote == '"':
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in ("'", '"'):
+            quote = ch
+            i += 1
+            continue
+        if body.startswith("<<", i):
+            prev = body[i - 1] if i > 0 else " "
+            if (
+                prev != "<"
+                and not (prev.isalnum() or prev == "_")
+                and (i + 2 >= len(body) or body[i + 2] != "<")
+            ):
+                j = i + 2
+                strip_tabs = False
+                if j < len(body) and body[j] == "-":
+                    strip_tabs = True
+                    j += 1
+                qm = _HEREDOC_QUOTED.match(body, j)
+                if qm is not None:
+                    out.append((qm.group(1) or qm.group(2), strip_tabs))
+                    i = qm.end()
+                    continue
+                wm = _HEREDOC_WORD.match(body, j)
+                if wm is not None:
+                    out.append((wm.group(1), strip_tabs))
+                    i = wm.end()
+                    continue
+        i += 1
+    return out
+
+
 def _logical(text: str) -> list[tuple[int, str]]:
-    """Instructions with ``\\`` continuations joined, each with its first line number.
+    """Instructions with escape continuations joined, each with its first line number.
 
     Docker splits on ``\\n`` and strips a trailing ``\\r``, so a continuation is joined across LF
-    and CRLF. Comment and blank lines inside a continuation are dropped and do not end it.
+    and CRLF while a lone ``\\r`` mid-line stays in the instruction. Comment and blank lines inside
+    a continuation are dropped and do not end it. BuildKit heredoc bodies are skipped up to their
+    matching terminator. A leading ``# escape=` `` parser directive switches the continuation char.
     """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    raw_lines = [r[:-1] if r.endswith("\r") else r for r in text.split("\n")]
+    esc = _escape_char(raw_lines)
     out: list[tuple[int, str]] = []
     buf, start = "", 0
-    for n, raw in enumerate(text.split("\n"), 1):
+    heredocs: list[tuple[str, bool]] = []
+    for n, raw in enumerate(raw_lines, 1):
+        if heredocs:
+            delim, strip_tabs = heredocs[0]
+            if (raw.lstrip("\t") if strip_tabs else raw) == delim:
+                heredocs.pop(0)
+            continue
         if not buf:
             start = n
         code = _code(raw)
         if buf and not code.strip():
             continue  # Docker drops comment and blank lines inside a continuation; the instruction goes on
-        if code.endswith("\\"):
+        if code.endswith(esc):
             buf += code[:-1] + " "
             continue
-        out.append((start, (buf + code).strip()))
+        inst = (buf + code).strip()
+        out.append((start, inst))
+        heredocs.extend(_heredoc_openers(inst, esc))
         buf = ""
     if buf:
         out.append((start, buf.strip()))
@@ -247,10 +380,14 @@ def _stages(text: str) -> tuple[list[_Stage], tuple[str, int] | None]:
         op = parts[0].upper()
         if op in ("ARG", "ENV") and len(parts) >= 2:
             rest = line.split(None, 1)[1]
-            for name, raw in _assignments(rest):
+            for name, raw in _assignments(rest, legacy=(op == "ENV")):
                 if current is None:
                     if op == "ARG":
-                        global_args[name] = None if raw is None else _expand(raw, global_args)[0]
+                        if raw is None:
+                            global_args[name] = None
+                        else:
+                            value, missing = _expand(raw, global_args)
+                            global_args[name] = None if missing else value
                     continue
                 if raw is None:
                     # A bare ARG in a stage takes the global ARG's default, if there is one.
@@ -272,9 +409,14 @@ def _stages(text: str) -> tuple[list[_Stage], tuple[str, int] | None]:
             if not rest:
                 current = _Stage(None, "", None, n, None)
                 continue
-            image, name = rest[0], None
+            raw_image, name = rest[0], None
             if len(rest) >= 3 and rest[1].upper() == "AS":
                 name = rest[2].lower()  # stage names are case-insensitive: `AS Builder` is `FROM builder`
+            image, missing = _expand(raw_image, global_args)
+            if missing:
+                current = _Stage(name, raw_image, None, n, None)
+                current.unresolved = missing
+                continue
             parent = named.get(image.lower())
             if parent is not None:
                 user: str | None = stages[parent].user
@@ -341,10 +483,20 @@ def _shell_parts(body: str) -> list[str]:
     while i < len(body):
         ch = body[i]
         if quote:
+            if ch == "\\" and quote != "'" and i + 1 < len(body):
+                buf.append(ch)
+                buf.append(body[i + 1])
+                i += 2
+                continue
             buf.append(ch)
             if ch == quote:
                 quote = None
             i += 1
+            continue
+        if ch == "\\" and i + 1 < len(body):
+            buf.append(ch)
+            buf.append(body[i + 1])
+            i += 2
             continue
         if ch in "\"'":
             quote = ch
@@ -373,10 +525,10 @@ def _strip_run_flags(body: str) -> str:
         rest = body.lstrip()
         if not rest.startswith("--"):
             return rest
-        _word, sep, tail = rest.partition(" ")
-        if not sep:
+        parts = rest.split(None, 1)
+        if len(parts) < 2:
             return ""
-        body = tail
+        body = parts[1]
 
 
 def _argv(segment: str) -> list[str] | None:
@@ -481,6 +633,32 @@ def _created_in_argv(argv: list[str]) -> tuple[str, str | None] | None:
     return operands[0], uid
 
 
+def _shell_c_script(argv: list[str]) -> str | None:
+    """When *argv* is ``sh -c <script>`` (or bash/dash/ash/zsh with combined flags like ``-lc``), return *script*."""
+    if not argv or PurePosixPath(argv[0]).name not in {"sh", "bash", "dash", "ash", "zsh"}:
+        return None
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            return None
+        if tok in {"--rcfile", "--init-file"}:
+            i += 2
+            continue
+        if tok.startswith("--"):
+            i += 1
+            continue
+        if not tok.startswith("-") or tok == "-":
+            return None
+        if "c" in tok[1:]:
+            return argv[i + 1] if i + 1 < len(argv) else None
+        if tok in {"-o", "+o"}:
+            i += 2
+            continue
+        i += 1
+    return None
+
+
 def created_users(instruction: str) -> list[tuple[str, str | None]]:
     """Users created by a RUN instruction: ``(username, uid or None)``, name as the only operand."""
     parts = instruction.split(None, 1)
@@ -489,9 +667,23 @@ def created_users(instruction: str) -> list[tuple[str, str | None]]:
     body = _strip_run_flags(parts[1])
     if not body:
         return []
-    segments = [body] if body.startswith("[") else _shell_parts(body)
     found: list[tuple[str, str | None]] = []
-    for segment in segments:
+    if body.startswith("["):
+        argv = _argv(body)
+        if not argv:
+            return []
+        script = _shell_c_script(argv)
+        if script is not None:
+            for segment in _shell_parts(script):
+                sub = _argv(segment)
+                if sub:
+                    created = _created_in_argv(sub)
+                    if created:
+                        found.append(created)
+            return found
+        created = _created_in_argv(argv)
+        return [created] if created else []
+    for segment in _shell_parts(body):
         argv = _argv(segment)
         if not argv:
             continue
@@ -551,6 +743,9 @@ def problems_text(text: str, path: str) -> list[str]:
     if stages:
         user, line = stages[-1].user, stages[-1].line
         if stages[-1].unresolved:
+            if user is None:
+                return [f"{path}:{line}: final stage FROM {stages[-1].image} uses ${stages[-1].unresolved}, "
+                        f"which has no default in this file (a build arg can be anything, including root)"]
             return [f"{path}:{line}: final stage USER {user} uses ${stages[-1].unresolved}, which has no default "
                     f"in this file (a build arg can be anything, including root)"]
     elif loose:
@@ -582,6 +777,18 @@ def is_dockerfile(path: Path) -> bool:
     return name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
 
 
+def _problems_file(path: Path) -> list[str]:
+    """One file's problems. One that can't be read (a dangling link, a FIFO, no permission) is a problem of its own:
+    it must neither stop the scan nor pass unread."""
+    try:
+        if not path.is_file():  # reading a FIFO would block
+            return [f"{path.as_posix()}:1: cannot be read: not a regular file, or a link to nothing"]
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return [f"{path.as_posix()}:1: cannot be read: {exc.strerror or exc}"]
+    return problems_text(text, path.as_posix())
+
+
 def problems_tree(root: Path) -> list[str]:
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -589,7 +796,7 @@ def problems_tree(root: Path) -> list[str]:
         for name in sorted(filenames):
             path = Path(dirpath) / name
             if is_dockerfile(path):
-                found += problems_text(path.read_text(encoding="utf-8", errors="replace"), path.as_posix())
+                found += _problems_file(path)
     return found
 
 
@@ -598,7 +805,7 @@ def main(argv: list[str]) -> int:
     found: list[str] = []
     for target in targets:
         if target.is_file():
-            found += problems_text(target.read_text(encoding="utf-8", errors="replace"), target.as_posix())
+            found += _problems_file(target)
         elif target.is_dir():
             found += problems_tree(target)
         else:

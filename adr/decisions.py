@@ -13,8 +13,8 @@ The triggers, read from the diff between REF and HEAD (this list is their only s
     number goes up. Within a list (`oneOf` branches) a major counts as bumped when it goes away and a higher one is
     there; a branch added beside the old ones, or the branches reordered, is not a bump;
   * a public module removed under `src/` (no path part starting with `_`), or a name removed from a module's
-    `__all__`. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
-    which argus-realms imports) adding a public module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
+    `__all__`, or the whole `__all__` removed. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
+    which argus-realms imports) adding a public module triggers too. Other services' modules have no outside importers (stages talk over HTTP, argus-cortex
     ADR-0002), so adding one is a refactor, not a decision;
   * a "Must never happen" statement removed or reworded: a row of the root CLAUDE.md's "Must never happen" table, or
     of INVARIANTS.md's table, where a repo keeps the rows a check enforces. A new row, a new "Enforced by", or a row
@@ -43,6 +43,7 @@ from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
 ADR_FILE = re.compile(r"^docs/adr/\d{4}-[a-z0-9-]+\.md$")
+GIT_TIMEOUT = 60
 CITES = re.compile(r"\bADR-\d{4}\b")
 NO_ADR = re.compile(r"^[ \t]*no-adr:[ \t]*(\S.*)$", re.MULTILINE)  # [ \t]: an empty reason never borrows the next line
 
@@ -60,15 +61,25 @@ _KEY = re.compile(r"""^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?:[^\s"'#:]|:(?=\S))(?
 
 def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
     """Whether a quote (or a flow collection's bracket) at s[i] starts a value: after `key: `, `- `, `[`, `{`, or a
-    `,` inside a flow collection (*in_flow*); not mid-word as the apostrophe in `Don't`. A `[` or `{` opens a flow
-    collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing."""
+    `,` inside a flow collection (*in_flow*); not mid-word as the apostrophe in `Don't` or after a prose dash. A `[`
+    or `{` opens a flow collection only where a value could start, so the quote in a plain `0{"` or `0,"` opens nothing.
+    A dash that is the first thing on its line is a list item's, whatever the lines before it hold."""
     while True:
         before = s[:i].rstrip()
         if not before:
             return True
-        if before[-1] not in "[{":
-            return (before[-1] == "," and in_flow) or (before[-1] in ":-" and i > len(before))
-        i = len(before) - 1  # the bracket: is it where a value starts?
+        if before[-1] in "[{":
+            i = len(before) - 1  # the bracket: is it where a value starts?
+            continue
+        if before[-1] == "-" and i > len(before):
+            if not before[:-1].rpartition("\n")[2].strip():
+                return True
+            prefix = before[:-1].rstrip()
+            if not prefix or (prefix[-1] == "-" and len(before) - 1 > len(prefix)):
+                i = len(before) - 1
+                continue
+            return False
+        return (before[-1] == "," and in_flow) or (before[-1] == ":" and i > len(before))
 
 
 def _strip_comment(s: str) -> str:
@@ -96,8 +107,8 @@ def _strip_comment(s: str) -> str:
 
 
 def _flow_items(rest: str) -> list[str]:
-    """The items of a flow sequence `[a, "b, c"]`: a comma inside quotes doesn't split an item."""
-    items, cur, quote, escaped = [], [], None, False
+    """The items of a flow sequence `[a, "b, c", {d: 1, e: 2}]`: a comma in quotes or nested brackets splits nothing."""
+    items, cur, quote, escaped, depth = [], [], None, False, 0
     inner = rest.strip()[1:-1]
     for i, ch in enumerate(inner):
         if quote:
@@ -107,9 +118,13 @@ def _flow_items(rest: str) -> list[str]:
                 escaped = True  # `\"` or `''`: an escaped quote, not the scalar's end
             elif ch == quote:
                 quote = None
-        elif ch in "\"'" and not "".join(cur).strip():
+        elif ch in "\"'" and (_opens_scalar(inner, i, True) if depth else not "".join(cur).strip()):
             quote = ch
-        elif ch == ",":
+        elif ch in "[{" and (depth or not "".join(cur).strip()):
+            depth += 1
+        elif ch in "]}" and depth:
+            depth -= 1
+        elif ch == "," and not depth:
             items.append("".join(cur))
             cur = []
             continue
@@ -133,35 +148,83 @@ def _unquote(value: str) -> str:
 
 _PROPS = re.compile(r"^(?:[&!]\S*\s*)+")  # a node's anchor (`&defaults`) and tag (`!!map`), before its value
 
+# What a mapping item holds under one key: a scalar, or the mapping or list nested below it.
+_Value = str | dict[str, "_Value"] | list["_Value"]
+
+
+def _show(value: _Value) -> str:
+    """A nested value on one line: `{a: 1, b: 2}` with its keys sorted, `[x, y]` in the list's order."""
+    if isinstance(value, dict):
+        return "{" + _show_pairs(value) + "}"
+    if isinstance(value, list):
+        return "[" + ", ".join(_show(v) for v in value) + "]"
+    return value
+
+
+def _show_pairs(mapping: dict[str, _Value]) -> str:
+    return ", ".join(sorted(f"{k}: {_show(v)}".rstrip() for k, v in mapping.items()))
+
 
 def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, ...], str]]]:
     """The mapping keys (each as its full path) and the list items (parent path, item) in block-style YAML.
 
     An item that is a mapping (`- target: 80` / `published: 8080`, a long-syntax port) is recorded as its own keys
     and values, sorted and joined (`published: 8080, target: 80`), so a change to any of them is a different item.
+    A value nested below a key is part of the item too: a mapping as `{a: 1, b: 2}`, a list as `[x, y]`, and a
+    `|` / `>` scalar as its indicator and its lines.
     """
     keys: set[tuple[str, ...]] = set()
     items: set[tuple[tuple[str, ...], str]] = set()
     stack: list[tuple[int, str]] = []
     block_indent: int | None = None  # inside a `|` / `>` scalar: skip lines indented past this
-    # The mapping items still open, outermost first: (parent path, content column, key: value). An item can hold a
-    # list of mapping items of its own (a container's `ports:` with `- containerPort: 80`), so they nest.
-    open_items: list[tuple[tuple[str, ...], int, list[str]]] = []
+    block: tuple[dict[str, _Value], str] | None = None  # the item key that scalar is the value of, if it is one
+    body_indent = 0  # the indent of that scalar's first line: what its other lines are indented from
+    # The mapping items still open, outermost first: (parent path, content column, its keys and values). An item can
+    # hold a list of mapping items of its own (a container's `ports:` with `- containerPort: 80`), so they nest.
+    open_items: list[tuple[tuple[str, ...], int, dict[str, _Value]]] = []
+
+    def slot(path: tuple[str, ...]) -> tuple[dict[str, _Value], str] | None:
+        """Where the innermost open item keeps the value at *path*: (mapping, key), or None outside the item."""
+        if not open_items:
+            return None
+        parent, _, node = open_items[-1]
+        if len(path) <= len(parent) or path[:len(parent)] != parent:
+            return None
+        for k in path[len(parent):-1]:
+            child = node.get(k)
+            if not isinstance(child, dict):  # `with:` was empty until this line under it
+                child = node[k] = {}
+            node = child
+        return node, path[-1]
+
+    def add_to_list(path: tuple[str, ...], value: _Value) -> None:
+        if (at := slot(path)) is not None:
+            node, k = at
+            held = node.get(k)
+            if not isinstance(held, list):
+                held = node[k] = []
+            held.append(value)
 
     def close_items(indent: int) -> None:
         """Record each open item that a line at `indent` has backed out of (all of them for -1)."""
         while open_items and indent < open_items[-1][1]:
             parent, _, pairs = open_items.pop()
-            items.add((parent, ", ".join(sorted(pairs))))
+            items.add((parent, _show_pairs(pairs)))
+            add_to_list(parent, pairs)  # an item of a list that an outer item holds is part of that item
     for raw in text.split("\n"):
         line = _strip_comment(raw)
+        raw_indent = len(raw) - len(raw.lstrip())
+        if block is not None and block_indent is not None and raw.strip() and raw_indent > block_indent:
+            # A line of a `|` / `>` scalar is content as written, its `#` included; only its indent is not.
+            body_indent = body_indent or raw_indent
+            block[0][block[1]] = f"{block[0][block[1]]}\n{raw[min(raw_indent, body_indent):].rstrip()}"
         if not line.strip():
             continue
         indent = len(line) - len(line.lstrip())
         if block_indent is not None:
             if indent > block_indent:
                 continue
-            block_indent = None
+            block_indent = block = None
         s = line.strip()
         if s in ("---", "...") or s.startswith("%"):
             continue
@@ -176,10 +239,11 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
                     block_indent = indent
                 else:
                     items.add((tuple(k for _, k in stack), _unquote(cleaned)))
+                    add_to_list(tuple(k for _, k in stack), _unquote(cleaned))
                 continue
             # `- name: x` starts a mapping: `name` is a key at the item's content column, as its siblings are.
             indent, s = indent + len(s) - len(value), value
-            open_items.append((tuple(k for _, k in stack), indent, []))
+            open_items.append((tuple(k for _, k in stack), indent, {}))
         m = _KEY.match(s)
         if not m:
             continue
@@ -189,12 +253,13 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             stack.pop()
         path = (*(k for _, k in stack), key)
         keys.add(path)
-        if open_items and indent == open_items[-1][1]:
-            open_items[-1][2].append(f"{key}: {_unquote(rest)}".rstrip())
+        at = slot(path)
+        if at is not None:
+            at[0][at[1]] = _unquote(rest)
         if rest.startswith("[") and rest.endswith("]"):
             items.update((path, item) for item in _flow_items(rest))
         elif rest[:1] in ("|", ">"):
-            block_indent = indent
+            block_indent, block, body_indent = indent, at, 0
         if not rest or rest[:1] in ("|", ">"):
             stack.append((indent, key))
     close_items(-1)
@@ -249,7 +314,7 @@ def compose(path: str, old: str | None, new: str | None) -> list[str]:
     new_keys, new_items = yaml_entries(new)
     old_services, new_services = _under(old_keys, ("services",)), _under(new_keys, ("services",))
     out = [f"{path}: adds compose service `{s}`" for s in sorted(new_services - old_services)]
-    for s in sorted(new_services & old_services):
+    for s in sorted(new_services):  # a new service's ports are all added
         port_path = ("services", s, "ports")
         added = {i for p, i in new_items if p == port_path} - {i for p, i in old_items if p == port_path}
         out += [f"{path}: adds port `{p}` to service `{s}`" for p in sorted(added)]
@@ -361,6 +426,18 @@ def _all(text: str | None) -> set[str] | None:
     def is_all(node: ast.expr) -> bool:
         return isinstance(node, ast.Name) and node.id == "__all__"
 
+    def reassigned(node: ast.expr, current: set[str]) -> set[str]:
+        """The names *node*, built from `__all__` itself, holds: `__all__ + ["x"]`, `[*__all__, "x"]`. A part that
+        can't be followed (`+ more`) adds nothing."""
+        if is_all(node):
+            return current
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return reassigned(node.left, current) | reassigned(node.right, current)
+        if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
+            return set().union(*(reassigned(e.value, current) if isinstance(e, ast.Starred)
+                                 else names(ast.List([e], ast.Load())) or set() for e in node.elts))
+        return names(node) or set()
+
     exports: set[str] | None = None
     # Every top-level assignment, `+=`, `.extend()`, `.append()`, `.insert()` and `.remove()`, in order. A mutation
     # that can't be followed (`+= sub.__all__`, `.clear()`) keeps the names read so far: names dropped from the
@@ -371,8 +448,10 @@ def _all(text: str | None) -> set[str] | None:
             if any(is_all(t) for t in targets) and node.value is not None:  # `__all__: list[str]` declares only
                 if (value := names(node.value)) is not None:
                     exports = value
-                elif exports is None:
-                    return None  # the first assignment isn't a literal: the export set is unknown
+                elif exports is None or not any(is_all(n) for n in ast.walk(node.value)):
+                    return None  # a non-literal replacement makes the export set unknown
+                else:
+                    exports = exports | reassigned(node.value, exports)
         elif isinstance(node, ast.AugAssign) and is_all(node.target):
             if exports is None:
                 return None
@@ -399,6 +478,16 @@ by every stage; argus-atlas by argus-realms (`argus-atlas>=0.4.1,<0.5`, its chun
 another repo's pyproject depends on it."""
 
 
+def _has_no_all(text: str) -> bool:
+    """*text* parses and never mentions `__all__`. An `__all__` that can't be read is not a missing one."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return False
+    return not any((isinstance(n, ast.Name) and n.id == "__all__")
+                   or (isinstance(n, ast.alias) and "__all__" in (n.name, n.asname)) for n in ast.walk(tree))
+
+
 def public_api(path: str, old: str | None, new: str | None, *, library: bool = False) -> list[str]:
     module = _module(path)
     if module is None:
@@ -408,6 +497,8 @@ def public_api(path: str, old: str | None, new: str | None, *, library: bool = F
     if new is None:
         return [f"{path}: removes public module `{module}`"]
     before, after = _all(old), _all(new)
+    if before and after is None and _has_no_all(new):
+        return [f"{path}: removes `{module}.__all__`"]
     if before is None or after is None:
         return []
     return [f"{path}: removes `{name}` from `{module}.__all__`" for name in sorted(before - after)]
@@ -555,7 +646,10 @@ def _with_rule_docs(changes: list[Change], read: Callable[[str], str | None]) ->
 
 def git_changes(root: Path, base: str, head: str) -> list[Change]:
     def git(*args: str, ok: bool = False) -> bytes | None:
-        r = subprocess.run(["git", "-C", str(root), *args], capture_output=True)
+        try:
+            r = subprocess.run(["git", "-C", str(root), *args], capture_output=True, timeout=GIT_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            raise SystemExit(f"git {' '.join(args)}: timed out after {GIT_TIMEOUT}s") from None
         if r.returncode and not ok:
             raise SystemExit(f"git {' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
         return r.stdout if r.returncode == 0 else None
@@ -581,18 +675,22 @@ def git_changes(root: Path, base: str, head: str) -> list[Change]:
 
 
 def dir_changes(base: Path, head: Path) -> list[Change]:
-    def files(d: Path) -> dict[str, str]:
+    def files(d: Path) -> dict[str, bytes]:
         # A symlink is its target's name, as git stores it: reading through one would read outside the checkout.
-        out = {}
+        out: dict[str, bytes] = {}
         for dirpath, dirnames, filenames in os.walk(d):  # os.walk doesn't descend into a symlinked directory
             for name in filenames + [n for n in dirnames if os.path.islink(os.path.join(dirpath, n))]:
                 p = Path(dirpath, name)
-                out[p.relative_to(d).as_posix()] = (os.readlink(p) if p.is_symlink()
-                                                    else p.read_text(encoding="utf-8", errors="replace"))
+                out[p.relative_to(d).as_posix()] = (os.fsencode(os.readlink(p)) if p.is_symlink()
+                                                    else p.read_bytes())
         return out
 
+    def decode(raw: bytes | None) -> str | None:
+        return None if raw is None else raw.decode("utf-8", errors="replace")
+
     a, b = files(base), files(head)
-    return _with_rule_docs([(p, a.get(p), b.get(p)) for p in sorted(set(a) | set(b)) if a.get(p) != b.get(p)], b.get)
+    changes = [(p, decode(a.get(p)), decode(b.get(p))) for p in sorted(set(a) | set(b)) if a.get(p) != b.get(p)]
+    return _with_rule_docs(changes, lambda doc: decode(b.get(doc)))
 
 
 def main(argv: list[str] | None = None) -> int:

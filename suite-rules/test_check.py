@@ -3,6 +3,7 @@ import ast
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -218,6 +219,17 @@ class Prompts(unittest.TestCase):
         )
         self.assertEqual(sorted(check.prompts_in_py(src)), ["a cat", "a {} on a rug", "blurry", "x", "y", "z"])
 
+    def test_prompts_in_py_reads_augassign_subscripts_and_list_mutations(self):
+        src = (
+            'prompt = "base"\n'
+            'prompt += "extra"\n'
+            'cfg["system_prompt"] = "sub"\n'
+            'prompts.append("app")\n'
+            'prompts.extend(["ext1", "ext2"])\n'
+            'prompts.insert(0, "ins")\n'
+        )
+        self.assertEqual(sorted(check.prompts_in_py(src)), ["app", "base", "ext1", "ext2", "extra", "ins", "sub"])
+
     def test_jsonl_skips_comments_and_reads_prompt_keys(self):
         text = '// header\n{"prompt": "a lake", "negative": "blurry", "group": "safe"}\nnot json\n'
         self.assertEqual(check.prompts_in_jsonl(text), ["a lake", "blurry"])
@@ -262,6 +274,19 @@ class Prompts(unittest.TestCase):
                 self.assertEqual(check.main(["prompts", "--root", d]), 0)
             self.assertEqual(check.read_allowlist(root / check.PROMPT_ALLOWLIST), {"# Summarise this", "\\x"})
 
+    def test_unparseable_python_fails_the_prompt_scan(self):
+        with self.assertRaises(ValueError):
+            check.prompts_in_py("this is not python {{{")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tests").mkdir()
+            (root / "tests" / "test_a.py").write_text("this is not python {{{\n")
+            (root / check.PROMPT_ALLOWLIST).write_text("# empty\n")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(check.main(["prompts", "--root", d]), 1)
+            self.assertIn("cannot parse", out.getvalue())
+
 
 class Catalogue(unittest.TestCase):
     def test_catalogue_loads_and_every_rule_has_fixtures(self):
@@ -277,12 +302,40 @@ class Catalogue(unittest.TestCase):
     def test_bad_catalogue_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "c.toml"
-            p.write_text('[[rules]]\nid = "a"\nclass = "c"\ntool = "ruff"\nmessage = "m"\n')
-            with self.assertRaises(ValueError):
+            p.write_text('[[rules]]\nid = "a"\nclass = "c"\ntool = "ruff"\nkind = "guard"\nmessage = "m"\n')
+            with self.assertRaisesRegex(ValueError, "needs codes"):
                 check.load_rules(p)  # a ruff rule without codes
             p.write_text('[[rules]]\nid = "a"\nclass = "c"\ntool = "ruff"\ncodes = ["S1"]\nkind = "vibes"\nmessage = "m"\n')
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "kind must be"):
                 check.load_rules(p)
+
+    def test_run_ruff_emits_hits_for_all_rules_claiming_same_code(self):
+        import subprocess
+        r1 = check.Rule("rule-one", "c1", "ruff", "MEDIUM", "m1", codes=("S108",))
+        r2 = check.Rule("rule-two", "c2", "ruff", "MEDIUM", "m2", codes=("S108",))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "a.py").write_text('p = "/tmp/x"\n')
+            fake = subprocess.CompletedProcess(
+                ["ruff"], 0,
+                stdout=json.dumps([{"code": "S108", "filename": str(root / "a.py"), "location": {"row": 1}, "message": "tmp"}]),
+                stderr="",
+            )
+            with mock.patch.object(check.subprocess, "run", return_value=fake):
+                hits = check.run_ruff([r1, r2], root, [])
+        self.assertEqual([h.rule for h in hits], ["rule-one", "rule-two"])
+
+    def test_walk_raises_on_unreadable_directory(self):
+        err = PermissionError(13, "Permission denied", "/tmp/unreadable")
+
+        def fake_walk(top, *, onerror=None, **kwargs):
+            if onerror is not None:
+                onerror(err)
+            return iter(())
+
+        with mock.patch.object(check.os, "walk", side_effect=fake_walk):
+            with self.assertRaises(PermissionError):
+                check._walk(Path("/tmp"))
 
 
 class Fixtures(unittest.TestCase):
@@ -359,12 +412,36 @@ class Generate(unittest.TestCase):
         import re
         raising, predicate = re.compile(_generate.RAISING_VALIDATOR), re.compile(_generate.PREDICATE)
         for name in ("re.match", "fnmatch", "log_check", "shallow_copy", "checksum", "subprocess.check_output",
-                     "require", "ensure_dir", "safely_log"):
+                     "require", "ensure_dir", "safely_log",
+                     "argus_cortex.fs.safe_join", "safe_name", "safe_join", "safe_path"):
             self.assertFalse(raising.match(name) or predicate.match(name), name)
-        for name in ("validate_name", "argus_cortex.fs.safe_join", "safe_name", "get_or_404", "ensure_within_root"):
+        for name in ("validate_name", "get_or_404", "ensure_within_root"):
             self.assertTrue(raising.match(name), name)
-        for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root"):
+        # `_or_404` is a lookup's name only: a fetch or a load of the value is no check of it.
+        for name in ("get_object_or_404", "models.get_or_404", "first_or_404", "one_or_404", "find_site_or_404",
+                     "lookup_or_404"):
+            self.assertTrue(raising.match(name), name)
+        for name in ("fetch_or_404", "load_or_404", "download_or_404", "client.fetch_or_404", "or_404", "forget_or_404"):
+            self.assertFalse(raising.match(name), name)
+        for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root", "is_domain_valid",
+                     "is_url_safe", "obj.is_safe_url"):
             self.assertTrue(predicate.match(name), name)
+        for name in ("is_unsafe", "is_invalid", "is_disallowed", "is_unpermitted", "is_not_safe",
+                     "is_not_allowed", "obj.is_unsafe_url", "host_not_allowed", "deny_allowed",
+                     "block_list_allowed", "disallowed_permitted"):
+            self.assertFalse(predicate.match(name), name)
+
+    def test_allowlist_name_rejects_denylist_containers(self):
+        import re
+        rx = re.compile(_generate.ALLOWLIST_NAME)
+        for bad in ("DISALLOWED", "DENY_ALLOW_LIST", "BLOCKED", "FORBIDDEN_HOSTS", "disallowed_hosts", "unpermitted",
+                    "KNOWN", "SEEN", "CACHE", "KNOWN_UNSAFE", "HOSTS_DISALLOWED", "unsafe_names", "block_list_allowed",
+                    "safetensors_seen", "SAFETENSORS", "models.safetensors_files", "SHALLOW_CACHE", "THREADSAFE_CACHE"):
+            self.assertIsNone(rx.match(bad), bad)
+        for good in ("ALLOWED", "ALLOWED_HOSTS", "allowed_hosts", "permitted", "settings.ALLOWED_HOSTS",
+                     "allowed_accounts", "allowed_functions", "allowed_discs", "SAFE_NAMES", "safe_names", "NAMES_SAFE",
+                     "safe", "SAFELIST", "safeNames", "_ALLOWED", "HOSTS_ALLOWED", "cfg.host_allowlist"):
+            self.assertIsNotNone(rx.match(good), good)
 
     def test_no_sanitizer_clears_a_value_without_a_check(self):
         san = _generate.SANITIZERS
@@ -557,6 +634,18 @@ class Generate(unittest.TestCase):
         self.assertEqual(args('"{scheme}://{}/x"'), [0])
         self.assertEqual(args('"https://{sub}.{}.{}/x"'), [0, 1])
 
+    def test_nested_format_specs_in_authority_are_matched(self):
+        import re
+
+        def args(s):
+            return [i for i in range(_generate._HOLES) if re.match(_generate._unpinned_format(i), s)]
+
+        self.assertEqual(args('"{0:{w}}/users/{1}"'), [0])
+        self.assertEqual(args('"{0:>{width}}://{1}/x"'), [0, 1])
+        self.assertEqual(args('"{:{w}}://{}/x"'), [0, 1])
+        self.assertEqual(args('"{scheme:{w}}://{}/x"'), [0])
+        self.assertEqual(args('"https://api.example.com/{0:{w}}"'), [])
+
 
     def test_a_keyword_that_fills_the_host_is_a_sink(self):
         import re
@@ -642,7 +731,7 @@ class TokenCompare(unittest.TestCase):
     def regexes(self):
         import re
         text = (check.HERE / "semgrep" / "token-compare.yml").read_text()
-        found = re.findall(r"^\s+regex: '(.*)'$", text, re.MULTILINE)
+        found = re.findall(r"metavariable: \$[AB]\n\s+regex: '(.*)'$", text, re.MULTILINE)
         self.assertEqual(len(found), 2)
         self.assertEqual(found[0], found[1])  # $A and $B read one regex
         return re.compile(found[0])
@@ -662,9 +751,94 @@ class TokenCompare(unittest.TestCase):
             self.assertFalse(rx.match(name), name)
 
 
+class RuleExclusions(unittest.TestCase):
+    """What the two rules let pass, read from their regexes, so this holds without semgrep too."""
+
+    def regex(self, rule: str, metavariable: str) -> re.Pattern[str]:
+        text = (check.HERE / "semgrep" / f"{rule}.yml").read_text()
+        found = set(re.findall(rf"metavariable: {re.escape(metavariable)}\n\s+regex: '(.*)'$", text, re.MULTILINE))
+        self.assertEqual(len(found), 1, found)  # every use of it reads one regex
+        return re.compile(found.pop().replace("''", "'"))
+
+    def test_only_a_capitalised_member_of_a_token_module_is_a_lexer_constant(self):
+        module, member = self.regex("token-compare", "$M"), self.regex("token-compare", "$C")
+        for name in ("token", "tokenize"):
+            self.assertTrue(module.match(name), name)
+        for name in ("settings", "self", "access_token", "tokenizer", "Token", "tokens", "settings.tokens"):
+            self.assertFalse(module.match(name), name)
+        self.assertTrue(member.match("COMMENT"))
+        for name in ("value", "secret", "_raw"):
+            self.assertFalse(member.match(name), name)
+
+    def test_a_type_or_kind_is_compared_with_a_token_or_enum_constant(self):
+        rx = self.regex("token-compare", "$L")
+        for name in ("Token.COMMA", "lexer.Token.COMMA", "tokens.OP", "Token.Comment.Single", "TOKEN_COMMA",
+                     "lexer.TOKEN_COMMA", "AuthMethod.BEARER", "models.Credential.API_KEY"):
+            self.assertTrue(rx.match(name), name)
+        for name in ("api_token", "token.value", "API_TOKEN", "settings.API_TOKEN", "client_secret", "Settings.api_token"):
+            self.assertFalse(rx.match(name), name)
+
+    def test_only_http_and_https_are_a_scheme_allowlist(self):
+        rx = self.regex("urllib-scheme-allowlist", "$SCHEMES")
+        for ok in ('("http", "https")', "{'https', 'http'}", '["https"]', 'frozenset({"http", "https"})',
+                   "SCHEMES", "config.SCHEMES"):
+            self.assertTrue(rx.match(ok), ok)
+        for bad in ('("ftp",)', '("http", "https", "file")', '{"file"}', "()", 'frozenset({"data"})'):
+            self.assertFalse(rx.match(bad), bad)
+
+
 def _semgrep_available() -> bool:
     import shutil
     return bool(os.environ.get("SEMGREP")) or shutil.which("semgrep") is not None
+
+
+def _in_ci() -> bool:
+    return os.environ.get("CI", "").lower() in {"1", "true", "yes"} or bool(os.environ.get("GITHUB_ACTIONS"))
+
+
+@unittest.skipUnless(_semgrep_available() or _in_ci(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+class ExclusionScan(unittest.TestCase):
+    """A positive fixture passes on one hit, so this counts the functions the rule reports in it."""
+
+    def hits(self, rule_id: str, fixture: str) -> int:
+        rule = next(r for r in check.load_rules()[0] if r.id == rule_id)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "mod.py").write_text((check.HERE / "fixtures" / rule_id / fixture).read_text())
+            return len(check.run_semgrep([rule], Path(d), []))
+
+    def test_every_function_in_the_new_positive_fixtures_is_a_hit(self):
+        self.assertEqual(self.hits("token-compare", "positive_type_and_token_fields.py"), 4)
+        self.assertEqual(self.hits("token-compare", "positive_token_constants.py"), 4)
+        self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_scheme_denylist.py"), 3)
+        self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_check_not_before.py"), 4)
+        self.assertEqual(self.hits("urllib-scheme-allowlist", "negative_check_before.py"), 0)
+
+    def test_unbounded_read_sees_every_whole_body_reader_of_a_route(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "unbounded-read")
+        head = "from fastapi import FastAPI, Request\n\napp = FastAPI()\n\n\n"
+        reads = ("await request.json()", "await request.form()", "await request.form(max_files=2)",
+                 "[c async for c in request.stream()]")
+        routes = [f'@app.post("/{n}")\nasync def r{n}(request: Request):\n    return {read}\n' for n, read in enumerate(reads)]
+        routes.append('@app.post("/named")\nasync def named(http_request: Request):\n    return await http_request.body()\n')
+        text = head + "\n\n".join(routes)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(text)
+            lines = sorted({h.line for h in check.run_semgrep([rule], Path(d), [])})
+        want = [n for n, line in enumerate(text.splitlines(), 1) if line.startswith("    return")]
+        self.assertEqual(lines, want)
+
+    def test_admin_fail_open_leaves_only_a_whole_opt_out_then_raise_alone(self):
+        self.assertEqual(self.hits("admin-fail-open", "negative.py"), 0)
+        rule = next(r for r in check.load_rules()[0] if r.id == "admin-fail-open")
+        text = (check.HERE / "fixtures" / "admin-fail-open" / "positive.py").read_text()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "mod.py").write_text(text)
+            lines = {h.line for h in check.run_semgrep([rule], Path(d), [])}
+        found = {f.name for f in ast.walk(ast.parse(text)) if isinstance(f, ast.FunctionDef)
+                 and any(f.lineno <= n <= f.end_lineno for n in lines)}
+        for name in ("check_caller", "open_before_the_opt_out", "open_after_the_opt_out", "open_in_the_else",
+                     "open_on_a_call_that_is_no_opt_out", "open_on_a_method_of_an_opt_out_object"):
+            self.assertIn(name, found)
 
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
@@ -754,6 +928,59 @@ class TaintFixtures(unittest.TestCase):
             Path(d, "app.py").write_text(code)
             hits = check.run_semgrep([rule], Path(d), [])
         self.assertEqual(sorted(h.line for h in hits), [11, 12, 13, 14, 15, 16])
+
+    def test_url_rule_does_not_trust_name_only_safe_join_or_safe_name(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-url-outbound")
+        code = (
+            "import requests\nfrom fastapi import FastAPI\n\napp = FastAPI()\nBASE = 'https://ex.com'\n\n\n"
+            "@app.get('/a')\ndef a(url: str):\n    safe_join(BASE, url)\n    requests.get(url)\n\n"
+            "@app.get('/b')\ndef b(url: str):\n    safe_name(url)\n    requests.get(url)\n\n"
+            "@app.get('/c')\ndef c(url: str):\n    safe_path(url)\n    requests.get(url)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [11, 16, 21])
+
+    def test_hardlink_to_and_symlink_to_taint_receiver(self):
+        code = (
+            "import json\nfrom pathlib import Path\nfrom fastapi import FastAPI\n\n"
+            "app = FastAPI()\nROOT = Path('/srv')\nSAFE_TARGET = Path('/srv/ok')\n\n\n"
+            "@app.post('/l')\ndef link(name: str):\n"
+            "    p = ROOT / name\n    p.hardlink_to(SAFE_TARGET)\n    p.symlink_to(SAFE_TARGET)\n\n"
+            "def data_link(text: str):\n"
+            "    p = ROOT / json.loads(text)['name']\n    p.hardlink_to(SAFE_TARGET)\n    p.symlink_to(SAFE_TARGET)\n"
+        )
+        rules = {r.id: r for r in check.load_rules()[0]}
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            req_hits = check.run_semgrep([rules["request-path-to-fs"]], Path(d), [])
+            data_hits = check.run_semgrep([rules["data-path-join"]], Path(d), [])
+        self.assertEqual(sorted(h.line for h in req_hits), [13, 14])
+        self.assertEqual(sorted(h.line for h in data_hits), [18, 19])
+
+    def test_allowlist_body_cancelled_by_other_rebindings(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "from pathlib import Path\nfrom fastapi import FastAPI\n\n"
+            "app = FastAPI()\nALLOWED = {'a', 'b'}\nROOT = Path('/srv')\n\n"
+            "@app.get('/aug')\ndef aug(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        name += other\n        open(ROOT / name)\n\n"
+            "@app.get('/t1')\ndef t1(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        name, _ = (other, '')\n        open(ROOT / name)\n\n"
+            "@app.get('/t2')\ndef t2(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        _, name = ('', other)\n        open(ROOT / name)\n\n"
+            "@app.get('/for')\ndef fl(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        for name in [other]:\n            open(ROOT / name)\n\n"
+            "@app.get('/with')\ndef wm(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        with other as name:\n            open(ROOT / name)\n\n"
+            "@app.get('/wal')\ndef wal(name: str, other: str):\n"
+            "    if name in ALLOWED:\n        if (name := other):\n            open(ROOT / name)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [12, 18, 24, 30, 36, 42])
 
     def test_only_argus_cortex_fs_clears_a_data_path(self):
         # The same call clears the value when it is cortex's and nothing when it is a local function of that name.
@@ -884,6 +1111,265 @@ class ServiceDirectory(unittest.TestCase):
             "            pass\n"
             "        await self.inner(scope, receive, send)\n")
         self.assertEqual(self.hits({"engines/widget/server.py": guard}), [])
+
+
+class PathAndTimeout(unittest.TestCase):
+    def test_line_refuses_path_escaping_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            outside = parent / "outside.txt"
+            outside.write_text("SECRET\n", encoding="utf-8")
+            root = parent / "repo"
+            root.mkdir()
+            (root / "link.py").symlink_to(outside)
+            self.assertEqual(check._line(root, "../outside.txt", 1), "")
+            self.assertEqual(check._line(root, "link.py", 1), "")
+
+    def test_run_ruff_passes_timeout(self):
+        import subprocess
+        from unittest import mock
+
+        rule = next(r for r in check.load_rules()[0] if r.tool == "ruff")
+        fake = subprocess.CompletedProcess([], 0, "[]", "")
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, "run", return_value=fake) as run_mock:
+                check.run_ruff([rule], Path(tmp), [])
+        timeout = run_mock.call_args.kwargs.get("timeout")
+        self.assertIsInstance(timeout, (int, float))
+        self.assertGreater(timeout, 0)
+
+    def test_fixtures_refuses_rule_id_escaping_fixtures_root(self):
+        for bad_id in ("../escape", "/tmp/evil"):
+            rule = check.Rule(
+                id=bad_id, cls="test", tool="ruff", severity="MEDIUM", message="desc", codes=("E",), kind="guard"
+            )
+            res = check.fixtures([rule])
+            self.assertEqual(len(res), 1)
+            self.assertFalse(res[0]["ok"])
+            self.assertIn("outside fixtures root", res[0]["note"])
+
+
+class Batch3Semgrep(unittest.TestCase):
+    def test_cortex_util_copy_ignores_unrelated_cortex_calls(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "cortex-util-copy")
+        code = (
+            "import argus_cortex\n"
+            "from datetime import datetime, timezone\n\n"
+            "def utc_now():\n"
+            "    argus_cortex.other()\n"
+            "    return datetime.now(timezone.utc)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual([h.line for h in hits], [4])
+
+    def test_url_validator_does_not_clear_taint_when_result_is_captured_or_branched(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-url-outbound")
+        code = (
+            "import requests\nfrom fastapi import FastAPI\n\napp = FastAPI()\n\n"
+            "@app.get('/a')\ndef captured(url: str):\n    ok = validate_url(url)\n    requests.get(url)\n\n"
+            "@app.get('/b')\ndef branched(url: str):\n    if validate_url(url):\n        pass\n    requests.get(url)\n\n"
+            "@app.get('/c')\ndef standalone(url: str):\n    validate_url(url)\n    requests.get(url)\n\n"
+            "@app.get('/d')\ndef returned(url: str):\n    requests.get(validate_url(url))\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [9, 15])
+
+    def test_disallowed_container_does_not_sanitize_path_body(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "from pathlib import Path\nfrom fastapi import FastAPI\n\n"
+            "app = FastAPI()\nROOT = Path('/srv')\nDISALLOWED = {'secret'}\nALLOWED = {'ok'}\n\n"
+            "@app.get('/bad')\ndef bad(name: str):\n    if name in DISALLOWED:\n        return open(ROOT / name).read()\n\n"
+            "@app.get('/good')\ndef good(name: str):\n    if name in ALLOWED:\n        return open(ROOT / name).read()\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual([h.line for h in hits], [12])
+
+    def test_malformed_baseline_in_baseline_rules_returns_usage_error(self):
+        import io
+        from contextlib import redirect_stderr
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "baseline.json").write_text('{"entries": []}', encoding="utf-8")
+            err = io.StringIO()
+            with mock.patch.object(check, "load_rules", return_value=([], {})), \
+                    mock.patch.object(check, "scan", return_value=[]), \
+                    mock.patch.object(check, "baseline_rules", side_effect=ValueError("bad rules")), \
+                    redirect_stderr(err):
+                code = check.main(["check", "--root", d, "--baseline", "baseline.json"])
+        self.assertEqual(code, 2)
+        self.assertIn("bad rules", err.getvalue())
+
+
+class Batch5Semgrep(unittest.TestCase):
+    def test_flask_request_sources_reach_outbound_url(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-url-outbound")
+        code = (
+            "import requests\n"
+            "def f(request):\n"
+            "    requests.get(request.json['url'])\n"
+            "    requests.get(request.data)\n"
+            "    requests.get(request.get_data())\n"
+            "    requests.get(request.full_path)\n"
+            "    requests.get(request.view_args['url'])\n"
+            "    requests.get(request.base_url)\n"
+            "    requests.get(request.host)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [3, 4, 5, 6, 7, 8, 9])
+
+    def test_path_sinks_cover_keyword_args_and_os_fs_calls(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        code = (
+            "import os\n"
+            "from fastapi import FastAPI\n"
+            "from fastapi.responses import FileResponse\n"
+            "from flask import send_file\n"
+            "app = FastAPI()\n"
+            "@app.get('/a')\n"
+            "def kw(p: str):\n"
+            "    open(file=p)\n"
+            "    FileResponse(path=p)\n"
+            "    send_file(path_or_file=p)\n"
+            "@app.get('/b')\n"
+            "def calls(p: str):\n"
+            "    os.stat(p)\n"
+            "    os.listdir(p)\n"
+            "    os.path.exists(p)\n"
+            "    os.makedirs(p)\n"
+        )
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(code)
+            hits = check.run_semgrep([rule], Path(d), [])
+        self.assertEqual(sorted(h.line for h in hits), [8, 9, 10, 13, 14, 15, 16])
+
+
+class Batch5Rules(unittest.TestCase):
+    """What the rules' text lets pass, so these hold without semgrep; Batch5Scan runs the same cases through it."""
+
+    regex = RuleExclusions.regex
+
+    def test_a_type_compared_with_a_settings_constant_is_a_credential_check(self):
+        rx = self.regex("token-compare", "$L")
+        for name in ("settings.tokens.ADMIN", "Config.API_TOKEN", "app.settings.Token.ADMIN", "secrets.TOKEN_ADMIN",
+                     "self.config.Tokens.ADMIN", "Settings.TOKEN_ADMIN", "os.environ.TOKEN_ADMIN", "cfg.tokens.ADMIN"):
+            self.assertFalse(rx.match(name), name)
+        # A lexer or an enum that only sounds like one is still exempt.
+        for name in ("Token.COMMA", "lexer.Token.COMMA", "AuthMethod.API_KEY", "ConfigKind.TOKEN", "Environment.PROD",
+                     "envelope.Token.COMMA"):
+            self.assertTrue(rx.match(name), name)
+
+    def test_a_record_copy_is_not_a_path_replace(self):
+        receiver, argument = self.regex("cortex-util-copy", "$P"), self.regex("cortex-util-copy", "$Q")
+        for name in ("dataclasses", "copy"):
+            self.assertFalse(receiver.match(name), name)
+        for name in ("tmp", "self.tmp", "path.with_suffix('.tmp')", "copy_path", "dataclasses_dir"):
+            self.assertTrue(receiver.match(name), name)
+        self.assertFalse(argument.match("**changes"))
+        self.assertFalse(argument.match("*args"))
+        self.assertTrue(argument.match("path"))
+
+    def test_a_named_scheme_constant_set_in_the_file_must_be_http_only(self):
+        text = (check.HERE / "semgrep" / "urllib-scheme-allowlist.yml").read_text()
+        # Every `not in $SCHEMES` check is held to the constant's own assignment.
+        held = len(re.findall(r"\$SCHEMES = \$VALUE\n\s+\.\.\.\n", text))
+        self.assertEqual(text.count("not in $SCHEMES ...>:"), held)
+        self.assertGreater(held, 0)
+        wide = self.regex("urllib-scheme-allowlist", "$VALUE")  # matches a value that is not an http(s)-only literal
+        for value in ('("http", "https", "file")', 'frozenset({"https", "ftp"})', "load_schemes()", "OTHER", "()"):
+            self.assertTrue(wide.match(value), value)
+        for value in ('("http", "https")', "{'https'}", 'frozenset({"http", "https"})', '["https", "http"]'):
+            self.assertFalse(wide.match(value), value)
+
+    def test_a_scheme_helper_returns_the_url_it_checked(self):
+        text = (check.HERE / "semgrep" / "urllib-scheme-allowlist.yml").read_text()
+        helpers = re.findall(r"def \$HELPER\(\.\.\.\):\n(?:\s+.*\n)*?\s+if <\.\.\. <\.\.\. (\S+)\.scheme \.\.\.>.*\n"
+                             r"\s+\.\.\.\n\s+\.\.\.\n\s+(.*)\n", text)
+        self.assertGreater(len(helpers), 0)
+        self.assertNotIn("$X.scheme", text)  # no check on just any object
+        for checked, after in helpers:
+            self.assertIn(checked, ("$PARSE($U)", "$P"))
+            self.assertIn(after, ("return <... $U ...>", "return <... $P ...>"), after)
+        self.assertEqual(len(helpers), text.count("def $HELPER(...):"))
+
+    def test_a_local_literal_is_assigned_before_the_check_and_unchanged(self):
+        body = _generate._in_allowlist_body()
+        for lit in _generate._LITERALS:
+            # The read is in the code after the assignment, not merely in a function that holds one.
+            self.assertIn(f"              - pattern-inside: |\n                  $C = {lit}\n                  ...\n", body)
+        for change in ("$C += $V", "$C |= $V", "del $C"):
+            self.assertIn(f"                - pattern-inside: |\n                    {change}\n                    ...\n", body)
+            self.assertIn(f"                    if $COND:\n                        ...\n                        {change}\n", body)
+        self.assertIn("                        if $COND:\n                            ...\n                            $C = $NEW\n", body)
+        # A plain reassignment is read at any depth after the literal, in whatever statement it sits (a `try` with a
+        # tuple handler, a `match` arm), as it was before the check was ordered.
+        for lit in _generate._LITERALS:
+            self.assertIn(f"                    - pattern-inside: |\n                        $C = {lit.replace('$L', '$R')}\n"
+                          "                        ...\n                        $C = $NEW\n                        ...\n", body)
+        # A literal's own metavariables: one shared with `$X = $V` or `except $E:` would have to be the same code there.
+        used = set(re.findall(r"\$[A-Z]+", " ".join(_generate._LITERALS)))
+        others = set(re.findall(r"\$[A-Z]+", " ".join(_generate._ASSIGNED + _generate._EXTRA_REBIND_STMTS)))
+        self.assertEqual(used & others, set())
+
+
+@unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+class Batch5Scan(unittest.TestCase):
+    """A positive fixture passes on one hit, so these hold every case in the batch's fixtures."""
+
+    def lines(self, rule_id: str, fixture: str) -> tuple[str, set[int]]:
+        rule = next(r for r in check.load_rules()[0] if r.id == rule_id)
+        text = (check.HERE / "fixtures" / rule_id / fixture).read_text()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(text)
+            return text, {h.line for h in check.run_semgrep([rule], Path(d), [])}
+
+    def assert_every_function_hit(self, rule_id: str, fixture: str, helpers: tuple[str, ...] = ()) -> None:
+        text, lines = self.lines(rule_id, fixture)
+        functions = [f for f in ast.parse(text).body if isinstance(f, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        self.assertGreater(len(functions), len(helpers))
+        for fn in functions:
+            with self.subTest(rule=rule_id, fixture=fixture, function=fn.name):
+                hit = bool(lines & set(range(fn.lineno, fn.end_lineno + 1)))
+                self.assertEqual(hit, fn.name not in helpers)
+
+    def test_a_type_compared_with_a_settings_constant_is_reported(self):
+        self.assert_every_function_hit("token-compare", "positive_type_from_settings.py")
+        self.assertEqual(self.lines("token-compare", "negative_lexer_constants.py")[1], set())
+
+    def test_a_record_copy_under_a_write_name_is_not_reported(self):
+        self.assertEqual(self.lines("cortex-util-copy", "negative.py")[1], set())
+        text, lines = self.lines("cortex-util-copy", "positive.py")
+        fn = next(f for f in ast.parse(text).body if getattr(f, "name", "") == "write_atomic_record")
+        self.assertIn(fn.lineno, lines)  # the rename beside the copy is still one
+
+    def test_or_404_clears_a_url_for_a_lookup_only(self):
+        self.assert_every_function_hit("request-url-outbound", "positive_or_404_not_a_lookup.py")
+        self.assertEqual(self.lines("request-url-outbound", "negative_lookup_or_404.py")[1], set())
+
+    def test_a_wide_named_scheme_constant_is_reported(self):
+        self.assert_every_function_hit("urllib-scheme-allowlist", "positive_named_constant_wide.py",
+                                       helpers=("_endpoint", "_require"))
+        self.assertEqual(self.lines("urllib-scheme-allowlist", "negative_named_constant.py")[1], set())
+
+    def test_a_helper_that_returns_another_url_is_reported(self):
+        self.assert_every_function_hit("urllib-scheme-allowlist", "positive_helper_returns_other_url.py",
+                                       helpers=("_callback", "_mirror", "_later"))
+        for fixture in ("negative_helper_returns_checked_url.py", "negative_lightbox71.py"):
+            self.assertEqual(self.lines("urllib-scheme-allowlist", fixture)[1], set(), fixture)
+
+    def test_a_local_literal_assigned_later_or_changed_is_reported(self):
+        for fixture in ("positive_local_literal_assigned_later.py", "positive_local_literal_changed.py"):
+            self.assert_every_function_hit("request-path-to-fs", fixture)
+        self.assertEqual(self.lines("request-path-to-fs", "negative_local_literal.py")[1], set())
 
 
 if __name__ == "__main__":

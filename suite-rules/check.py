@@ -111,9 +111,16 @@ def _cmd(env: str, default: str) -> list[str]:
     return shlex.split(os.environ.get(env) or default)
 
 
+TOOL_TIMEOUT = 600
+
+
 def _line(root: Path, rel: str, n: int) -> str:
     try:
-        lines = (root / rel).read_text(encoding="utf-8", errors="replace").splitlines()
+        resolved_root = root.resolve()
+        target = (resolved_root / rel).resolve()
+        if not target.is_relative_to(resolved_root):
+            return ""
+        lines = target.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return ""
     return " ".join(lines[n - 1].split()) if 0 < n <= len(lines) else ""
@@ -124,24 +131,32 @@ def _targets(root: Path, paths: list[str]) -> list[str]:
 
 
 def run_ruff(rules: list[Rule], root: Path, paths: list[str], *, exclude: tuple[str, ...] = EXCLUDE) -> list[Hit]:
-    by_code = {c: r for r in rules if r.tool == "ruff" for c in r.codes}
+    by_code: dict[str, list[Rule]] = {}
+    for r in rules:
+        if r.tool == "ruff":
+            for c in r.codes:
+                by_code.setdefault(c, []).append(r)
     if not by_code:
         return []
     cmd = [*_cmd("RUFF", "ruff"), "check", "--isolated", "--no-cache", "--exit-zero", "--output-format", "json",
            "--select", ",".join(sorted(by_code))]
     if exclude:
         cmd += ["--extend-exclude", ",".join(exclude)]
-    r = subprocess.run([*cmd, *_targets(root, paths)], cwd=root, capture_output=True, text=True, check=False)
+    r = subprocess.run([*cmd, *_targets(root, paths)], cwd=root, capture_output=True, text=True, check=False,
+                       timeout=TOOL_TIMEOUT)
     if r.returncode != 0:
         raise RuntimeError(f"ruff failed: {r.stderr.strip()[:500]}")
     hits = []
     for d in json.loads(r.stdout or "[]"):
-        rule = by_code.get(d.get("code") or "")
-        if rule is None:
+        matched = by_code.get(d.get("code") or "")
+        if not matched:
             continue
         rel = os.path.relpath(d["filename"], root)
         n = int((d.get("location") or {}).get("row") or 0)
-        hits.append(Hit(rule.id, rel, n, _line(root, rel, n), f"{d.get('code')}: {d.get('message', '')}"))
+        line_text = _line(root, rel, n)
+        detail = f"{d.get('code')}: {d.get('message', '')}"
+        for rule in matched:
+            hits.append(Hit(rule.id, rel, n, line_text, detail))
     return hits
 
 
@@ -166,7 +181,8 @@ def run_semgrep(rules: list[Rule], root: Path, paths: list[str], *, exclude: tup
         cmd += ["--config", str(r.semgrep_config)]
     for e in exclude:
         cmd += ["--exclude", e]
-    r = subprocess.run([*cmd, *_targets(root, paths)], cwd=root, capture_output=True, text=True, check=False)
+    r = subprocess.run([*cmd, *_targets(root, paths)], cwd=root, capture_output=True, text=True, check=False,
+                       timeout=TOOL_TIMEOUT)
     # Without --error semgrep exits 0 whatever it finds, and a crash (a Python traceback) exits 1 with no JSON,
     # so an exit code alone can't tell "no hits" from "never ran": a run counts only with its JSON report.
     try:
@@ -381,13 +397,18 @@ def fixtures(rules: list[Rule] | None = None) -> list[dict]:
     one-file rule is.
     """
     rules = rules if rules is not None else load_rules()[0]
+    fixtures_root = (HERE / "fixtures").resolve()
     out = []
     for r in rules:
-        d = HERE / "fixtures" / r.id
-        pos, neg = _fixture_files(d, "positive"), _fixture_files(d, "negative")
-        pos_dirs, neg_dirs = _fixture_dirs(d, "positive"), _fixture_dirs(d, "negative")
+        d = (fixtures_root / r.id).resolve()
         res = {"rule": r.id, "class": r.cls, "kind": r.kind, "tool": r.tool, "ok": False, "positive_hits": 0, "negative_hits": 0,
                "note": ""}
+        if not d.is_relative_to(fixtures_root) or d == fixtures_root:
+            res["note"] = f"invalid rule id outside fixtures root: {r.id}"
+            out.append(res)
+            continue
+        pos, neg = _fixture_files(d, "positive"), _fixture_files(d, "negative")
+        pos_dirs, neg_dirs = _fixture_dirs(d, "positive"), _fixture_dirs(d, "negative")
         if not (pos or pos_dirs) or not (neg or neg_dirs):
             res["note"] = "needs a positive and a negative fixture"
             out.append(res)
@@ -455,6 +476,8 @@ def _target_name(node: ast.AST | None) -> str:
         return node.id
     if isinstance(node, ast.Attribute):
         return node.attr
+    if isinstance(node, ast.Subscript):
+        return _target_name(node.slice)
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
         return node.value
     return ""
@@ -464,8 +487,8 @@ def prompts_in_py(text: str) -> list[str]:
     """Prompts in Python source: values of prompt-named keywords, dict keys and assignments."""
     try:
         tree = ast.parse(text)
-    except SyntaxError:
-        return []
+    except SyntaxError as exc:
+        raise ValueError(f"cannot parse Python source: {exc}") from exc
     out = []
     for n in ast.walk(tree):
         pairs: list[tuple[str, ast.AST]] = []
@@ -475,8 +498,15 @@ def prompts_in_py(text: str) -> list[str]:
             pairs += [(_target_name(k), v) for k, v in zip(n.keys, n.values) if k is not None]
         elif isinstance(n, ast.Assign):
             pairs += [(_target_name(t), n.value) for t in n.targets]
+        elif isinstance(n, ast.AugAssign):
+            pairs.append((_target_name(n.target), n.value))
         elif isinstance(n, ast.AnnAssign) and n.value is not None:
             pairs.append((_target_name(n.target), n.value))
+        elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute):
+            if n.func.attr in {"append", "extend"} and n.args:
+                pairs.append((_target_name(n.func.value), n.args[0]))
+            elif n.func.attr == "insert" and len(n.args) >= 2:
+                pairs.append((_target_name(n.func.value), n.args[1]))
         for name, value in pairs:
             if PROMPT_NAME.search(name):
                 out += [_norm(s) for s in _strings(value) if s.strip()]
@@ -502,8 +532,11 @@ def prompts_in_jsonl(text: str) -> list[str]:
 def _walk(root: Path) -> list[Path]:
     """The .py and .jsonl files under *root*, never descending into _SKIP_DIRS (node_modules alone
     can hold hundreds of thousands of files)."""
+    def _fail(err: OSError) -> None:
+        raise err
+
     out = []
-    for d, dirs, files in os.walk(root):
+    for d, dirs, files in os.walk(root, onerror=_fail):
         dirs[:] = [x for x in dirs if x not in _SKIP_DIRS]
         out += [Path(d, f) for f in files if f.endswith((".py", ".jsonl"))]
     return sorted(out)
@@ -518,7 +551,10 @@ def collect_prompts(root: Path, paths: list[str] | None = None) -> dict[str, lis
         rel = f.relative_to(root)
         listed = any(f.resolve() == e or e in f.resolve().parents for e in extra)
         if f.suffix == ".py" and (listed or _is_test(rel)):
-            got = prompts_in_py(f.read_text(encoding="utf-8", errors="replace"))
+            try:
+                got = prompts_in_py(f.read_text(encoding="utf-8", errors="replace"))
+            except ValueError as exc:
+                raise ValueError(f"{rel.as_posix()}: {exc}") from exc
         elif f.suffix == ".jsonl" and (listed or _is_test(rel) or "eval" in rel.parts[:-1]):
             got = prompts_in_jsonl(f.read_text(encoding="utf-8", errors="replace"))
         else:
@@ -556,7 +592,11 @@ def _print_hits(hits: list[Hit]) -> None:
 
 
 def _prompts(root: Path, allowlist: str, write: bool, paths: list[str]) -> int:
-    found = collect_prompts(root, paths)
+    try:
+        found = collect_prompts(root, paths)
+    except ValueError as exc:
+        print(exc)
+        return 1
     path = root / allowlist
     if write:
         write_allowlist(path, list(found))
@@ -631,11 +671,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         base = read_baseline(Path(a.base_baseline)) if a.base_baseline else None
         head = read_baseline(root / a.baseline)
+        base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
+        head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
-    head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
     rep = compare(hits, head, base, base_rules,
                   head_rules if head_rules is not None else frozenset(), frozenset(r.id for r in rules))
     by_rule = {r.id: r for r in rules}

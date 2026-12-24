@@ -62,6 +62,14 @@ class Lint(unittest.TestCase):
         adr, errors = check.parse("docs/adr/0001-x.md", "---\nstatus: accepted  # proposed | accepted\n---\n# 0001. X\n")
         self.assertEqual((adr.meta["status"], errors), ("accepted", []))
 
+    def test_duplicate_front_matter_key_is_reported(self):
+        adr, errors = check.parse(
+            "docs/adr/0001-x.md",
+            "---\nstatus: proposed\nstatus: accepted\n---\n# 0001. X\n",
+        )
+        self.assertEqual(adr.meta["status"], "proposed")
+        self.assertEqual(errors, ["docs/adr/0001-x.md: duplicate front matter key `status`"])
+
 
     def test_a_quoted_hash_is_not_a_comment(self):
         adr, _ = check.parse("docs/adr/0001-x.md",
@@ -83,6 +91,11 @@ class Lint(unittest.TestCase):
         adr, _ = check.parse("docs/adr/0001-x.md", "---\ntitle: 'Don''t vendor #12'  # why\n---\n# 0001. X\n")
         self.assertEqual(adr.meta["title"], "Don't vendor #12")
 
+    def test_quoted_mapping_values_preserve_hash_before_comment(self):
+        self.assertEqual(check._strip_comment('title: "Supersede #12"  # comment'), 'title: "Supersede #12"  ')
+        self.assertEqual(check._strip_comment("title: 'Supersede #12'  # comment"), "title: 'Supersede #12'  ")
+        self.assertEqual(check._strip_comment("note: Don't # comment"), "note: Don't ")
+
     def test_only_one_matching_quote_pair_is_removed(self):
         self.assertEqual(check._scalar('"Drop \'legacy\'"'), "Drop 'legacy'")
         self.assertEqual(check._scalar('"say \\"hi\\" in C:\\\\tmp"'), 'say "hi" in C:\\tmp')
@@ -102,6 +115,31 @@ class Lint(unittest.TestCase):
                                   "| [0002](0002-b.md) | accepted | |\n",
         }
         self.assertEqual(check.lint(files), ["docs/adr/README.md: doesn't list 0003-c.md"])
+
+    def test_an_index_link_with_a_directory_prefix_is_that_adrs_row(self):
+        # `../adr/0001-a.md` matched no file name, so the ADR read as unlisted.
+        meta = "---\nstatus: {}\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: []\nsuperseded-by: []\ntags: []\n---\n"
+        files = {f"docs/adr/000{n}-{c}.md": meta.format("accepted") + f"# 000{n}. {c.upper()}\n"
+                 for n, c in enumerate("abcd", 1)}
+        rows = "| [0001](../adr/0001-a.md) | {} |\n| [0002](/docs/adr/0002-b.md#context) | accepted |\n" \
+               "| [0003](./0003-c.md) | accepted |\n| [0004](../../docs/adr/./0004-d.md) | accepted |\n"
+        files["docs/adr/README.md"] = "| ADR | Status |\n|---|---|\n" + rows.format("accepted")
+        self.assertEqual(check.lint(files), [])
+        files["docs/adr/README.md"] = "| ADR | Status |\n|---|---|\n" + rows.format("proposed")
+        self.assertEqual(check.lint(files),
+                         ["docs/adr/README.md: lists 0001-a.md as `proposed`, but its status is `accepted`"])
+        files["docs/adr/README.md"] += "| [0005](../adr/0005-e.md) | accepted |\n"
+        self.assertIn("docs/adr/README.md: links 0005-e.md, which doesn't exist", check.lint(files))
+
+    def test_a_link_to_an_adr_somewhere_else_is_not_an_index_row(self):
+        # The other direction: a same-named file in another directory or repo neither lists the ADR nor is missing.
+        meta = "---\nstatus: accepted\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: []\nsuperseded-by: []\ntags: []\n---\n"
+        elsewhere = ("See [cortex](https://github.com/o/r/blob/dev/docs/adr/0001-a.md), [old](../old/0001-a.md), "
+                     "[nested](docs/adr/0001-a.md) and [other](../../other/docs/adr/0009-z.md).\n")
+        files = {"docs/adr/0001-a.md": meta + "# 0001. A\n", "docs/adr/README.md": elsewhere}
+        self.assertEqual(check.lint(files), ["docs/adr/README.md: doesn't list 0001-a.md"])
+        files["docs/adr/README.md"] += "| [0001](0001-a.md) | accepted |\n"
+        self.assertEqual(check.lint(files), [])
 
     def test_annotations_escape_newlines_and_property_separators(self):
         out = io.StringIO()
@@ -171,6 +209,33 @@ class Immutable(unittest.TestCase):
             subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
                             "-q", "--allow-empty", "-m", "empty"], check=True)
             self.assertEqual(run("immutable", "--base", "HEAD", "--root", tmp)[0], 0)
+
+    def test_read_ref_passes_timeout(self):
+        from unittest import mock
+
+        seen = []
+
+        def fake_run(cmd, **kwargs):
+            seen.append(kwargs.get("timeout"))
+            return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+        with mock.patch.object(check.subprocess, "run", fake_run):
+            check.read_ref(Path("."), "HEAD")
+        self.assertTrue(seen)
+        for t in seen:
+            self.assertIsInstance(t, (int, float))
+            self.assertGreater(t, 0)
+
+    def test_read_ref_handles_non_utf8_blob(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            adr_dir = Path(tmp) / "docs" / "adr"
+            adr_dir.mkdir(parents=True)
+            (adr_dir / "0001-bin.md").write_bytes(b"ok \xff\xfe end\n")
+            for args in (["init", "-q"], ["add", "."],
+                         ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "base"]):
+                subprocess.run(["git", "-C", tmp, *args], check=True, capture_output=True)
+            got = check.read_ref(Path(tmp), "HEAD")
+            self.assertEqual(got, {"docs/adr/0001-bin.md": "ok \ufffd\ufffd end\n"})
 
 
 if __name__ == "__main__":

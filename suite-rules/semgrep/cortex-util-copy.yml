@@ -58,11 +58,6 @@ rules:
                 ...
                 <... argus_cortex.timestamps.$G(...) ...>
                 ...
-          - pattern-not: |
-              def $F(...):
-                ...
-                <... argus_cortex.$G(...) ...>
-                ...
       # A [0, 1] clamp of one value: the copy cortex replaced answers 1.0 for NaN.
       - patterns:
           - focus-metavariable: $F
@@ -118,11 +113,6 @@ rules:
                 ...
                 <... argus_cortex.hashing.$G(...) ...>
                 ...
-          - pattern-not: |
-              def $F(...):
-                ...
-                <... argus_cortex.$G(...) ...>
-                ...
       # An atomic write (temp file, then rename over the target) or a directory fsync.
       - patterns:
           - focus-metavariable: $F
@@ -147,11 +137,21 @@ rules:
                     ...
                     <... os.rename(...) ...>
                     ...
-              - pattern: |
-                  def $F(...):
-                    ...
-                    <... $P.replace($Q) ...>
-                    ...
+              # Path.replace(target) takes the target alone. dataclasses.replace(obj) and copy.replace(obj) copy an
+              # object, and `x.replace(**changes)` is a record's method: neither moves a file. A string's replace takes
+              # two arguments, so it never matched.
+              - patterns:
+                  - pattern: |
+                      def $F(...):
+                        ...
+                        <... $P.replace($Q) ...>
+                        ...
+                  - metavariable-regex:
+                      metavariable: $P
+                      regex: '^(?!(?:dataclasses|copy)$)'
+                  - metavariable-regex:
+                      metavariable: $Q
+                      regex: '^(?!\*)'
               - pattern: |
                   def $F(...):
                     ...

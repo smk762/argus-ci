@@ -1,13 +1,13 @@
 # Invariants
 
-Rows a check enforces. The root CLAUDE.md keeps judgment calls and known gaps.
+Rows a check enforces, except where a row says it only warns. The root CLAUDE.md keeps judgment calls and known gaps.
 
 ## Must never happen
 
 | Never | Enforced by |
 |---|---|
 | A compose service publishes a port off loopback, uses the host network, or has a `ports:` value the check cannot read | `suite-rules` `compose-loopback` (`suite-rules/compose_ports.py`) |
-| A Dockerfile's final stage runs as root, or as a named user that stage never creates | `suite-check.yml` `dockerfile-user` (`scripts/check_dockerfile_user.py`), warn-first |
+| A Dockerfile's final stage runs as root, or as a named user that stage never creates | `suite-check.yml` `dockerfile-user` (`scripts/check_dockerfile_user.py`). **Advisory for now**: it warns and does not fail the job, so such an image can still merge, until every consumer's Dockerfile passes |
 | A test file reimplements the Dockerfile `USER` / `useradd` parser | `suite-rules` `dockerfile-user-copy` (`suite-rules/dockerfile_user_copy.py`) |
 | `AGENTS.md` or `.cursor/rules/agent-coding-packs.mdc` is at the repo root and `.github/CODEOWNERS` does not assign it an owner | `suite-rules` `agent-instruction-owners` (`suite-rules/codeowners_stubs.py`) |
 | A library module imports `cli`, `server` or `__main__`, or `.importlinter`'s `entrypoints-on-top` contract names a missing entry point or omits a public module | `suite-rules` `entrypoints-on-top` (`suite-rules/entrypoints.py`) |
@@ -29,7 +29,7 @@ Rows a check enforces. The root CLAUDE.md keeps judgment calls and known gaps.
 | A consumer's suite-rules baseline that grows, except with the hits of a rule new to it | `check.py check --base-baseline` (`test_check.py::test_ratchet_rejects_a_growing_baseline`, `::test_a_rule_new_to_the_base_baseline_may_enter_once`) |
 | A broken import-linter contract, or a new `ignore_imports` line | `import-contracts.yml` |
 | A semgrep generator change that misses an oracle flow or adds false positives | `suite-rules/test_generator_oracle.py` (request-path-to-fs guards and loops; URL sinks and propagators: the fixtures) |
-| Stale generated semgrep rules | `suite-rules-self-test.yml` (`_generate.py` + `git diff --exit-code`) |
+| Stale generated semgrep rules | `suite-rules-self-test.yml` (`_generate.py` + `git add -N` + `git diff --exit-code`) |
 | A consumer's CLAUDE.md without the argus-suite block, or a repo with no SUITE.md row | `suite-check.yml` |
 | A consumer's ADRs malformed, unindexed, or with a one-sided supersede link | `suite-check.yml` `adr` job → `adr/check.py lint` (`adr/test_check.py`, `adr/fixtures/lint/`) |
 | An accepted ADR edited beyond its `status` and `superseded-by` | The same job on pull requests → `adr/check.py immutable` (`adr/fixtures/immutable/`) |

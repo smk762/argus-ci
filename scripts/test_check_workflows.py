@@ -1,9 +1,16 @@
 """Unit tests for the workflow checks (stdlib unittest)."""
+import io
+import os
+import subprocess
 import sys
+import tempfile
+import textwrap
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_workflows  # noqa: E402
 from check_workflows import _call, compare, hygiene, main, pin_errors, templated_runs, unpinned  # noqa: E402
 
 import yaml  # noqa: E402
@@ -75,16 +82,20 @@ class Hygiene(unittest.TestCase):
             "      - run: echo\n"
             "  b:\n    uses: other/repo/.github/workflows/x.yml@main\n"
             "  c:\n    uses: smk762/argus-ci/.github/workflows/suite-check.yml@v1\n"
+            "  d:\n    uses: smk762/argus-ci/.github/workflows/suite-check.yml@main\n"
+            "  e:\n    uses: smk762/argus-ci/.github/workflows/suite-check.yml@feature-branch\n"
         )
         found = unpinned("w", wf)
-        self.assertEqual(len(found), 4)
+        self.assertEqual(len(found), 6)
         text = " ".join(found)
         self.assertIn("actions/setup-node@v7", text)
         self.assertIn("actions/checkout@11d5960", text)
         self.assertIn("docker://alpine:3", text)
         self.assertNotIn(digest, text)
         self.assertIn("other/repo", text)
-        self.assertNotIn("argus-ci", text)
+        self.assertIn("suite-check.yml@main", text)
+        self.assertIn("suite-check.yml@feature-branch", text)
+        self.assertNotIn("@v1", text)
         self.assertNotIn("./.github", text)
         composite = yaml.safe_load("runs:\n  using: composite\n  steps:\n    - uses: actions/cache/save@v4\n")
         self.assertEqual(len(unpinned("action.yml", composite)), 1)
@@ -121,6 +132,70 @@ class PythonCi(unittest.TestCase):
         self.assertEqual(step["env"]["POST_TEST"], "${{ inputs.post-test }}")
         self.assertNotIn("${{", step["run"])
 
+    def _pytest_calls(self, workers, cov="0"):
+        """The pytest command lines the test step runs, with `uv` replaced by a recorder."""
+        wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/python-ci.yml").read_text())
+        step = next(s for s in wf["jobs"]["test"]["steps"] if s.get("name") == "pytest")
+        self.assertEqual(step["env"]["TEST_WORKERS"], "${{ inputs.test-workers }}")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp, "uv")
+            fake.write_text('#!/bin/sh\necho "$@" >> "$UV_LOG"\n', encoding="utf-8")
+            fake.chmod(0o755)
+            log = Path(tmp, "log")
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "UV_LOG": str(log),
+                   "TEST_WORKERS": workers, "COV_FAIL_UNDER": cov}
+            subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp, env=env, check=True)
+            return [ln for ln in log.read_text(encoding="utf-8").splitlines() if " pytest " in f"{ln} "]
+
+    def test_test_workers_reaches_pytest_with_and_without_coverage(self):
+        self.assertEqual(self._pytest_calls("0"), ["run --no-sync pytest --tb=short -q"])
+        self.assertEqual(self._pytest_calls("4"), ["run --no-sync pytest --tb=short -q -n 4"])
+        self.assertIn("-q -n 4 --cov", self._pytest_calls("4", cov="70")[0])
+
+
+class DocsCheck(unittest.TestCase):
+    def test_allow_pattern_applies_per_finding_and_never_skips_denylist(self):
+        wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/docs-check.yml").read_text())
+        step = next(s for s in wf["jobs"]["hygiene"]["steps"] if s.get("name") == "Scan published docs")
+        run_src = step["run"]
+        script = textwrap.dedent(run_src.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            lst = Path(tmp, "docs.lst")
+            lst.write_bytes(b"README.md\0")
+            Path(tmp, "README.md").write_text("example secretword 192.168.1.5\n", encoding="utf-8")
+            env = {**os.environ, "ALLOW": "example", "DENYLIST": "secretword"}
+            res = subprocess.run([sys.executable, "-c", script, str(lst)], cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("private term: (denylisted)", res.stdout)
+            self.assertIn("private or link-local IP: 192.168.1.5", res.stdout)
+
+            Path(tmp, "README.md").write_text("doc 192.168.1.5\n", encoding="utf-8")
+            env_ok = {**os.environ, "ALLOW": r"192\.168\.1\.5", "DENYLIST": "secretword"}
+            res_ok = subprocess.run([sys.executable, "-c", script, str(lst)], cwd=tmp, env=env_ok, capture_output=True, text=True)
+            self.assertEqual(res_ok.returncode, 0, res_ok.stdout + res_ok.stderr)
+
+            Path(tmp, "README.md").write_text("doc secretword\n", encoding="utf-8")
+            env_deny = {**os.environ, "ALLOW": "secretword", "DENYLIST": "secretword"}
+            res_deny = subprocess.run([sys.executable, "-c", script, str(lst)], cwd=tmp, env=env_deny, capture_output=True, text=True)
+            self.assertEqual(res_deny.returncode, 1)
+            self.assertIn("private term: (denylisted)", res_deny.stdout)
+
+    def test_an_unset_denylist_is_said_out_loud(self):
+        # A fork's pull request gets no secret: the denylist can't run there, and the run has to show that.
+        wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/docs-check.yml").read_text())
+        step = next(s for s in wf["jobs"]["hygiene"]["steps"] if s.get("name") == "Scan published docs")
+        script = textwrap.dedent(step["run"].split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            lst = Path(tmp, "docs.lst")
+            lst.write_bytes(b"README.md\0")
+            Path(tmp, "README.md").write_text("clean\n", encoding="utf-8")
+            for denylist, warned in (("", True), (" \n", True), ("secretword", False)):
+                with self.subTest(denylist=denylist):
+                    r = subprocess.run([sys.executable, "-c", script, str(lst)], cwd=tmp, capture_output=True, text=True,
+                                       env={**os.environ, "ALLOW": "", "DENYLIST": denylist})
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertEqual("::warning::docs-check: denylist secret is unset" in r.stdout, warned, r.stdout)
+
 
 class ScriptInjection(unittest.TestCase):
     """No `${{ }}` in a run script: the value would be spliced into the script as code."""
@@ -149,9 +224,27 @@ class Ownership(unittest.TestCase):
     ROOT = Path(__file__).resolve().parent.parent
 
     def files(self):
-        out = [*(self.ROOT / ".github/workflows").glob("*.yml"), *(self.ROOT / "scripts").glob("*.py"),
-               *(self.ROOT / "adr").glob("*.py"), *self.ROOT.glob("*/check.py")]
+        # Everything under .github: `*.yaml` workflows, composite actions and the scripts beside them too.
+        github = self.ROOT / ".github"
+        out = [*github.rglob("*.yml"), *github.rglob("*.yaml"), *github.rglob("*.py"),
+               *(self.ROOT / "scripts").glob("*.py"), *(self.ROOT / "adr").glob("*.py"), *self.ROOT.glob("*/check.py")]
         return [p for p in dict.fromkeys(out) if not p.name.startswith("test_")]
+
+    def test_the_scan_covers_yaml_workflows_and_composite_actions(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wanted = [".github/workflows/a.yml", ".github/workflows/b.yaml", ".github/actions/x/action.yml",
+                      ".github/actions/x/action.yaml", ".github/actions/x/run.py", "scripts/s.py"]
+            for rel in [*wanted, ".github/actions/x/test_run.py"]:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("env: DARKROOM_URL\n", encoding="utf-8")
+            scan = Ownership("files")
+            scan.ROOT = root
+            self.assertEqual(sorted(p.relative_to(root).as_posix() for p in scan.files()), sorted(wanted))
+        here = {p.relative_to(self.ROOT).as_posix() for p in self.files()}
+        self.assertIn(".github/actions/indexnow/action.yml", here)
 
     def test_no_rag_or_qdrant_logic(self):
         # agent-composer owns rag_and_chat; a job that needs it calls agent-composer's API.
@@ -168,3 +261,37 @@ class Ownership(unittest.TestCase):
         self.assertIn("DARKROOM", peers.split("|"))
         rx = re.compile(rf"\b([A-Z][A-Z0-9]*_)*({peers})_URL\b")
         self.assertEqual([str(p.relative_to(self.ROOT)) for p in self.files() if rx.search(p.read_text())], [])
+
+    def test_at_passes_timeout(self):
+        import subprocess
+        from unittest import mock
+
+        fake = subprocess.CompletedProcess([], 0, "on: push\n", "")
+        with mock.patch.object(check_workflows.subprocess, "run", return_value=fake) as run_mock:
+            check_workflows._at("v1", Path(".github/workflows/ci.yml"))
+        timeout = run_mock.call_args.kwargs.get("timeout")
+        self.assertIsInstance(timeout, (int, float))
+        self.assertGreater(timeout, 0)
+
+    def test_readme_suite_rules_ref_default_matches_workflow(self):
+        import re
+        import yaml
+
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules.yml").read_text(encoding="utf-8"))
+        on_block = wf.get("on") or wf[True]
+        self.assertEqual(on_block["workflow_call"]["inputs"]["rules-ref"]["default"], "")
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        m = re.search(r"^\|\s*`rules-ref`\s*\|\s*([^|]+)\|", readme, re.MULTILINE)
+        self.assertIsNotNone(m)
+        self.assertIn("job.workflow_sha", m.group(1))
+
+    def test_malformed_yaml_is_a_reported_error_not_a_traceback(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "broken.yml"
+            path.write_text(":\n  - [\n", encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(["--pins", str(path)])
+        self.assertEqual(rc, 2)
+        self.assertIn("broken.yml", out.getvalue())
+        self.assertIn("YAML parse error", out.getvalue())

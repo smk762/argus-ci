@@ -41,6 +41,10 @@ class Patterns(unittest.TestCase):
         self.assertTrue(directory.matches(MDC))
         self.assertTrue(one_level.matches(MDC))
         self.assertFalse(one_level.matches(".cursor/rules/extra/other.mdc"))
+        glob_dir = codeowners_stubs.parse_codeowners("docs/**/ @smk762\n")[0]
+        self.assertTrue(glob_dir.matches("docs/readme.md"))
+        self.assertTrue(glob_dir.matches("docs/a/b.py"))
+        self.assertFalse(glob_dir.matches("docs-other/readme.md"))
 
     def test_a_comment_and_a_bare_word_are_not_owners(self):
         self.assertEqual(codeowners_stubs.parse_codeowners("# /AGENTS.md @smk762\n").__len__(), 0)
@@ -111,6 +115,18 @@ class Scan(unittest.TestCase):
 
     def test_a_nested_agents_file_is_not_the_stub(self):
         self.assertEqual(_repo({"docs/AGENTS.md": "not the root stub\n"}), [])
+
+    def test_scan_does_not_read_stub_symlink_escaping_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            outside = parent / "outside.md"
+            outside.write_text("# nosemgrep: agent-instruction-owners bypass\n", encoding="utf-8")
+            root = parent / "repo"
+            root.mkdir()
+            (root / "AGENTS.md").symlink_to(outside)
+            hits = codeowners_stubs.scan(root, [], (), "agent-instruction-owners")
+            self.assertEqual(len(hits), 1, hits)
+            self.assertEqual(hits[0][0], "AGENTS.md")
 
 
 if __name__ == "__main__":

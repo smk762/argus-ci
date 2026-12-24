@@ -57,6 +57,13 @@ def sources() -> str:
         "          - pattern: await request.body()",
         "          - pattern: request.stream()",
         "          - pattern: request.get_json(...)",
+        "          - pattern: request.json",
+        "          - pattern: request.data",
+        "          - pattern: request.get_data(...)",
+        "          - pattern: request.base_url",
+        "          - pattern: request.full_path",
+        "          - pattern: request.host",
+        "          - pattern: request.view_args",
     ]
     return "\n".join(lines)
 
@@ -78,22 +85,28 @@ _GUARD_FORMS = (
 
 # A statement in the guard's block that assigns $X, at any depth, and the code after it. A compound statement counts
 # from its top: a loop runs again with the new value, and the code after an `if` or a `with` sees it.
-_BODY = "    ...\n    $X = $V\n    ..."
-_ASSIGNED = (
-    "$X = $V\n...",
-    *(f"{head}\n{_BODY}\n..." for head in ("if $COND:", "for $I in $S:", "async for $I in $S:", "while $W:",
-                                           "with $W:", "with $W as $A:", "async with $W:", "async with $W as $A:")),
-    f"if $COND:\n    ...\nelse:\n{_BODY}\n...",
-    *(f"try:\n{_BODY}\n{h}\n    ...\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
-    *(f"try:\n    ...\n{h}\n{_BODY}\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
-)
+def _nested(stmt: str) -> tuple[str, ...]:
+    """`stmt` and the code after it, where `stmt` is a statement of the block or sits one level down in a compound
+    statement of it."""
+    body = f"    ...\n    {stmt}\n    ..."
+    return (
+        f"{stmt}\n...",
+        *(f"{head}\n{body}\n..." for head in ("if $COND:", "for $I in $S:", "async for $I in $S:", "while $W:",
+                                               "with $W:", "with $W as $A:", "async with $W:", "async with $W as $A:")),
+        f"if $COND:\n    ...\nelse:\n{body}\n...",
+        *(f"try:\n{body}\n{h}\n    ...\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
+        *(f"try:\n    ...\n{h}\n{body}\n..." for h in ("except $E:", "except $E as $N:", "except:", "finally:")),
+    )
+
+
+_ASSIGNED = _nested("$X = $V")
 
 
 def _indent(text: str, n: int) -> str:
     return "\n".join(" " * n + line for line in text.splitlines())
 
 
-def _not_after_assignment(anchors: list[str]) -> str:
+def _not_after_assignment(anchors: list[str], extra_assigned: tuple[str, ...] = ()) -> str:
     """A `pattern-not-inside` for the code from an assignment to $X on, where one of `anchors` puts that assignment
     after the check.
 
@@ -101,8 +114,9 @@ def _not_after_assignment(anchors: list[str]) -> str:
     check's block that holds the assignment (an `if`, a loop, ...), so a loop that assigns is cleared from its top: it
     runs again with the new value.
     """
+    assigned = (*_ASSIGNED, *(f"{r}\n..." for r in extra_assigned))
     return ("          - pattern-not-inside:\n              patterns:\n                - pattern-either:\n"
-            + "\n".join(f"                    - pattern-inside: |\n{_indent(r, 24)}" for r in _ASSIGNED)
+            + "\n".join(f"                    - pattern-inside: |\n{_indent(r, 24)}" for r in assigned)
             + "\n                - pattern-either:\n"
             + "\n".join(f"                    - pattern-inside: |\n{_indent(a, 24)}" for a in anchors))
 
@@ -141,15 +155,98 @@ _RESOLVED = "\n          - pattern-inside: |\n              $X = $R.resolve(...)
 _NORMALISED = "\n          - metavariable-regex:\n              metavariable: $NORM\n              regex: ^(realpath|abspath|normpath)$"
 
 
-# What `C` in `if X in C:` must look like for its body to count as checked: an UPPER_CASE constant
-# (`ALLOWED`, `settings.ALLOWED_HOSTS`), a name that says it is an allow-list (`allowed_hosts`, `permitted`), or a
-# literal container. A cache, a `seen` set or a list loaded at runtime holds whatever was put in it.
-ALLOWLIST_NAME = r"^(?:(?:.*\.)?[A-Z][A-Z0-9_]*|(?:.*\.)?\w*(?i:allow|permit)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$"
+# What `C` in `if X in C:` must look like for its body to count as checked: a name that says it is an
+# allow-list (`ALLOWED`, `allowed_hosts`, `permitted`, `SAFE_NAMES`), or a literal container. A cache, a
+# `seen` set, `KNOWN`, or a list loaded at runtime holds whatever was put in it.
+# The deny words count from the start of a word of the name, so `allowed_accounts` (`un`) and `allowed_discs` (`dis`) are
+# allow-lists, while `KNOWN_UNSAFE` and `hosts_disallowed` are not.
+_DENY_NAME = (r"(?!(?:\w*_)?(?i:den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)"
+              r"|dis(?:allow|permit)|un(?:allow|permit|safe)))")
+# The allow words start a word of the name too (`SHALLOW_CACHE` is no allow-list), and `safe` is a whole one:
+# `safetensors_seen` and `SAFETENSORS` name a file format.
+_ALLOW_WORD = r"(?:(?i:allow|permit)|SAFE(?:LIST)?(?![A-Z0-9])|[Ss]afe(?:list)?(?![a-z0-9]))"
+ALLOWLIST_NAME = (
+    r"^(?:(?:.*\.)?" + _DENY_NAME + r"(?:[A-Z0-9_]*_|[a-z0-9_]+_)?" + _ALLOW_WORD + r"\w*"
+    r"|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$"
+)
 
 # A local assigned a non-empty literal container (`models = {"a.glb": 1}`) in the same function, not reassigned
 # before the check. An empty or module-level container (`cache = {}`) is filled at runtime, so it is no allow-list.
-# `(...)` would be any parenthesised expression, so a tuple is `($E, ...)`.
-_LITERALS = ("{$K: $V, ...}", "{$E, ...}", "[$E, ...]", "($E, ...)")
+# `(...)` would be any parenthesised expression, so a tuple is `($LE, ...)`. The names are the literal's own: one
+# shared with a pattern beside it (`$X = $V`, `except $E:`) would have to be the same code there.
+_LITERALS = ("{$LK: $LV, ...}", "{$LE, ...}", "[$LE, ...]", "($LE, ...)")
+# What makes a local `$C` something other than the literal it was assigned, besides a plain `$C = other`.
+_CONTAINER_CHANGES = ("$C += $V", "$C |= $V", "del $C")
+# A plain `$C = other` is also read at any depth, in any statement after the literal: _nested lists neither a `try`
+# whose handler names a tuple of exceptions, nor one with an `else`, nor a `match` arm. The region is the rest of
+# the literal's block, as before the check was ordered, so a reassignment after the check counts too. The literal's
+# names are this form's own, as _LITERALS' are.
+_REASSIGNED_AFTER = tuple(f"$C = {lit.replace('$L', '$R')}\n...\n$C = $NEW\n..." for lit in _LITERALS)
+
+
+def _local_literal_container() -> str:
+    """`$C` is a non-empty literal assigned in this function and not rebound since."""
+    # The literal is assigned in this function, ahead of the check: the read is in the code that follows `$C = <literal>`.
+    # An assignment after the check, or one only in the function at large, says nothing about `$C` at the check.
+    local = ["          - pattern-either:"]
+    local += [f"              - pattern-inside: |\n                  {d} $FN(...):\n                      ...\n"
+              f"                      $C = {lit}\n                      ..."
+              for lit in _LITERALS for d in ("def", "async def")]
+    local += ["          - pattern-either:"]
+    local += [f"              - pattern-inside: |\n                  $C = {lit}\n                  ..." for lit in _LITERALS]
+    # And `$C` is still that literal: not past a statement that rebinds it to something else, augments it or deletes
+    # it, at the top of a block or one level down (_nested), nor after a reassignment at any depth
+    # (_REASSIGNED_AFTER). Another non-empty literal is still an allow-list.
+    local += ["          - pattern-not-inside:\n              patterns:\n                - pattern-either:"]
+    local += [f"                    - pattern-inside: |\n{_indent(form, 24)}"
+              for form in (*_nested("$C = $NEW"), *_REASSIGNED_AFTER)]
+    local += ["                - metavariable-pattern:\n                    metavariable: $NEW\n                    patterns:"]
+    local += [f"                      - pattern-not: \"{lit.replace('$L', '$N')}\"" for lit in _LITERALS]
+    local += ["          - pattern-not-inside:\n              pattern-either:"]
+    local += [f"                - pattern-inside: |\n{_indent(form, 20)}" for stmt in _CONTAINER_CHANGES for form in _nested(stmt)]
+    return "\n".join(local)
+
+
+# Rebinding forms inside an allow-list body beyond plain `$X = $V`.
+_EXTRA_REBIND_STMTS = (
+    "$X += $V",
+    "$X, ... = $V",
+    "..., $X = $V",
+    "for $X in $V:\n    ...",
+    "async for $X in $V:\n    ...",
+    "if ($X := $V):\n    ...",
+    "while ($X := $V):\n    ...",
+    "$Y = ($X := $V)",
+    "$F(..., ($X := $V), ...)",
+)
+
+# `with ... as $X` / `except ... as $X` cannot share `$X` with `if $X in $C:` in Semgrep's
+# pattern-inside, so they are matched with `$Z` and compared via metavariable-comparison.
+_AS_REBINDS = (
+    "with $V as $Z:\n    ...",
+    "async with $V as $Z:\n    ...",
+    "try:\n    ...\nexcept $E as $Z:\n    ...",
+)
+
+
+def _not_after_as_rebind(forms: tuple[str, ...]) -> str:
+    inners = []
+    for r in _AS_REBINDS:
+        pat = f"{r}\n..."
+        inners.append(f"                    - pattern-inside: |\n{_indent(pat, 24)}")
+    anchors = []
+    for form in forms:
+        for r in _AS_REBINDS:
+            pat = f"{form}\n    ...\n{_indent(r, 4)}"
+            anchors.append(f"                    - pattern-inside: |\n{_indent(pat, 24)}")
+    return (
+        "          - pattern-not-inside:\n              patterns:\n                - pattern-either:\n"
+        + "\n".join(inners) + "\n"
+        + "                - pattern-either:\n"
+        + "\n".join(anchors) + "\n"
+        + "                - metavariable-comparison:\n"
+        + "                    comparison: str($X) == str($Z)"
+    )
 
 
 def _in_allowlist_body() -> str:
@@ -174,32 +271,42 @@ def _in_allowlist_body() -> str:
         for form in forms:
             lines.append("          - pattern-not-inside: |\n"
                          f"              {form}\n                  ...\n              else:\n                  ...")
-        # `X = other` in the body is a value the check never saw.
-        lines.append(_not_after_assignment([f"{form}\n    ...\n    $X = $V\n    ..." for form in forms]))
+        # Any rebinding of `X` in the body is a value the check never saw.
+        anchors = []
+        for form in forms:
+            for r in ("$X = $V", *_EXTRA_REBIND_STMTS):
+                tail = "" if r.endswith("...") else "\n    ..."
+                anchors.append(f"{form}\n    ...\n{_indent(r, 4)}{tail}")
+        lines.append(_not_after_assignment(anchors, extra_assigned=_EXTRA_REBIND_STMTS))
+        lines.append(_not_after_as_rebind(forms))
         return [*lines, container, "          - pattern: $X"]
 
     named = ("          - metavariable-regex:\n              metavariable: $C\n"
              f"              regex: '{ALLOWLIST_NAME}'")
-    local = ["          - pattern-either:"]
-    local += [f"              - pattern-inside: |\n                  {d} $FN(...):\n                      ...\n"
-              f"                      $C = {lit}\n                      ..."
-              for lit in _LITERALS for d in ("def", "async def")]
-    local += [f"          - pattern-not-inside: |\n              $C = {lit}\n              ...\n              $C = $NEW\n"
-              "              ..." for lit in _LITERALS]
     return "\n".join([
         *block("The body of `if X in ALLOWED`, when that check dominates and the if has no else, and the container\n"
-               "      # is an allow-list: a constant, an allow-named name or a literal. `if url in cache:` is not one.",
+               "      # is an allow-list: an allow-named name or a literal. `if url in cache:` is not one.",
                named),
         *block("The same, when the container is a function's own non-empty literal, not reassigned since.",
-               "\n".join(local)),
+               _local_literal_container()),
     ])
 
 
 # request-url-outbound's validators: callee names, anchored on the function's own name (the last dotted part).
 # Validators that raise on a bad value clear it by side effect; predicates only count inside a rejecting guard.
+# `_or_404` counts for a lookup only (`get_or_404`, `get_object_or_404`, `first_or_404`): the value named a stored
+# record or the call raised. `fetch_or_404(url)` and `load_or_404(url)` say nothing about the URL, and may fetch it.
 # The path rules don't trust names: they take argus_cortex.fs's functions only (_CORTEX_VALIDATORS).
-RAISING_VALIDATOR = r"^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|safe_join|safe_name|safe_path|resolve_under\w*|\w+_or_404)$"
-PREDICATE = r"^(.*\.)?(is_\w*(safe|valid|allowed|permitted|within|under_root)\w*|\w+_is_(safe|valid|allowed)|allowed_\w+|\w+_(allowed|permitted))$"
+_PREDICATE_DENY = (
+    r"(?!(?:\w*_)?(?i:not_|den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)"
+    r"|dis(?:allow|permit)|invalid|un(?:allow|permit|safe)))"
+)
+RAISING_VALIDATOR = r"^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|resolve_under\w*|(get|find|lookup)(_\w+)?_or_404|(first|one)_or_404)$"
+PREDICATE = (
+    r"^(.*\.)?" + _PREDICATE_DENY
+    + r"(is_(?:\w*_)?(safe|valid|allowed|permitted|within|under_root)\w*"
+    + r"|\w+_is_(safe|valid|allowed)|allowed_\w+|\w+_(allowed|permitted))$"
+)
 
 # Werkzeug's safe_join (and Flask's re-export) returns None for a path that leaves the root; it never raises.
 WERKZEUG_SAFE_JOIN = ("werkzeug.utils.safe_join", "werkzeug.security.safe_join", "flask.safe_join",
@@ -207,16 +314,43 @@ WERKZEUG_SAFE_JOIN = ("werkzeug.utils.safe_join", "werkzeug.security.safe_join",
 
 _FS = "argus_cortex.fs"
 
-# The URL rule's validators, by name: a validator that raises on a bad value clears it from then on.
-_NAMED_VALIDATORS = """      # A validator that raises on a bad value clears it from then on.
+# The URL rule's validators, by name: by-side-effect clearing only applies to calls whose return value
+# is not captured or branched on (an expression statement or direct argument, not `ok = validate_url(url)`
+# or `if validate_url(url):`).
+_NAMED_VALIDATORS = """      # A validator call that raises on a bad value clears its argument from then on.
+      # Excluded when captured (`ok = validate_url(url)`), branched on (`if validate_url(url):`), or returned.
       - by-side-effect: true
         patterns:
           - pattern: $F(..., $X, ...)
+          - pattern-not-inside: $Y = $F(..., $X, ...)
+          - pattern-not-inside: '$Y: $T = $F(..., $X, ...)'
+          - pattern-not-inside: |
+              if $F(..., $X, ...):
+                  ...
+          - pattern-not-inside: |
+              if not $F(..., $X, ...):
+                  ...
+          - pattern-not-inside: return $F(..., $X, ...)
           - metavariable-regex:
               metavariable: $F
               regex: """ + RAISING_VALIDATOR + "\n" + "\n".join(
     f"          - pattern-not: {c}(...)" for c in WERKZEUG_SAFE_JOIN) + """
-          - focus-metavariable: $X"""
+          - focus-metavariable: $X
+      # What a captured call returns is checked too: `target = validate_url(url)`, `node = get_or_404(id)`. Without
+      # taint_assume_safe_functions the argument's taint would reach it. Not when an argument makes a call other than
+      # str(): a sink there (`body = validate_response(requests.get(url))`) runs before the check, and would be cleared too.
+      - patterns:
+          - pattern: $F($...ARGS)
+          - pattern-either:
+              - pattern-inside: $Y = $F(...)
+              - pattern-inside: '$Y: $T = $F(...)'
+          - metavariable-regex:
+              metavariable: $...ARGS
+              regex: '^(?![\\s\\S]*(?<!\\w)(?!str\\()\\w+\\s*\\()'
+          - metavariable-regex:
+              metavariable: $F
+              regex: """ + RAISING_VALIDATOR + "\n" + "\n".join(
+    f"          - pattern-not: {c}(...)" for c in WERKZEUG_SAFE_JOIN)
 
 # The path rules' validators: argus_cortex.fs's own functions, resolved through the imports (`from argus_cortex.fs
 # import safe_join`, `from argus_cortex import fs`, an alias). They raise PathRefused on a value outside the root, so it
@@ -271,7 +405,13 @@ def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] 
            rejects=rejects),
     predicate_guard,
     _guard(["$X not in $C"], "An allow-list guard: `if X not in ALLOWED: raise`. A membership test that rejects nothing\n"
-           "      # (`if url in cache: ...`, `if name not in seen: seen.add(name)`) is not one.", rejects=rejects),
+           "      # (`if url in cache: ...`, `if name not in seen: seen.add(name)`) is not one. `$C` must be an\n"
+           "      # allow-list name or a literal, the same constraint as the `if X in ALLOWED` body.",
+           "\n          - metavariable-regex:\n              metavariable: $C\n              regex: '" + ALLOWLIST_NAME + "'",
+           rejects=rejects),
+    _guard(["$X not in $C"], "The same guard when `$C` is a function's own non-empty literal, not reassigned since.",
+           "\n" + _local_literal_container(),
+           rejects=rejects),
     _in_allowlist_body(),
     ])
 
@@ -307,6 +447,21 @@ _WITHIN_BODY = f"""      # The body of `if is_within(root, p):`, when the if has
               - pattern-inside: $X.resolve(...).is_relative_to(...) and ...
               - pattern-inside: not {_FS}.is_within(..., $X) or ...
               - pattern-inside: {_FS}.is_within(..., $X) and ...
+              - pattern-inside: $X.resolve(...).parent != $B or ...
+              - pattern-inside: $B != $X.resolve(...).parent or ...
+              - pattern-inside: $X.resolve(...).parent == $B and ...
+              - pattern-inside: $B == $X.resolve(...).parent and ...
+          - pattern: $X
+      # The same on a path resolved when it was assigned:
+      # `p = (root / X).resolve()`, `if not p.is_relative_to(root) or not p.is_file(): raise`.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: not $X.is_relative_to(...) or ...
+              - pattern-inside: $X.is_relative_to(...) and ...
+              - pattern-inside: $X.parent != $B or ...
+              - pattern-inside: $B != $X.parent or ...
+              - pattern-inside: $X.parent == $B and ...
+              - pattern-inside: $B == $X.parent and ...{_RESOLVED}
           - pattern: $X"""
 
 
@@ -406,7 +561,7 @@ PROPAGATORS = r"""    pattern-propagators:
 
 # Path methods that touch the filesystem.
 _PATH_METHODS = ("open", "read_text", "read_bytes", "write_text", "write_bytes", "unlink", "rmdir", "mkdir", "rename",
-                 "replace", "touch", "symlink_to", "iterdir", "glob", "rglob")
+                 "replace", "touch", "symlink_to", "hardlink_to", "iterdir", "glob", "rglob")
 
 
 def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, extra: tuple[str, ...] = (),
@@ -419,11 +574,25 @@ def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, ex
       # before touching the filesystem.
 """ + head + """          - pattern-either:
               - pattern: open($P, ...)
+              - pattern: open(file=$P, ...)
               - pattern: io.open($P, ...)
+              - pattern: io.open(file=$P, ...)
               - pattern: open(Path($P), ...)
               - pattern: os.open($P, ...)
+              - pattern: os.open(path=$P, ...)
               - pattern: os.remove($P)
               - pattern: os.unlink($P)
+              - pattern: os.stat($P, ...)
+              - pattern: os.lstat($P, ...)
+              - pattern: os.listdir($P, ...)
+              - pattern: os.scandir($P, ...)
+              - pattern: os.mkdir($P, ...)
+              - pattern: os.makedirs($P, ...)
+              - pattern: os.rmdir($P, ...)
+              - pattern: os.path.exists($P)
+              - pattern: os.path.isfile($P)
+              - pattern: os.path.isdir($P)
+              - pattern: os.path.islink($P)
               - pattern: os.rename($P, ...)
               - pattern: os.rename($A, $P, ...)
               - pattern: os.replace($P, ...)
@@ -431,15 +600,20 @@ def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, ex
               - pattern: shutil.$FN($P, ...)
               - pattern: shutil.$FN($A, $P, ...)
               - pattern: FileResponse($P, ...)
+              - pattern: FileResponse(path=$P, ...)
               - pattern: send_file($P, ...)
+              - pattern: send_file(path_or_file=$P, ...)
               - pattern: send_from_directory($D, $P, ...)
+              - pattern: send_from_directory(..., path=$P, ...)
 """ + ("              - pattern: Path($P).$M(...)\n" if any_path_method else "") + "".join(f"              - pattern: {e}\n" for e in extra) + """              - patterns:
                   - pattern: $P.$M(...)
                   - metavariable-regex:
                       metavariable: $M
                       regex: ^(""" + "|".join(methods) + """)$
-              # The destination of a move or a link: `src.rename(root / X)` writes wherever X points. One argument, as
-              # Path.rename / replace / hardlink_to take, so `s.replace(old, new)` on a string is not one.
+              # Receiver-side link creation (symlink_to / hardlink_to) is in _PATH_METHODS above. Here $P is the
+              # destination of a move (src.rename(dst) / replace) or the target of a link (link.symlink_to(target) /
+              # hardlink_to), which exposes whatever file $P names. One argument for rename/replace/hardlink_to so
+              # `s.replace(old, new)` on a string is not one.
               - patterns:
                   - pattern: $R.$M($P)
                   - metavariable-regex:
@@ -449,7 +623,11 @@ def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, ex
           - focus-metavariable: $P""")
 
 
-PATH_SINKS = _path_sinks()
+# Request-path sinks include probes and listings: `os.stat(request_path)` is an existence oracle.
+_PATH_SINK_EXTRA = ("os.path.exists($P)", "os.path.isfile($P)", "os.path.isdir($P)", "os.path.getsize($P)",
+                    "os.path.lexists($P)", "os.stat($P, ...)", "os.lstat($P)", "os.listdir($P)", "os.scandir($P)",
+                    "os.walk($P)", "os.makedirs($P, ...)", "os.mkdir($P, ...)", "os.chmod($P, ...)")
+PATH_SINKS = _path_sinks("", (*_PATH_METHODS, "exists", "is_file", "is_dir", "stat", "lstat"), _PATH_SINK_EXTRA)
 
 
 _CLIENT = "(?i).*(client|session|http).*"
@@ -518,9 +696,10 @@ _SLASH_LITERAL = r"""^[rRbBuU]*["']/"""
 _LIT = r"""(?:[^/?#{}"']|://)"""
 _AUTH = r"""[^/?#"'{}]"""  # the same after `://`
 # A `{}` field takes the next positional argument, as do `{!r}`, `{:>8}`, `{.netloc}` and `{[host]}`; a named
-# (`{host}`) or numbered (`{1}`) field does not.
-_AUTO_FIELD = r"""\{(?:[!:.\[][^{}]*)?\}"""
-_OTHER_FIELD = r"""\{[^{}!:.\[][^{}]*\}"""
+# (`{host}`) or numbered (`{1}`) field does not. Allow one level of nested braces inside format specs (`{0:{w}}`).
+_FIELD_TAIL = r"""(?:[^{}]|\{[^{}]*\})*"""
+_AUTO_FIELD = rf"""\{{(?:[!:.\[]{_FIELD_TAIL})?\}}"""
+_OTHER_FIELD = rf"""\{{[^{{}}!:.\[]{_FIELD_TAIL}\}}"""
 # How many holes or placeholders ahead of the tainted one are told apart. Past that the whole template is the
 # sink (_OVERFLOW_FSTRING, _OVERFLOW_FORMAT).
 _HOLES = 4
@@ -534,7 +713,7 @@ def _unpinned_format(i: int) -> str:
     """
     lit = f"(?:{_LIT}|{_OTHER_FIELD})*"
     auto = rf"""{lit}(?:{_AUTO_FIELD}{lit}){{{i}}}{_AUTO_FIELD}"""
-    numbered = rf"""(?:{_LIT}|\{{[^{{}}]*\}})*\{{{i}(?:[!:.\[][^{{}}]*)?\}}"""
+    numbered = rf"""(?:{_LIT}|\{{{_FIELD_TAIL}\}})*\{{{i}(?:[!:.\[]{_FIELD_TAIL})?\}}"""
     return rf"""^[rRbBuU]*["'](?:{auto}|{numbered})"""
 
 
@@ -814,11 +993,13 @@ DATA_EXCLUDE = EXCLUDE + """
 HEADER = "# Generated by _generate.py from one shared source definition; edit that file, not this one.\n"
 
 
-def rule(rid: str, cls: str, message: str, sinks: str, sanitizers: str = SANITIZERS) -> str:
+def rule(rid: str, cls: str, message: str, sinks: str, sanitizers: str = SANITIZERS, *,
+         assume_safe_functions: bool = True) -> str:
     # message and class go in as JSON strings, which are valid YAML double-quoted scalars: a newline,
     # `: `, `#` or a leading `[`/`&` in them can't break the document or add keys.
+    assume = "true" if assume_safe_functions else "false"
     return (f"{HEADER}rules:\n  - id: {rid}\n    mode: taint\n"
-            "    options:\n      taint_assume_safe_functions: true\n      taint_assume_safe_indexes: true\n"
+            f"    options:\n      taint_assume_safe_functions: {assume}\n      taint_assume_safe_indexes: true\n"
             f"    languages: [python]\n    severity: ERROR\n"
             f"    message: {json.dumps(message)}\n    metadata:\n      class: {json.dumps(cls)}\n      catalogue: argus-ci/suite-rules\n"
             f"{EXCLUDE}\n{sources()}\n{sanitizers}\n{PROPAGATORS}\n{sinks}\n")
@@ -847,7 +1028,7 @@ def main() -> None:
     (HERE / "request-url-outbound.yml").write_text(rule(
         "request-url-outbound", "ssrf",
         "Request input becomes the URL of an outbound call (SSRF). Fetch it with argus_cortex.net.fetch / afetch, which checks every resolved address, pins the connection and re-checks redirects; pass allow_hosts for internal services.",
-        URL_SINKS))
+        URL_SINKS, assume_safe_functions=False))
     (HERE / "data-path-join.yml").write_text(data_rule("data-path-join", "path_traversal", DATA_PATH_JOIN_MESSAGE))
     print("wrote request-path-to-fs.yml, request-url-outbound.yml, data-path-join.yml")
 

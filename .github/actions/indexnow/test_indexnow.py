@@ -38,6 +38,15 @@ class Urls(unittest.TestCase):
         })
         self.assertEqual(got, [f"{SITE}/"])
 
+    def test_a_noindex_for_one_search_engine_drops_the_page(self):
+        # One IndexNow request reaches every engine, so a page hidden from one of them is sent to none.
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("googlebot", "bingbot", "Googlebot", "yandex"):
+                Path(d, f"{name}.html").write_text(PAGE.format(f'<meta name="{name}" content="noindex">'), encoding="utf-8")
+            Path(d, "kept.html").write_text(PAGE.format('<meta name="googlebot" content="nosnippet">'), encoding="utf-8")
+            Path(d, "other.html").write_text(PAGE.format('<meta name="viewport" content="noindex">'), encoding="utf-8")
+            self.assertEqual(indexnow.urls(Path(d), "https://x.dev"), ["https://x.dev/kept", "https://x.dev/other"])
+
     def test_a_meta_tag_that_is_not_a_robots_noindex_keeps_the_page(self):
         got = self.build({
             "a.html": PAGE.format('<meta name="description" content="noindex">'),
@@ -87,7 +96,7 @@ class Submit(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             f = Path(d) / "urls.txt"
             f.write_text("\n".join(f"https://ex.com/p{i}" for i in range(n_urls)) + "\n")
-            with mock.patch.object(indexnow.urllib.request, "urlopen", urlopen), \
+            with mock.patch.object(indexnow._OPENER, "open", urlopen), \
                  mock.patch.object(indexnow.time, "sleep", lambda s: None):
                 return indexnow.submit("https://ex.com", "k" * 8, f), posts
 
@@ -118,24 +127,83 @@ class Submit(unittest.TestCase):
 
         def boom(req, timeout):
             raise ConnectionResetError(104, "reset")
-        with mock.patch.object(indexnow.urllib.request, "urlopen", boom):
+        with mock.patch.object(indexnow._OPENER, "open", boom):
             self.assertIsNone(indexnow._get("https://ex.com/k.txt"))
 
     def test_post_refuses_an_endpoint_that_is_not_http(self):
         from unittest import mock
         for endpoint in ("file:///etc/passwd", "ftp://ex.com/indexnow", "data:,x", ""):
             with self.subTest(endpoint), mock.patch.object(indexnow, "ENDPOINT", endpoint), \
-                 mock.patch.object(indexnow.urllib.request, "urlopen", return_value=_Resp(200)) as urlopen:
+                 mock.patch.object(indexnow._OPENER, "open", return_value=_Resp(200)) as opener_open:
                 self.assertFalse(indexnow._post("https://ex.com", "k" * 8, "https://ex.com/k.txt", ["https://ex.com/"]))
-                urlopen.assert_not_called()
+                opener_open.assert_not_called()
+
+    def test_get_caps_response_size(self):
+        import http.server
+        import threading
+
+        bodies = {
+            "/big.txt": b"k" * 8 + b" " * 8192 + b"junk",
+            "/ok.txt": b"abcdefgh\n",
+        }
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = bodies[self.path]
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.assertIsNone(indexnow._get(f"http://127.0.0.1:{port}/big.txt"))
+            self.assertEqual(indexnow._get(f"http://127.0.0.1:{port}/ok.txt"), "abcdefgh\n")
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_post_refuses_non_http_redirect(self):
+        import http.server
+        import threading
+        from unittest import mock
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.send_response(302)
+                self.send_header("Location", "ftp://127.0.0.1:1/secret")
+                self.end_headers()
+
+            def log_message(self, format, *args):  # noqa: A002
+                pass
+
+        server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+        port = server.server_address[1]
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            with mock.patch.object(indexnow, "ENDPOINT", f"http://127.0.0.1:{port}/indexnow"), \
+                 mock.patch.object(indexnow.urllib.request.FTPHandler, "ftp_open",
+                                   side_effect=AssertionError("ftp_open must not be called")) as ftp_open:
+                self.assertFalse(indexnow._post("https://ex.com", "k" * 8, "https://ex.com/k.txt", ["https://ex.com/"]))
+                ftp_open.assert_not_called()
+        finally:
+            server.shutdown()
+            server.server_close()
 
 
 class _Resp:
     def __init__(self, status, body=b""):
         self.status, self.body = status, body
 
-    def read(self):
-        return self.body
+    def read(self, n=-1):
+        return self.body if n < 0 else self.body[:n]
 
     def __enter__(self):
         return self
@@ -150,6 +218,68 @@ class Key(unittest.TestCase):
         self.assertEqual(indexnow.main(["key", root, "abcdef0123456789"]), 0)
         self.assertEqual((Path(root) / "abcdef0123456789.txt").read_text(), "abcdef0123456789")
         self.assertEqual(indexnow.main(["key", root, "../x"]), 1)
+
+    def test_canonical_checks_scheme_and_strips_fragment(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "frag.html").write_text(
+                '<html><head><link rel="canonical" href="https://example.com/frag/#top"></head></html>'
+            )
+            (root / "wrong-scheme.html").write_text(
+                '<html><head><link rel="canonical" href="http://example.com/wrong/"></head></html>'
+            )
+            self.assertEqual(indexnow.urls(root, "https://example.com"), ["https://example.com/frag/"])
+
+    def test_action_urls_step_never_fails_and_skips_empty_site(self):
+        import os
+        import re
+        import subprocess
+        import textwrap
+
+        action_path = Path(__file__).resolve().parent / "action.yml"
+        raw = action_path.read_text(encoding="utf-8")
+        m = re.search(r"id:\s*urls\b.*?run:\s*\|\n((?:        [^\n]*\n)+)", raw, re.DOTALL)
+        self.assertIsNotNone(m, "urls step run block not found")
+        script = textwrap.dedent(m.group(1))
+        with tempfile.TemporaryDirectory() as d:
+            gh_out = Path(d, "github_output.txt")
+            fake_action = Path(d, "fake_action")
+            fake_action.mkdir()
+            (fake_action / "indexnow.py").write_text("import sys\nsys.exit(1)\n", encoding="utf-8")
+            env_base = {
+                **os.environ,
+                "GITHUB_ACTION_PATH": str(action_path.parent),
+                "RUNNER_TEMP": d,
+                "GITHUB_OUTPUT": str(gh_out),
+                "SITE": "https://example.com",
+            }
+            # Failing URL extraction: never fails the job, records count=0
+            res_fail = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", script],
+                env={**env_base, "GITHUB_ACTION_PATH": str(fake_action), "DIR": d},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res_fail.returncode, 0, res_fail.stdout + res_fail.stderr)
+            self.assertIn("::warning::", res_fail.stdout)
+            self.assertIn("count=0", gh_out.read_text(encoding="utf-8").splitlines())
+            # Empty directory: exit 0, records count=0
+            empty_dir = Path(d, "empty")
+            empty_dir.mkdir()
+            gh_out.write_text("", encoding="utf-8")
+            res_empty = subprocess.run(
+                ["bash", "-euo", "pipefail", "-c", script],
+                env={**env_base, "DIR": str(empty_dir)},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res_empty.returncode, 0, res_empty.stdout + res_empty.stderr)
+            self.assertIn("count=0", gh_out.read_text(encoding="utf-8").splitlines())
+        steps = re.split(r"(?m)^    - ", raw)[1:]
+        for step_id in ("sent", "submit"):
+            step = next((s for s in steps if re.search(rf"(?m)^\s*id:\s*{step_id}\b", s)), None)
+            self.assertIsNotNone(step, f"step {step_id} not found")
+            im = re.search(r"(?m)^(?:      )?if:\s*(.*)$", step)
+            self.assertIsNotNone(im, f"step {step_id} has no if:")
+            self.assertIn("steps.urls.outputs.count != '0'", im.group(1))
 
 
 if __name__ == "__main__":

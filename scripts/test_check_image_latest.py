@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_image_latest import main, problems, tag_triggered  # noqa: E402
+from check_image_latest import _dash_only, main, problems, tag_triggered  # noqa: E402
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "image-latest"
 ROOT = Path(__file__).resolve().parent.parent
@@ -136,8 +136,106 @@ class ImageLatest(unittest.TestCase):
     def test_this_repo_has_nothing_to_flag(self):
         self.assertEqual(main(["check", str(ROOT)]), 0)
 
+    def test_inline_on_requires_real_tags_key(self):
+        for non_tag in (
+            "on: {push: {tags-ignore: ['v*']}}\n",
+            "on: {push: {branches: [release-tags]}}\n",
+        ):
+            self.assertFalse(tag_triggered(non_tag), non_tag)
+            text = _tags("            type=raw,value=latest\n", on=non_tag)
+            self.assertEqual(problems(text, "w.yml"), [], non_tag)
+        for is_tag in (
+            "on: {push: {tags: ['v*']}}\n",
+            "on: {push: {branches: [main], tags: ['v*']}}\n",
+            "on: {push: {'tags': ['v*']}}\n",
+            'on: {push: {"tags": ["v*"]}}\n',
+        ):
+            self.assertTrue(tag_triggered(is_tag), is_tag)
+
+    def test_inline_on_reads_only_its_own_push_key(self):
+        nested = "workflow_dispatch: {inputs: {push: {type: boolean}, tags: {type: string}}}"
+        for is_tag in (
+            f"on: {{{nested}, push: {{tags: ['v*']}}}}\n",
+            "on: {workflow_dispatch: {inputs: {a: {description: 'on, push: {x: 1}'}}}, push: {tags: ['v*']}}\n",
+            f"on: {{schedule: [{{cron: '0 0 * * *'}}], {nested}, 'push': {{tags: ['v*']}}}}\n",
+        ):
+            self.assertTrue(tag_triggered(is_tag), is_tag)
+            self.assertEqual(len(problems(_tags("            type=raw,value=latest\n", on=is_tag), "w.yml")), 1, is_tag)
+        for non_tag in (
+            "on: {workflow_dispatch: {inputs: {push: {tags: x}}}}\n",
+            "on: {workflow_dispatch: {inputs: {a: {description: 'on, push: {tags: 1}'}}}, push: {branches: [dev]}}\n",
+            f"on: {{{nested}}}\n",
+        ):
+            self.assertFalse(tag_triggered(non_tag), non_tag)
+
+    def test_inline_on_counts_a_bracket_with_no_space_before_it(self):
+        for is_tag in (
+            'on: {"push":{"branches":["dev"],"tags":["v*"]}}\n',
+            'on: {"workflow_dispatch":{"inputs":{"a":{"type":"string"}}},"push":{"tags":["v*"]}}\n',
+            "on: {workflow_dispatch: {}, push: {branches:[dev], tags: ['v*']}}\n",
+            "on: {pull_request:{branches: [dev]}, push: {tags: ['v*']}}\n",
+            "on: {workflow_dispatch: &w {inputs: {}}, push: {tags: ['v*']}}\n",
+        ):
+            self.assertTrue(tag_triggered(is_tag), is_tag)
+        for non_tag in (
+            'on: {"workflow_dispatch":{"inputs":{"push":{"tags":"x"}}},"push":{"branches":["dev"]}}\n',
+            "on: {pull_request:{branches: [dev]}, push: {branches:[dev]}}\n",
+        ):
+            self.assertFalse(tag_triggered(non_tag), non_tag)
+
+    def test_string_false_comparison_is_not_dash_only_guard(self):
+        for enable in (
+            "${{ contains(github.ref_name, '-') == 'false' }}",
+            '${{ contains(github.ref_name, "-") == "false" }}',
+        ):
+            self.assertFalse(_dash_only(enable), enable)
+            text = _tags(f"            type=raw,value=latest,enable={enable}\n")
+            found = problems(text, "w.yml")
+            self.assertEqual(len(found), 1, enable)
+            self.assertIn("not sure", found[0], enable)
+            self.assertNotIn("dash check", found[0], enable)
+
+    def test_strip_comment_handles_apostrophes_and_escaped_quotes(self):
+        from check_image_latest import _strip_comment
+
+        self.assertEqual(_strip_comment("note: Don't break # comment"), "note: Don't break")
+        self.assertEqual(_strip_comment('title: "say \\"hi\\" # keep" # drop'), 'title: "say \\"hi\\" # keep"')
+        self.assertEqual(_strip_comment("title: 'it''s # keep' # drop"), "title: 'it''s # keep'")
+
+    def test_tag_triggered_only_matches_tags_under_push(self):
+        dispatch = (
+            "on:\n"
+            "  workflow_dispatch:\n"
+            "    inputs:\n"
+            "      tags:\n"
+            "        description: 'tags to build'\n"
+        )
+        self.assertFalse(tag_triggered(dispatch))
+        block = (
+            "on:\n"
+            "  push:\n"
+            "    branches:\n"
+            "      - main\n"
+            "    description: |\n"
+            "      tags:\n"
+            "        - 'v*'\n"
+        )
+        self.assertFalse(tag_triggered(block))
+        inline_dispatch = "on: {workflow_dispatch: {inputs: {tags: {type: string}}}}\n"
+        self.assertFalse(tag_triggered(inline_dispatch))
+        self.assertTrue(tag_triggered("on:\n  push:\n    tags:\n      - 'v*'\n"))
+
     def test_a_missing_path_fails(self):
         self.assertEqual(main(["check", str(FIXTURES / "no-such.yml")]), 2)
+
+    def test_flow_end_skips_comments_inside_flow_collections(self):
+        from check_image_latest import _flow_end
+
+        text = "on:\n  push:\n    branches: [dev, # note ] 'quote\n      main]\n"
+        start = text.index("[")
+        end = _flow_end(text, start)
+        self.assertEqual(text[end - 1], "]")
+        self.assertIn("main]", text[start:end])
 
 
 if __name__ == "__main__":

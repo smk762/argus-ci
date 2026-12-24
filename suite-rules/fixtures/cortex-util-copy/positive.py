@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import os
 import tempfile
@@ -59,6 +60,14 @@ def atomic_write_text(path: Path, text: str) -> None:
 def _write_atomic(path: Path, text: str) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(text)
+    tmp.replace(path)
+
+
+# The rename is still the copy when the function also copies a record on the way.
+def write_atomic_record(path: Path, record, **changes) -> None:
+    record = dataclasses.replace(record).replace(**changes)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(record.text)
     tmp.replace(path)
 
 

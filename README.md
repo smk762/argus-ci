@@ -51,6 +51,7 @@ jobs:
 | `typecheck`       | `false`              | Run mypy on `typecheck-paths` in the test env, once (first `python-versions` entry). See below. |
 | `typecheck-paths` | `src/`               | Paths mypy checks. The repo's own mypy config (`[tool.mypy]`, `mypy.ini`) applies. |
 | `cov-fail-under`  | `0`                  | Fail the tests below this total coverage percent (pytest-cov, over `src/` when it exists). `0` is off. |
+| `test-workers`    | `0`                  | Run pytest in this many processes (pytest-xdist). `0` is one process. See below. |
 
 ### Type check and coverage floor
 
@@ -68,6 +69,13 @@ sees the package and its dependencies. A file with a type error fails the job un
 only shrinks: a listed file that now passes fails the job until it is removed, and on a pull request an entry the
 base branch doesn't have fails it. To seed the baseline, run `mypy src/` and list the files it reports.
 `cov-fail-under` uses the repo's own pytest-cov when its extras bring one, else a pinned one.
+
+### Parallel tests
+
+`test-workers: 4` runs the suite in four processes, one per core of a GitHub-hosted runner on a public repo. It uses
+the repo's own pytest-xdist when its extras bring one, else a pinned one. Suites of a minute or more finish about three
+times sooner; one of a few seconds gains nothing. Before turning it on, run `pytest -n 4` and compare the passed and
+skipped counts with a plain run: a test that shares a port, a fixed path or a name that changes between runs fails.
 
 ## `suite-check.yml`
 
@@ -148,9 +156,9 @@ their changes were checked on `dev`. A PR hits a trigger when it:
 - bumps a wire schema's major version: a `*_version` property's `default` or `const` in a
   `*schema*.json`;
 - removes a public module under `src/` (no path part starting with `_`), or removes a name from a module's
-  `__all__`. In a library repo, adding a public module counts too: argus-cortex (every stage imports it) and
+  `__all__` or the whole `__all__`. In a library repo, adding a public module counts too: argus-cortex (every stage imports it) and
   argus-atlas (argus-realms imports it) are the library repos (`LIBRARIES`).
-  A service's modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
+  Other services' modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
 - removes or rewords a "Must never happen" statement in `CLAUDE.md`. A new row, or a change to how a row
   is enforced, isn't a change of mind;
 - adds or removes a repo's row in `SUITE.md`, or changes its Kind or Port column. The description changes on
@@ -165,7 +173,8 @@ passes when it does any of these:
 - gives a reason in its body: `no-adr: <reason>`. The reason is printed as a notice, so it's logged.
 
 Otherwise the job fails and lists the triggers. The job reads the PR body when it runs, so after editing
-the body, re-run the job. `adr/fixtures/decisions/` holds fixture PRs that should and shouldn't trip it.
+the body, re-run the job. In a private repo it can't read the current body (it warns), so push a commit
+instead. `adr/fixtures/decisions/` holds fixture PRs that should and shouldn't trip it.
 
 ## `docs-check.yml`
 
@@ -201,7 +210,8 @@ on:
 
 jobs:
   docs:
-    uses: smk762/argus-ci/.github/workflows/docs-check.yml@v1
+    # it gets a secret, so pin it (Versioning)
+    uses: smk762/argus-ci/.github/workflows/docs-check.yml@<sha> # v1.4.0
     with:
       cli-module: argus_curator.cli   # omit for a package without a CLI
       cli-name: argus-curator
@@ -219,10 +229,11 @@ To regenerate the reference locally, run `uv run python -m typer argus_curator.c
 | `cli-output`     | `docs/cli.md` | Committed path of the reference.                                           |
 | `install-extras` | `""`          | Extras needed to import the CLI, e.g. `cli`.                               |
 | `python-version` | `3.13`        | Python used to import the CLI.                                             |
-| `allow-pattern`  | `""`          | Regex. A finding on a line matching it is ignored (for false positives).   |
+| `allow-pattern`  | `""`          | Regex. A finding whose matched text matches it is ignored (for false positives). A `denylist` hit never is. |
 
 Secret: `denylist` (optional). It holds newline-separated private terms, matched case-insensitively. It is
-never committed. A secret is not passed to pull requests from forks, so the denylist is skipped there.
+never committed. A secret is not passed to pull requests from forks, so the denylist is skipped there, and
+the job says so with a warning. It gives the same warning wherever the secret is unset.
 
 ## `bombadil.yml`
 
@@ -277,8 +288,8 @@ finding class and has a positive and a negative fixture, and
 ai-code-auditor scans with the same catalogue, so its findings and CI agree.
 
 It's opt-in. Existing violations are recorded in the repo's `.suite-rules-baseline.json`: CI fails
-on **new** violations only, and on a pull request the baseline may only shrink compared with the base
-branch: no rule's total may grow, so a renamed file or an edited line only needs the baseline regenerated.
+on **new** violations only, and the baseline may only shrink compared with the base branch (on a push, the
+previous commit): no rule's total may grow, so a renamed file or an edited line only needs the baseline regenerated.
 
 ```yaml
 jobs:
@@ -373,7 +384,9 @@ is published on loopback). Outside `argus_cortex/`, it flags:
 - the opt-out read by hand: a `"ARGUS_ADMIN_INSECURE"` or `"ARGUS_ADMIN_OPEN"` string literal (the second is the
   deprecated name), except inside a declared `Setting(...)`;
 - a `if not <token>:` branch that returns (anything but `False`) in a function that then compares a credential
-  (`compare_digest`, `check_bearer`, `enforce_role`);
+  (`compare_digest`, `check_bearer`, `enforce_role`), unless the branch is only an `if opt_out():` that returns and then
+  a `raise` (argus-echo's clone routes: closed by default). The opt-out is a call with no arguments to a function whose
+  name holds `insecure` or `opt_out`. The rule does not check that the function is limited to loopback, so a reviewer must;
 - a credential check under `if <token>:` with no `else`, unless that branch returns bare when the check passes
   (then falling through is the refusal).
 
@@ -431,7 +444,7 @@ read it.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `rules-ref` | `v1` | argus-ci ref the catalogue is read from. Keep it in step with the `@ref` you call. |
+| `rules-ref` | `job.workflow_sha` (fallback `v1`) | argus-ci ref the catalogue is read from; defaults to the commit the reusable workflow was called at. |
 | `paths` | `.` | Space-separated paths to scan. |
 
 Tool versions are pinned in the catalogue (`[tools]`). *Convention* rules enforce a code shape; the
@@ -599,7 +612,8 @@ jobs:
     concurrency: { group: "pages-${{ github.ref }}", cancel-in-progress: true }
     steps:
       - id: plan
-        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        # it gets the deploy token (Versioning)
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.4.0
         with:
           step: check
           prod-from: tag
@@ -610,7 +624,8 @@ jobs:
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}", persist-credentials: false }
       # ... the repo's own build, each step `if: steps.plan.outputs.go == 'true'` ...
       - if: steps.plan.outputs.go == 'true'
-        uses: smk762/argus-ci/.github/actions/pages-deploy@v1
+        # it gets the deploy token (Versioning)
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.4.0
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
@@ -631,12 +646,12 @@ Sends a static site's pages to [IndexNow](https://www.indexnow.org/) (Bing, Yand
 deploy, so they are crawled without waiting for a sitemap read. Call it twice in the deploy job, gated like the upload:
 
 ```yaml
-      - uses: smk762/argus-ci/.github/actions/indexnow@v1
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.4.0
         with: { step: key, dir: web/out }           # before the upload: writes web/out/<key>.txt
 
       # ... wrangler pages deploy web/out ...
 
-      - uses: smk762/argus-ci/.github/actions/indexnow@v1
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.4.0
         with: { step: submit, dir: web/out, site: https://quarry.dragonhound.dev }
 ```
 
@@ -648,7 +663,7 @@ deploy, so they are crawled without waiting for a sitemap read. Call it twice in
 | `key` | dragonhound.dev's key | Public by design: IndexNow checks `<site>/<key>.txt` |
 
 It sends every `.html` page in `dir` except 404 pages, `_`/`.` directories, fragments with no `<html>` and `noindex`
-pages, using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
+pages (`robots`, or one engine's crawler such as `googlebot` or `bingbot`), using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
 most once a day (an actions cache entry), and never fails the job: a refusal is a warning, retried next deploy.
 
 ## `branch-rules.yml`
@@ -711,7 +726,9 @@ Callers pin a release by commit SHA, with the tag as a comment, and let Dependab
 uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.0.0
 ```
 
-`@v1` still works and follows every release. Either way, a reusable workflow reads its scripts
+`@v1` still works and follows every release, but don't use it in a job that passes argus-ci a secret or a deploy
+credential (`pages-deploy`, `docs-check` with `denylist`): `v1` moves, and whatever it moves to runs with that secret.
+Either way, a reusable workflow reads its scripts
 (`branch-rules/`, `adr/`, `import-contracts/`, the suite-rules catalogue) from the commit it was called at
 (`job.workflow_sha`), so a pinned caller never runs newer checks than its pin. Breaking changes to inputs get a new
 major (`v2.0.0`, then `v2`).
@@ -721,7 +738,9 @@ major (`v2.0.0`, then `v2`).
 From `v1.3.0` on, every release tag is made with [git-bolt](https://github.com/servil-software-factory/git-bolt)
 (`git bolt tag v1.MINOR.PATCH <sha>`): it is SSH-signed by the key in [`.bolt/release-signers`](.bolt/release-signers)
 and carries BLAKE3 digests (`Bolt-Tree:`, `Bolt-Commit:`) of the commit it names. A SHA-1 collision that slips past
-Git's detector cannot match them. `release-tag.yml` fails a release tag that is not made this way.
+Git's detector cannot match them. `release-tag.yml` fails a release tag that is not made this way. It runs after the tag
+is pushed, when the commit can already be fetched by SHA, so it does not stop you adopting a bad release: the check
+below, in your own CI, does.
 
 Once the tag verifies, `release-tag.yml` creates its [GitHub Release](https://github.com/smk762/argus-ci/releases),
 with that version's section of [CHANGELOG.md](CHANGELOG.md) as the notes. It fails when the section is missing.
@@ -765,6 +784,10 @@ To check your argus-ci pin (and your third-party pins) in your own CI:
        - run: git config --global gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/argus-ci-release-signers"
        - run: git bolt verify pins
    ```
+
+5. Require code-owner review for `/.bolt/` and `/.github/workflows/`. On a pull request the job reads the key, the
+   policy, the lock and its own steps from the PR's tree. It catches an argus-ci commit swapped upstream, not a PR that
+   edits what it is checked against.
 
 Dependabot bumps of argus-ci then pass with no edits. A third-party bump fails with `MISSING PIN` (exit 1) until you
 check out its branch, read the upstream diff between the two SHAs, and commit the result of `git bolt lock`. Exit 2

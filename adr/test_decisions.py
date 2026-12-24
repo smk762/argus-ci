@@ -28,6 +28,20 @@ def expect(case: Path) -> tuple[str, list[str]]:
     return verdict, [line.split(": ", 1)[1] for line in lines if line.startswith("trigger: ")]
 
 
+class Docs(unittest.TestCase):
+    def test_readme_does_not_claim_every_service_module_has_no_importers(self):
+        readme = (HERE.parent / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Other services' modules have no outside importers", readme)
+        self.assertNotIn("A service's modules have no outside importers", readme)
+
+    def test_adr_0010_records_the_self_reference_exemption(self):
+        text = (HERE.parent / "docs/adr/0010-pin-third-party-actions-to-commit-shas.md").read_text(encoding="utf-8")
+        self.assertIn("Accepted risk:", text)
+        self.assertIn("smk762/argus-ci", text)
+        self.assertIn("ADR-0011", text)
+        self.assertIn("ADR-0013", text)
+
+
 class FixturePrs(unittest.TestCase):
     def test_each_fixture_pr(self):
         cases = sorted(p for p in CASES.iterdir() if p.is_dir())
@@ -51,11 +65,19 @@ class FixturePrs(unittest.TestCase):
             git("init", "-q")
             shutil.copytree(case / "base", tmp, dirs_exist_ok=True)
             Path(tmp, "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff")  # binary files are never read as text
-            git("add", ".")
+            git("add", "-A")
             git("commit", "-qm", "base")
+            for entry in Path(tmp).iterdir():
+                if entry.name == ".git":
+                    continue
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
             shutil.copytree(case / "head", tmp, dirs_exist_ok=True)
             Path(tmp, "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x01\xfe")
-            git("commit", "-qam", "head")
+            git("add", "-A")
+            git("commit", "-qm", "head")
 
             def run(body: str) -> tuple[int, str]:
                 out = io.StringIO()
@@ -97,7 +119,18 @@ class Yaml(unittest.TestCase):
         self.assertEqual(decisions._strip_comment('title: "use \\"x\\" # not a comment"'),
                          'title: "use \\"x\\" # not a comment"')
         self.assertEqual(decisions._strip_comment("note: Don't vendor  # ports: [9]"), "note: Don't vendor")
-        self.assertNotIn(("note",), {p for p, _ in items})
+        self.assertNotIn(("ports",), {p for p, _ in items})
+        self.assertNotIn("9", {i for _, i in items})
+
+    def test_prose_dash_before_apostrophe_does_not_open_quote(self):
+        self.assertEqual(
+            decisions._strip_comment("title: Rework parser - 'tis simpler # comment"),
+            "title: Rework parser - 'tis simpler",
+        )
+        self.assertEqual(
+            decisions._strip_comment("  - 'a # b' # comment"),
+            "  - 'a # b'",
+        )
 
     def test_a_doubled_single_quote_does_not_end_the_scalar(self):
         self.assertEqual(decisions._strip_comment("    command: 'echo it''s # done'  # c"),
@@ -114,7 +147,7 @@ class Yaml(unittest.TestCase):
     def test_a_block_scalar_in_a_list_item_is_skipped(self):
         keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
         self.assertEqual(keys, {("steps",), ("steps", "run")})
-        self.assertEqual({i for _, i in items}, {"run: |"})
+        self.assertEqual({i for _, i in items}, {"run: |\necho key: val\n- x"})
 
     def test_a_list_items_anchor_tag_or_block_indicator_is_not_its_value(self):
         _, items = decisions.yaml_entries("a:\n  - &first foo\n  - !!str bar\n  - >-\n    folded\n  - baz\n")
@@ -127,7 +160,7 @@ class Yaml(unittest.TestCase):
 
     def test_a_mapping_item_is_recorded_as_its_own_keys_and_values(self):
         _, items = decisions.yaml_entries("ports:\n  - target: 80\n    published: '8080'\n    extra:\n      - z\n  - '9000:90'\n")
-        self.assertEqual(items, {(("ports",), "extra:, published: 8080, target: 80"), (("ports",), "9000:90"),
+        self.assertEqual(items, {(("ports",), "extra: [z], published: 8080, target: 80"), (("ports",), "9000:90"),
                                  (("ports", "extra"), "z")})
 
     def test_a_mapping_item_holding_a_list_of_mapping_items_keeps_both(self):
@@ -136,11 +169,54 @@ class Yaml(unittest.TestCase):
         text = ("containers:\n  - name: c\n    ports:\n      - containerPort: 80\n        protocol: TCP\n"
                 "    image: app:1\n  - name: d\n")
         _, items = decisions.yaml_entries(text)
-        self.assertEqual(items, {(("containers",), "image: app:1, name: c, ports:"),
+        self.assertEqual(items, {(("containers",), "image: app:1, name: c, ports: [{containerPort: 80, protocol: TCP}]"),
                                  (("containers", "ports"), "containerPort: 80, protocol: TCP"),
                                  (("containers",), "name: d")})
         _, changed = decisions.yaml_entries(text.replace("app:1", "app:2"))
-        self.assertIn((("containers",), "image: app:2, name: c, ports:"), changed - items)
+        self.assertIn((("containers",), "image: app:2, name: c, ports: [{containerPort: 80, protocol: TCP}]"),
+                      changed - items)
+
+    def test_a_value_nested_in_a_mapping_item_is_part_of_the_item(self):
+        # Only the key's own line was recorded (`with:`, `run: |`, `env:`), so an edit below it left the item as it was.
+        text = ("steps:\n  - name: build  # the step\n    with:\n      target: 'dist'  # where\n      jobs: 2\n"
+                "    env:\n      - A=1\n      - name: B\n        value: 2\n"
+                "    run: |\n      make all\n        # indented, and no comment\n\n      make test\n"
+                "    after: x\n")
+        _, items = decisions.yaml_entries(text)
+        item = ("after: x, env: [A=1, {name: B, value: 2}], name: build, "
+                "run: |\nmake all\n  # indented, and no comment\nmake test, with: {jobs: 2, target: dist}")
+        self.assertEqual({i for p, i in items if p == ("steps",)}, {item})
+        for old, new in (("'dist'", "out"), ("jobs: 2", "jobs: 3"), ("A=1", "A=2"), ("value: 2", "value: 3"),
+                         ("make test", "make check"), ("run: |", "run: >"), ("# indented", "# moved")):
+            with self.subTest(old):
+                _, changed = decisions.yaml_entries(text.replace(old, new))
+                self.assertNotIn((("steps",), item), changed)
+
+    def test_a_nested_value_written_another_way_is_the_same_item(self):
+        # The other direction: quotes, comments, indentation and the order of a nested mapping's keys are not a change.
+        one = "ports:\n  - target: 80\n    labels:\n      b: '2'\n      a: 1\n    tags:\n      - x\n"
+        two = "ports:\n- labels:   # sorted\n        a: \"1\"\n        b: 2\n  tags:\n  - 'x'\n  target: 80\n"
+        self.assertEqual({i for p, i in decisions.yaml_entries(one)[1] if p == ("ports",)},
+                         {i for p, i in decisions.yaml_entries(two)[1] if p == ("ports",)})
+
+    def test_a_long_syntax_port_with_a_changed_nested_value_is_a_new_port(self):
+        old = "services:\n  web:\n    ports:\n      - target: 80\n        x-meta:\n          zone: a\n"
+        self.assertEqual(decisions.compose("compose.yml", old, old.replace("zone: a", "zone: b")),
+                         ["compose.yml: adds port `target: 80, x-meta: {zone: b}` to service `web`"])
+        self.assertEqual(decisions.compose("compose.yml", old, old.replace("zone: a", "zone: 'a'  # same")), [])
+
+    def test_a_list_item_on_a_later_line_opens_its_quote(self):
+        # Seen as one string, the dash after a newline was taken for a prose dash, so the `#` ended the line.
+        self.assertEqual(decisions._strip_comment('tags:\n- "a # b"'), 'tags:\n- "a # b"')
+        self.assertEqual(decisions._strip_comment("- a\n  - 'b # c'  # d"), "- a\n  - 'b # c'")
+        self.assertTrue(decisions._opens_scalar("- a\n- 'b'", 6))
+        self.assertFalse(decisions._opens_scalar("a\nRework parser - 'tis simpler", 18))  # mid-line: still prose
+
+    def test_a_flow_mapping_in_a_flow_list_is_one_item(self):
+        new = "services:\n  web:\n    ports: [{target: 80, published: '80,81'}, \"9000:90\"]\n"
+        out = decisions.compose("compose.yml", "services: {}\n", new)
+        self.assertEqual(len([line for line in out if "adds port" in line]), 2, out)
+        self.assertTrue(any("target: 80" in line and "published: '80,81'" in line for line in out), out)
 
     def test_a_long_syntax_port_changed_on_a_later_line_is_a_new_port(self):
         old = "services:\n  web:\n    ports:\n      - target: 80\n        published: 8080\n"
@@ -148,6 +224,15 @@ class Yaml(unittest.TestCase):
                          ["compose.yml: adds port `published: 9090, target: 80` to service `web`"])
         reordered = "services:\n  web:\n    ports:\n      - published: 8080\n        target: 80\n"
         self.assertEqual(decisions.compose("compose.yml", old, reordered), [])
+
+    def test_a_new_services_ports_are_reported(self):
+        old = "services:\n  web:\n    ports:\n      - '80:80'\n"
+        new = old + "  db:\n    image: postgres\n    ports:\n      - '0.0.0.0:5432:5432'\n"
+        port = "compose.yml: adds port `0.0.0.0:5432:5432` to service `db`"
+        self.assertEqual(decisions.compose("compose.yml", old, new), ["compose.yml: adds compose service `db`", port])
+        # A new compose file: every service in it is new.
+        self.assertIn(port, decisions.compose("compose.yml", None, new))
+        self.assertIn("compose.yml: adds port `80:80` to service `web`", decisions.compose("compose.yml", None, new))
 
     def test_an_anchor_or_tag_still_opens_a_mapping(self):
         keys, _ = decisions.yaml_entries("defaults: &defaults\n  a: 1\nbase: !!map\n  b: 2\n")
@@ -205,16 +290,37 @@ class All(unittest.TestCase):
                 self.assertEqual(decisions._all(f'__all__ = ["a", "b"]\n{tail}'), {"a", "b"})
         self.assertEqual(decisions._all('__all__: list[str]\n__all__ = ["a"]\n__all__.insert(0, "b")\n'), {"a", "b"})
 
+    def test_a_reassignment_built_from_all_adds_its_names(self):
+        for tail in ('__all__ = __all__ + ["x"]', '__all__ = ["x"] + __all__', '__all__ = [*__all__, "x"]',
+                     '__all__ = __all__ + more + ["x"]', '__all__ = [*__all__, *more, "x"]'):
+            with self.subTest(tail):
+                self.assertEqual(decisions._all(f'__all__ = ["a"]\n{tail}\n'), {"a", "x"})
+        # Moving a name from the literal to such a line is not a removal.
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", '__all__ = ["a", "x"]\n',
+                                              '__all__ = ["a"]\n__all__ = __all__ + ["x"]\n'), [])
+
     def test_a_name_removed_beside_an_opaque_mutation_is_reported(self):
         old = '__all__ = ["a", "b"]\n__all__ += _sub.__all__\n'
         new = '__all__ = ["a"]\n__all__ += _sub.__all__\n'
         self.assertEqual(decisions.public_api("src/pkg/mod.py", old, new),
                          ["src/pkg/mod.py: removes `b` from `pkg.mod.__all__`"])
 
+    def test_removing_the_whole_all_is_reported_but_an_unreadable_one_is_not(self):
+        old = '__all__ = ["a", "b"]\n'
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", old, "a = 1\n"),
+                         ["src/pkg/mod.py: removes `pkg.mod.__all__`"])
+        for new in ("__all__ = names()\n", "from ._impl import __all__\n", "def broken(:\n"):
+            with self.subTest(new):
+                self.assertEqual(decisions.public_api("src/pkg/mod.py", old, new), [])
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", "__all__ = []\n", "a = 1\n"), [])
+
     def test_a_non_list_all_is_unknown(self):
         for src in ("__all__ = None\n", "__all__ = 5\n", '__all__ = ("name")\n', "__all__ = {[1]}\n"):
             with self.subTest(src):
                 self.assertIsNone(decisions._all(src))
+
+    def test_a_non_literal_reassignment_makes_all_unknown(self):
+        self.assertIsNone(decisions._all('__all__ = ["a"]\n__all__ = _build()\n'))
 
 
 class Nevers(unittest.TestCase):
@@ -337,6 +443,42 @@ class Git(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("src/pkg/caf\\udce9.py: removes public module", out.getvalue())
         out.getvalue().encode("utf-8")  # no lone surrogate reaches stdout
+
+    def test_git_changes_passes_timeout_and_exits_on_timeout(self):
+        from unittest import mock
+
+        seen = []
+
+        def fake_run(cmd, **kwargs):
+            seen.append(kwargs.get("timeout"))
+            raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 0)
+
+        with mock.patch.object(decisions.subprocess, "run", fake_run):
+            with self.assertRaises(SystemExit):
+                decisions.git_changes(Path(self.tmp), "HEAD~1", "HEAD")
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], (int, float))
+        self.assertGreater(seen[0], 0)
+
+    def test_dir_changes_detects_line_ending_only_changes(self):
+        base = Path(self.tmp, "base_eol")
+        head = Path(self.tmp, "head_eol")
+        base.mkdir()
+        head.mkdir()
+        (base / "a.txt").write_bytes(b"hello\n")
+        (head / "a.txt").write_bytes(b"hello\r\n")
+        self.assertEqual(decisions.dir_changes(base, head), [("a.txt", "hello\n", "hello\r\n")])
+
+    def test_dir_changes_detects_non_utf8_byte_changes(self):
+        base = Path(self.tmp, "base_bin")
+        head = Path(self.tmp, "head_bin")
+        base.mkdir()
+        head.mkdir()
+        (base / "blob.bin").write_bytes(b"\x80\xff")
+        (head / "blob.bin").write_bytes(b"\x81\xfe")
+        changes = decisions.dir_changes(base, head)
+        self.assertEqual(len(changes), 1)
+        self.assertEqual(changes[0][0], "blob.bin")
 
 
 if __name__ == "__main__":

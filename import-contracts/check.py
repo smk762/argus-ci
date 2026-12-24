@@ -32,6 +32,8 @@ from pathlib import Path
 
 IMPORT_LINTER = "2.17"
 CONFIG = ".importlinter"
+LINT_TIMEOUT = 600
+GIT_TIMEOUT = 60
 
 
 def normalize_ignore(line: str) -> str:
@@ -118,8 +120,12 @@ def lint(root: Path) -> int:
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
-    result = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
-                            errors="replace", check=False)
+    try:
+        result = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, encoding="utf-8",
+                                errors="replace", check=False, timeout=LINT_TIMEOUT)
+    except subprocess.TimeoutExpired as exc:
+        print(f"error: lint-imports timed out after {exc.timeout}s", file=sys.stderr)
+        return 2
     if result.stdout:
         print(result.stdout, end="" if result.stdout.endswith("\n") else "\n")
     if result.stderr:
@@ -142,11 +148,11 @@ def file_at(root: Path, ref: str, path: str) -> str | None:
     """
     _ref(ref)
     show = subprocess.run(["git", "-C", str(root), "show", f"{ref}:{path}"], capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", check=False)
+                          encoding="utf-8", errors="replace", check=False, timeout=GIT_TIMEOUT)
     if show.returncode == 0:
         return show.stdout
     resolved = subprocess.run(["git", "-C", str(root), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-                              capture_output=True, check=False)
+                              capture_output=True, check=False, timeout=GIT_TIMEOUT)
     if resolved.returncode != 0:
         raise ValueError(f"cannot resolve {ref!r} in {root}")
     return None

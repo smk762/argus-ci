@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import os
+import posixpath
 import re
 import subprocess
 import sys
@@ -25,6 +27,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 ADR_DIR = "docs/adr"
+GIT_TIMEOUT = 60
 INDEX = "README.md"
 TEMPLATE = "0000-template.md"
 STATUSES = ("proposed", "accepted", "superseded", "deprecated")
@@ -59,8 +62,10 @@ def _strip_comment(raw: str) -> str:
                 escaped = True  # `''` inside a single-quoted scalar is a quote, not its end
             elif ch == quote:
                 quote = ""
-        elif ch in "'\"" and (not raw[:i].strip() or raw[:i].rstrip()[-1] in "[,"):
-            quote = ch
+        elif ch in "'\"":
+            before = raw[:i].rstrip()
+            if not before or before[-1] in "[," or (before[-1] == ":" and i > len(before)):
+                quote = ch
         elif ch == "#" and i and raw[i - 1].isspace():
             return raw[:i]
     return raw
@@ -128,7 +133,11 @@ def parse(path: str, text: str) -> tuple[Adr | None, list[str]]:
         if not sep or line[:1].isspace():
             errors.append(f"{path}: front matter line not understood: {line.strip()!r}")
             continue
-        adr.meta[key.strip()] = _value(raw)
+        k = key.strip()
+        if k in adr.meta:
+            errors.append(f"{path}: duplicate front matter key `{k}`")
+            continue
+        adr.meta[k] = _value(raw)
     return adr, errors
 
 
@@ -202,6 +211,19 @@ def check_set(adrs: list[Adr]) -> list[str]:
     return errors
 
 
+def _linked_adr(index_path: str, target: str) -> str | None:
+    """The ADR file name a link in the index leads to, or None when it leads anywhere else. A bare name
+    (`0001-x.md`, `./0001-x.md`) is one, and so is a path that comes back to the index's own directory
+    (`../adr/0001-x.md`, `/docs/adr/0001-x.md` from the repo root). Another repo's ADR, by URL, is not."""
+    bare = re.sub(r"^\.?/?", "", target)
+    if NAME.match(bare):
+        return bare
+    here = posixpath.dirname(index_path)
+    resolved = posixpath.normpath(target[1:] if target.startswith("/") else posixpath.join(here, target))
+    name = posixpath.basename(resolved)
+    return name if "://" not in target and posixpath.dirname(resolved) == here and NAME.match(name) else None
+
+
 def check_index(index_path: str, index: str | None, adrs: list[Adr]) -> list[str]:
     if index is None:
         return [f"{index_path}: missing; it lists every ADR with its number, title, status and date"]
@@ -210,8 +232,8 @@ def check_index(index_path: str, index: str | None, adrs: list[Adr]) -> list[str
     linked: set[str] = set()  # every ADR file the index links, from any row
     rows: dict[str, str] = {}  # file -> its own row: the first line whose first ADR link is that file
     for line in index.split("\n"):
-        targets = [t for t in re.findall(r"\]\(\.?/?([^)#\s]+\.md)(?:#[^)]*)?\)", line)
-                   if NAME.match(t) and t != TEMPLATE]
+        found = (_linked_adr(index_path, t) for t in re.findall(r"\]\(([^)#\s]+\.md)(?:#[^)]*)?\)", line))
+        targets = [t for t in found if t is not None and t != TEMPLATE]
         linked.update(targets)
         if targets:
             # A row may cite other ADRs ("superseded by [0007](...)"); it is the row of the first one it links.
@@ -290,22 +312,26 @@ def read_tree(root: Path) -> dict[str, str]:
 
 
 def read_ref(root: Path, ref: str) -> dict[str, str]:
-    def git(*args: str) -> str:
-        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True).stdout
+    def git(*args: str) -> bytes:
+        return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+                              timeout=GIT_TIMEOUT).stdout
 
     # -z: names come unquoted (`café.md`, not `"caf\303\251.md"`) and may hold any byte but NUL.
-    entries = git("ls-tree", "-z", f"{ref}:{ADR_DIR}").split("\0") if _has_dir(root, ref) else []
+    entries = git("ls-tree", "-z", f"{ref}:{ADR_DIR}").split(b"\0") if _has_dir(root, ref) else []
     files = {}
     for entry in entries:
-        info, _, name = entry.partition("\t")
-        if name and info.split()[1] == "blob":  # a subdirectory is a tree, not an ADR
-            files[f"{ADR_DIR}/{name}"] = git("cat-file", "blob", info.split()[2])
+        info, _, raw_name = entry.partition(b"\t")
+        parts = info.split()
+        if raw_name and len(parts) >= 3 and parts[1] == b"blob":  # a subdirectory is a tree, not an ADR
+            name = os.fsdecode(raw_name)
+            oid = parts[2].decode("ascii")
+            files[f"{ADR_DIR}/{name}"] = git("cat-file", "blob", oid).decode("utf-8", errors="replace")
     return files
 
 
 def _has_dir(root: Path, ref: str) -> bool:
     return subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{ref}:{ADR_DIR}"],
-                          capture_output=True).returncode == 0
+                          capture_output=True, timeout=GIT_TIMEOUT).returncode == 0
 
 
 def _escape_data(s: str) -> str:

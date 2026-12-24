@@ -66,8 +66,17 @@ class Parse(unittest.TestCase):
         self.assertEqual(sorted(check.errors_by_file(out)), ["src/pkg/a.py", "src/pkg/b.py"])
 
     def test_an_error_with_no_file_fails_closed(self):
-        with self.assertRaisesRegex(ValueError, "did not check"):
-            check.errors_by_file("error: Duplicate module named 'pkg'\n")
+        for bad in (
+            "error: Duplicate module named 'pkg'\n",
+            "mypy: error: Unrecognized option --bogus\n",
+            "pyproject.toml: error: Invalid config\n",
+            "usage: mypy [-h] ...\n",
+            "Daemon crashed\n",
+        ):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "did not check"):
+                check.errors_by_file(bad)
+        self.assertEqual(check.errors_by_file("Success: no issues found in 1 source file\n"), {})
+        self.assertEqual(check.errors_by_file("src/pkg/a.py:3: warning: Unused ignore\n"), {})
 
     def test_judge(self):
         new, stale = check.judge({"a.py": ["a.py:1: error: x"], "b.py": ["b.py:1: error: y"]}, {"b.py", "c.py"})
@@ -123,6 +132,13 @@ class Lint(unittest.TestCase):
         with mock.patch.object(check.subprocess, "run", return_value=subprocess.CompletedProcess([], 1, "", "")):
             self.assertEqual(self.lint(CLEAN)[0], 2)
 
+    def test_exit_1_with_output_that_names_no_error_fails_closed(self):
+        done = subprocess.CompletedProcess([], 1, "src/pkg/a.py:1: note: something went wrong\n", "")
+        with mock.patch.object(check.subprocess, "run", return_value=done):
+            code, _out, err = self.lint(CLEAN)
+        self.assertEqual(code, 2)
+        self.assertIn("something went wrong", err)
+
 
 class Ratchet(unittest.TestCase):
     def repo(self, tmp: str, base: str | None) -> Path:
@@ -155,6 +171,76 @@ class Ratchet(unittest.TestCase):
             self.repo(tmp, "")
             self.assertEqual(run("ratchet", "--root", tmp, "--base", "origin/nope")[0], 2)
             self.assertEqual(run("ratchet", "--root", tmp, "--base=--output=x")[0], 2)
+
+    def test_a_base_baseline_git_cannot_read_is_an_error_not_first_adoption(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self.repo(tmp, "src/pkg/a.py\n")
+            blob = subprocess.run(["git", "-C", tmp, "rev-parse", f"dev:{check.BASELINE}"], check=True,
+                                  capture_output=True, text=True, env=GIT_ENV).stdout.strip()
+            (root / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+            (root / check.BASELINE).write_text("src/pkg/a.py\nsrc/pkg/c.py\n", encoding="utf-8")
+            code, out, err = run("ratchet", "--root", tmp, "--base", "dev")
+            self.assertEqual(code, 2, out + err)
+            self.assertNotIn("first adoption", out)
+            self.assertIn(f"cannot read {check.BASELINE}", err)
+
+    def test_a_base_baseline_that_is_a_symlink_is_an_error(self):
+        # `git show` prints a link's target: the base would "list" whatever path the link names.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tree(Path(tmp), CLEAN)
+            git(root, "init", "-q", "-b", "dev")
+            (root / check.BASELINE).symlink_to("src/pkg/a.py")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "base")
+            (root / check.BASELINE).unlink()
+            (root / check.BASELINE).write_text("src/pkg/a.py\n", encoding="utf-8")
+            code, _, err = run("ratchet", "--root", tmp, "--base", "dev")
+            self.assertEqual(code, 2)
+            self.assertIn("not a regular file", err)
+
+    def test_a_base_baseline_that_is_a_directory_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tree(Path(tmp), {**CLEAN, f"{check.BASELINE}/x": "src/pkg/a.py\n"})
+            git(root, "init", "-q", "-b", "dev")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "base")
+            code, _, err = run("ratchet", "--root", tmp, "--base", "dev")
+            self.assertEqual(code, 2)
+            self.assertIn("not a regular file", err)
+
+    def test_a_base_baseline_that_is_not_utf8_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = tree(Path(tmp), CLEAN)
+            git(root, "init", "-q", "-b", "dev")
+            (root / check.BASELINE).write_bytes(b"src/pkg/\xff.py\n")
+            git(root, "add", "-A")
+            git(root, "commit", "-q", "-m", "base")
+            (root / check.BASELINE).write_text("src/pkg/a.py\n", encoding="utf-8")
+            code, _, err = run("ratchet", "--root", tmp, "--base", "dev")
+            self.assertEqual(code, 2)
+            self.assertIn("not UTF-8", err)
+
+    def test_a_git_that_times_out_or_is_missing_is_an_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, "")
+            for exc in (subprocess.TimeoutExpired(["git"], check.GIT_TIMEOUT), FileNotFoundError("git")):
+                with mock.patch.object(check.subprocess, "run", side_effect=exc):
+                    code, _, err = run("ratchet", "--root", tmp, "--base", "dev")
+                self.assertEqual(code, 2)
+                self.assertIn("cannot run git", err)
+
+    def test_check_without_a_base_says_the_ratchet_did_not_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self.repo(tmp, "")
+            with mock.patch.object(check, "lint", return_value=0):
+                code, out, _ = run("check", "--root", tmp)
+                self.assertEqual(code, 0)
+                self.assertIn("ratchet did not run", out)
+                # An empty --base is a variable that expanded to nothing, not a push.
+                code, _, err = run("check", "--root", tmp, "--base", "")
+                self.assertEqual(code, 2)
+                self.assertIn("--base is empty", err)
+                self.assertNotIn("ratchet did not run", run("check", "--root", tmp, "--base", "dev")[1])
 
     def test_check_fails_on_a_grown_baseline_even_when_lint_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -192,6 +278,38 @@ class Workflow(unittest.TestCase):
         step = next(s for s in self.wf["jobs"]["test"]["steps"] if s.get("name") == "pytest")
         self.assertEqual(step["env"]["COV_FAIL_UNDER"], "${{ inputs.cov-fail-under }}")
         self.assertIn('if [ "$COV_FAIL_UNDER" != 0 ]', step["run"])
+
+    def test_lint_refuses_path_escaping_root(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            root = parent / "repo"
+            sibling = parent / "sibling"
+            root.mkdir()
+            sibling.mkdir()
+            with mock.patch.object(check, "run_mypy") as run_mypy:
+                self.assertEqual(check.lint(root, ["../sibling"]), 2)
+                self.assertEqual(check.lint(root, [str(sibling)]), 2)
+                run_mypy.assert_not_called()
+
+    def test_run_mypy_passes_timeout(self):
+        import subprocess
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            seen = []
+
+            def fake_run(argv, **kwargs):
+                seen.append(kwargs.get("timeout"))
+                raise subprocess.TimeoutExpired(argv, kwargs.get("timeout") or 0)
+
+            with mock.patch.object(check.subprocess, "run", fake_run):
+                with self.assertRaises(ValueError):
+                    check.run_mypy(Path(tmp), ["src/"])
+        self.assertEqual(len(seen), 1)
+        self.assertIsInstance(seen[0], (int, float))
+        self.assertGreater(seen[0], 0)
 
 
 if __name__ == "__main__":

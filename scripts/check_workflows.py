@@ -54,6 +54,14 @@ def _call(doc: object) -> dict | None:
     return None
 
 
+def _load_yaml(text: str, label: str):
+    """Parse YAML, raising ValueError that names *label* instead of an uncaught traceback."""
+    try:
+        return yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{label}: YAML parse error: {exc}") from exc
+
+
 def _at(base: str, path: Path) -> dict | None:
     """The `workflow_call` block of *path* at *base*; None when it is not reusable there or not there at all.
 
@@ -65,7 +73,7 @@ def _at(base: str, path: Path) -> dict | None:
     spec = f"{base}:{path.as_posix()}"
     r = subprocess.run(["git", "show", spec], capture_output=True, text=True, timeout=GIT_TIMEOUT)
     if r.returncode == 0:
-        return _call(yaml.safe_load(r.stdout))
+        return _call(_load_yaml(r.stdout, spec))
     listed = subprocess.run(["git", "ls-tree", "--name-only", base, "--", path.as_posix()],
                             capture_output=True, text=True, timeout=GIT_TIMEOUT)
     if listed.returncode == 0 and not listed.stdout.strip():
@@ -187,7 +195,7 @@ def pin_errors(root: Path) -> list[str]:
     errors = []
     for path in pin_files(root):
         name = path.as_posix() if root.is_file() else path.relative_to(root).as_posix()
-        errors += unpinned(name, yaml.safe_load(path.read_text(encoding="utf-8")))
+        errors += unpinned(name, _load_yaml(path.read_text(encoding="utf-8"), name))
     return errors
 
 
@@ -195,7 +203,11 @@ def _pins(target: Path) -> int:
     if not target.exists():
         print(f"::error::{target} does not exist")
         return 2
-    errors = pin_errors(target)
+    try:
+        errors = pin_errors(target)
+    except ValueError as exc:
+        print(f"::error::{exc}")
+        return 2
     for error in errors:
         print(f"::error::{error}")
     print(f"{len(errors)} unpinned action ref(s)")
@@ -226,12 +238,16 @@ def main(argv: list[str]) -> int:
         print(f"::error::{exc}")
         return 2
     errors, warnings = [], []
-    for path in sorted(WORKFLOWS.glob("*.y*ml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        errors += hygiene(path.name, doc) + unpinned(path.name, doc) + templated_runs(path.name, doc)
-    for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
-        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
-        errors += unpinned(path.as_posix(), doc) + templated_runs(path.as_posix(), doc)
+    try:
+        for path in sorted(WORKFLOWS.glob("*.y*ml")):
+            doc = _load_yaml(path.read_text(encoding="utf-8"), path.name)
+            errors += hygiene(path.name, doc) + unpinned(path.name, doc) + templated_runs(path.name, doc)
+        for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
+            doc = _load_yaml(path.read_text(encoding="utf-8"), path.as_posix())
+            errors += unpinned(path.as_posix(), doc) + templated_runs(path.as_posix(), doc)
+    except ValueError as exc:
+        print(f"::error::{exc}")
+        return 2
     for fname in listed:
         path = WORKFLOWS / fname
         try:
@@ -244,7 +260,11 @@ def main(argv: list[str]) -> int:
         if not path.is_file():
             errors.append(f"{fname}: a reusable workflow at {base} was removed")
             continue
-        new = _call(yaml.safe_load(path.read_text(encoding="utf-8")))
+        try:
+            new = _call(_load_yaml(path.read_text(encoding="utf-8"), fname))
+        except ValueError as exc:
+            print(f"::error::{exc}")
+            return 2
         if new is None:
             errors.append(f"{fname}: no longer `on: workflow_call`")
             continue

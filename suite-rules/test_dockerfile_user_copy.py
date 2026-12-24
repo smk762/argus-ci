@@ -99,6 +99,18 @@ class Walk(unittest.TestCase):
         hits = dockerfile_user_copy._line_hits(unsilenced, ".py", "dockerfile-user-copy")
         self.assertEqual([line for line, _sig in hits], [3])
 
+    def test_an_unclosed_quote_does_not_hide_a_later_parser_copy(self):
+        # An unmatched quote used to run until a later quote. If that span held FROM and a
+        # newline it was treated as a Dockerfile fixture and blanked, hiding the parser copy.
+        src = _keyword_source()
+        text = "note = 'FROM scratch\n" + src + "x = 'end'\n"
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tests").mkdir()
+            (root / "tests" / "test_quote.py").write_text(text)
+            hits = dockerfile_user_copy.scan(root, [], ("tests", "fixtures"), "dockerfile-user-copy")
+        self.assertTrue(hits, hits)
+
 
 if __name__ == "__main__":
     unittest.main()

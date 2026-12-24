@@ -29,6 +29,12 @@ the Release page does not resolve relative ones.
 - Suite rule `admin-fail-open` leaves alone an `if not <token>:` branch that holds only an `if opt_out():` that returns
   and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
   does not check what it allows.
+- Suite rule `request-path-to-fs` treats filesystem probes and listings (`os.stat`, `os.listdir`, `Path.is_file`,
+  `exists`, …) as sinks. An allow-list membership check must name an allow-list (`ALLOWED`, `allowed_hosts`,
+  `SAFE_NAMES`) or a local literal; `KNOWN` and `SEEN` no longer clear taint.
+- Suite rule `request-url-outbound` keeps taint through helper calls (`taint_assume_safe_functions: false`). An
+  `if url not in cache: raise` guard no longer clears taint unless the container is an allow-list or a local literal.
+- Suite rule `data-path-join` uses the same allow-list constraint on `if x not in C: raise`.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
 - Suite rule `urllib-scheme-allowlist`: a same-file helper counts only when it returns the URL whose scheme it
   checked (or something built from it), and a named constant in `scheme not in SCHEMES` no longer counts when the

@@ -121,7 +121,9 @@ def bare(name: str):
 @app.get("/parent/{name}")
 def parent(name: str):
     path = RECORDINGS / name
-    if not path.is_file() or path.resolve().parent != RECORDINGS.resolve():
+    if path.resolve().parent != RECORDINGS.resolve():
+        raise HTTPException(404)
+    if not path.is_file():
         raise HTTPException(404)
     return FileResponse(path)
 

@@ -34,15 +34,23 @@ class FinalStage(unittest.TestCase):
         self.assertTrue(problems_text("FROM python:3.12-slim\nUSER root\n", "D"))
         self.assertEqual(problems_text("FROM python:3.12-slim\nUSER 1000:1000\n", "D"), [])
 
-    def test_official_postgres_is_not_treated_as_root(self):
-        # argus-realms db/Dockerfile on dev: FROM postgres:16-bookworm, no USER. The official
-        # image runs as postgres. A later USER root still fails, and a non-library copy does not pass.
+    def test_official_postgres_is_an_explicit_nonroot_allowlist(self):
+        # argus-realms db/Dockerfile on dev: FROM postgres:16-bookworm, no USER. The official image
+        # starts as root and its entrypoint drops to postgres; `_NONROOT_OFFICIAL` is the allowlist
+        # that credits that drop. A later USER root still fails, and a non-library copy does not pass.
         text = (FIXTURES / "argus-realms-db.Dockerfile").read_text(encoding="utf-8")
         self.assertEqual(final_user(text)[0], "postgres")
         self.assertEqual(problems_text(text, "db/Dockerfile"), [])
         self.assertEqual(final_user("FROM docker.io/library/postgres:16-bookworm\n")[0], "postgres")
         self.assertTrue(problems_text("FROM postgres:16-bookworm\nUSER root\n", "D"))
         self.assertTrue(problems_text("FROM ghcr.io/example/postgres:16\n", "D"))
+        src = Path(__file__).resolve().parent.joinpath("check_dockerfile_user.py").read_text(encoding="utf-8")
+        self.assertIn("entrypoint drops to", src)
+
+    def test_postgres_allowlist_docstring_says_the_image_starts_as_root(self):
+        src = Path(__file__).resolve().parent.joinpath("check_dockerfile_user.py").read_text(encoding="utf-8")
+        self.assertIn("starts as root", src)
+        self.assertIn("entrypoint drops to", src)
 
     def test_a_user_before_an_external_from_does_not_count(self):
         text = "FROM node:22-alpine AS build\nUSER node\nFROM node:22-alpine\nCMD [\"npm\", \"start\"]\n"
@@ -374,6 +382,11 @@ class PastMistakes(unittest.TestCase):
         )
         self.assertEqual(problems_text(df_sh, "D"), [])
         self.assertEqual(problems_text(df_bash, "D"), [])
+
+    def test_backslash_escapes_keep_find_semicolons_and_quoted_operators_together(self):
+        from check_dockerfile_user import _shell_parts
+        self.assertEqual(_shell_parts(r"find . -exec chmod g+w {} \;"), [r"find . -exec chmod g+w {} \;"])
+        self.assertEqual(_shell_parts(r'echo "a\"; b" && true'), [r'echo "a\"; b"', "true"])
 
 
 if __name__ == "__main__":

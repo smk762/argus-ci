@@ -42,6 +42,11 @@ github-actions PR into `dev`, and a bump reaches consumers with the next move of
   [ADR-0011](0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md) covers it: every workflow checks its
   scripts out at `job.workflow_sha`, the commit it was called at, so a caller pinned to a SHA runs
   argus-ci's code from that commit only. A caller on `@v1` still follows `v1`.
+- Accepted risk: `smk762/argus-ci` refs stay on the moving `v1` tag, because every consumer calls the
+  reusable workflows that way. A repointed `v1` would reach `@v1` callers. Compensating controls:
+  [ADR-0011](0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md) lets a consumer pin a SHA and
+  makes script checkouts follow `job.workflow_sha`; [ADR-0013](0013-sign-releases-with-git-bolt-consumers-verify-pins.md)
+  signs each `v1.MINOR.PATCH` and never moves those tags; moving `v1` is a release, not a casual retag.
 
 ## When to revisit
 

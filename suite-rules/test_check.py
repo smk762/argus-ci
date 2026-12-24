@@ -274,6 +274,19 @@ class Prompts(unittest.TestCase):
                 self.assertEqual(check.main(["prompts", "--root", d]), 0)
             self.assertEqual(check.read_allowlist(root / check.PROMPT_ALLOWLIST), {"# Summarise this", "\\x"})
 
+    def test_unparseable_python_fails_the_prompt_scan(self):
+        with self.assertRaises(ValueError):
+            check.prompts_in_py("this is not python {{{")
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tests").mkdir()
+            (root / "tests" / "test_a.py").write_text("this is not python {{{\n")
+            (root / check.PROMPT_ALLOWLIST).write_text("# empty\n")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(check.main(["prompts", "--root", d]), 1)
+            self.assertIn("cannot parse", out.getvalue())
+
 
 class Catalogue(unittest.TestCase):
     def test_catalogue_loads_and_every_rule_has_fixtures(self):
@@ -388,7 +401,8 @@ class Generate(unittest.TestCase):
     def test_allowlist_name_rejects_denylist_containers(self):
         import re
         rx = re.compile(_generate.ALLOWLIST_NAME)
-        for bad in ("DISALLOWED", "DENY_ALLOW_LIST", "BLOCKED", "FORBIDDEN_HOSTS", "disallowed_hosts", "unpermitted"):
+        for bad in ("DISALLOWED", "DENY_ALLOW_LIST", "BLOCKED", "FORBIDDEN_HOSTS", "disallowed_hosts", "unpermitted",
+                    "KNOWN", "SEEN", "CACHE"):
             self.assertIsNone(rx.match(bad), bad)
         for good in ("ALLOWED", "ALLOWED_HOSTS", "allowed_hosts", "permitted", "settings.ALLOWED_HOSTS"):
             self.assertIsNotNone(rx.match(good), good)
@@ -730,7 +744,11 @@ def _semgrep_available() -> bool:
     return bool(os.environ.get("SEMGREP")) or shutil.which("semgrep") is not None
 
 
-@unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+def _in_ci() -> bool:
+    return os.environ.get("CI", "").lower() in {"1", "true", "yes"} or bool(os.environ.get("GITHUB_ACTIONS"))
+
+
+@unittest.skipUnless(_semgrep_available() or _in_ci(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
 class ExclusionScan(unittest.TestCase):
     """A positive fixture passes on one hit, so this counts the functions the rule reports in it."""
 

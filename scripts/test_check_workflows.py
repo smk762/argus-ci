@@ -1,6 +1,9 @@
 """Unit tests for the workflow checks (stdlib unittest)."""
+import io
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -230,3 +233,14 @@ class Ownership(unittest.TestCase):
         m = re.search(r"^\|\s*`rules-ref`\s*\|\s*([^|]+)\|", readme, re.MULTILINE)
         self.assertIsNotNone(m)
         self.assertIn("job.workflow_sha", m.group(1))
+
+    def test_malformed_yaml_is_a_reported_error_not_a_traceback(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "broken.yml"
+            path.write_text(":\n  - [\n", encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(["--pins", str(path)])
+        self.assertEqual(rc, 2)
+        self.assertIn("broken.yml", out.getvalue())
+        self.assertIn("YAML parse error", out.getvalue())

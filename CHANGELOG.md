@@ -17,8 +17,18 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-24
+
+### Added
+
+- `python-ci.yml`: optional input `test-workers` runs pytest in that many processes (pytest-xdist). The default, 0,
+  keeps one process ([#202](https://github.com/smk762/argus-ci/pull/202)).
+
 ### Changed
 
+- `python-ci.yml`: `build` starts at once instead of waiting for `lint` and `test`. A failing lint or test job still
+  fails the run, but the `dist` artifact is now uploaded even then
+  ([#202](https://github.com/smk762/argus-ci/pull/202)).
 - `docs-check.yml`: `allow-pattern` is matched against the text a finding matched (the IP, path or address), no longer
   against the whole line, and never clears a `denylist` hit. A pattern written for other text on the line no longer
   silences the finding: match the finding itself.
@@ -193,7 +203,8 @@ The first immutable release tag. Before it, callers could only follow the moving
 - A reusable workflow reads its scripts from the commit it was called at, so a caller can pin argus-ci by SHA
   ([ADR-0011](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
 
-[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.4.0...dev
+[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.5.0...dev
+[1.5.0]: https://github.com/smk762/argus-ci/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/smk762/argus-ci/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/smk762/argus-ci/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/smk762/argus-ci/compare/v1.1.0...v1.2.0

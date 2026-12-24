@@ -324,13 +324,35 @@ _ALLOWLIST_NAME_RE = re.compile(
 )
 
 
+_UNTRUSTED_ATTR_BASES = frozenset({
+    "request", "req", "user", "user_input", "payload", "body", "data",
+    "args", "params", "query", "form", "headers", "cookies", "event",
+    "msg", "message", "input", "client", "caller",
+})
+
+
+def _is_allowlist_attr(node: ast.Attribute) -> bool:
+    if not _ALLOWLIST_NAME_RE.match(node.attr):
+        return False
+    cur: ast.AST = node.value
+    while isinstance(cur, ast.Attribute):
+        low = cur.attr.lower().lstrip("_")
+        if low in _UNTRUSTED_ATTR_BASES or _is_data_name(cur.attr):
+            return False
+        cur = cur.value
+    if not isinstance(cur, ast.Name):
+        return False
+    low = cur.id.lower().lstrip("_")
+    return low not in _UNTRUSTED_ATTR_BASES and not _is_data_name(cur.id)
+
+
 def _is_allowlist_elem(node: ast.AST) -> bool:
     if isinstance(node, ast.Constant):
         return True
     if isinstance(node, ast.Name):
         return bool(_ALLOWLIST_NAME_RE.match(node.id))
     if isinstance(node, ast.Attribute):
-        return bool(_ALLOWLIST_NAME_RE.match(node.attr))
+        return _is_allowlist_attr(node)
     return False
 
 
@@ -356,7 +378,7 @@ def _is_allowlist_expr(node: ast.AST) -> bool:
     if isinstance(node, ast.Name):
         return bool(_ALLOWLIST_NAME_RE.match(node.id))
     if isinstance(node, ast.Attribute):
-        return bool(_ALLOWLIST_NAME_RE.match(node.attr))
+        return _is_allowlist_attr(node)
     if isinstance(node, ast.Call):
         cname = _call_name(node)
         if cname in {"frozenset", "set", "tuple"} and len(node.args) == 1:

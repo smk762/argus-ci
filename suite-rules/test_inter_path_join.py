@@ -908,6 +908,13 @@ class OracleTest(unittest.TestCase):
     def test_not_in_only_validates_against_allowlist_comparators(self):
         for expr in (
             "x not in request.args",
+            "x not in request.ROOT",
+            "x not in user_input.ALLOWED_DIR",
+            "x not in request.args.ALLOWED",
+            "x not in get_cfg().ALLOWED",
+            "x not in {request.ALLOWED_DIR}",
+            "x not in [user.ALLOWED_DIR]",
+            "x not in {get_cfg().ALLOWED}",
             "x not in cache",
             "x not in DISALLOWED",
             "x not in DENY_LIST",
@@ -919,6 +926,8 @@ class OracleTest(unittest.TestCase):
                 self.assertEqual(ipj._vars_validated_by_rejecting_if(test), set())
         for expr in (
             "x not in ALLOWED",
+            "x not in settings.ALLOWED",
+            "x not in {settings.ALLOWED_DIR}",
             "x not in UNIT_TEST_ROOTS",
             "x not in BANNER_DIRS",
             "x not in DISTRO_PATHS",

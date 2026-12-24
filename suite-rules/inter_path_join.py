@@ -318,7 +318,9 @@ def _expr_key(node: ast.AST) -> str:
 
 
 _ALLOWLIST_NAME_RE = re.compile(
-    r"^(?!(?:DIS|DENY|BLOCK|FORBID|BAN|REJECT|UN)[A-Z0-9_]*)[A-Z][A-Z0-9_]*$"
+    r"^(?!(?:DEN(?:Y|IED)|FORBID(?:DEN)?|REJECT(?:ED)?|BAN(?:NED)?|BLOCK(?:ED|LIST)?|"
+    r"DIS(?:ALLOW(?:ED)?|PERMIT(?:TED)?)|UN(?:ALLOW(?:ED)?|PERMIT(?:TED)?|SAFE|TRUSTED|KNOWN))(?:_|$))"
+    r"[A-Z][A-Z0-9_]*$"
 )
 
 

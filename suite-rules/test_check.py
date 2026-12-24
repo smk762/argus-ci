@@ -601,6 +601,18 @@ class Generate(unittest.TestCase):
         self.assertEqual(args('"{scheme}://{}/x"'), [0])
         self.assertEqual(args('"https://{sub}.{}.{}/x"'), [0, 1])
 
+    def test_nested_format_specs_in_authority_are_matched(self):
+        import re
+
+        def args(s):
+            return [i for i in range(_generate._HOLES) if re.match(_generate._unpinned_format(i), s)]
+
+        self.assertEqual(args('"{0:{w}}/users/{1}"'), [0])
+        self.assertEqual(args('"{0:>{width}}://{1}/x"'), [0, 1])
+        self.assertEqual(args('"{:{w}}://{}/x"'), [0, 1])
+        self.assertEqual(args('"{scheme:{w}}://{}/x"'), [0])
+        self.assertEqual(args('"https://api.example.com/{0:{w}}"'), [])
+
 
     def test_a_keyword_that_fills_the_host_is_a_sink(self):
         import re

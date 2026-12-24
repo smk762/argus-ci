@@ -688,9 +688,10 @@ _SLASH_LITERAL = r"""^[rRbBuU]*["']/"""
 _LIT = r"""(?:[^/?#{}"']|://)"""
 _AUTH = r"""[^/?#"'{}]"""  # the same after `://`
 # A `{}` field takes the next positional argument, as do `{!r}`, `{:>8}`, `{.netloc}` and `{[host]}`; a named
-# (`{host}`) or numbered (`{1}`) field does not.
-_AUTO_FIELD = r"""\{(?:[!:.\[][^{}]*)?\}"""
-_OTHER_FIELD = r"""\{[^{}!:.\[][^{}]*\}"""
+# (`{host}`) or numbered (`{1}`) field does not. Allow one level of nested braces inside format specs (`{0:{w}}`).
+_FIELD_TAIL = r"""(?:[^{}]|\{[^{}]*\})*"""
+_AUTO_FIELD = rf"""\{{(?:[!:.\[]{_FIELD_TAIL})?\}}"""
+_OTHER_FIELD = rf"""\{{[^{{}}!:.\[]{_FIELD_TAIL}\}}"""
 # How many holes or placeholders ahead of the tainted one are told apart. Past that the whole template is the
 # sink (_OVERFLOW_FSTRING, _OVERFLOW_FORMAT).
 _HOLES = 4
@@ -704,7 +705,7 @@ def _unpinned_format(i: int) -> str:
     """
     lit = f"(?:{_LIT}|{_OTHER_FIELD})*"
     auto = rf"""{lit}(?:{_AUTO_FIELD}{lit}){{{i}}}{_AUTO_FIELD}"""
-    numbered = rf"""(?:{_LIT}|\{{[^{{}}]*\}})*\{{{i}(?:[!:.\[][^{{}}]*)?\}}"""
+    numbered = rf"""(?:{_LIT}|\{{{_FIELD_TAIL}\}})*\{{{i}(?:[!:.\[]{_FIELD_TAIL})?\}}"""
     return rf"""^[rRbBuU]*["'](?:{auto}|{numbered})"""
 
 

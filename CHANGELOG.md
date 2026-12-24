@@ -6,7 +6,10 @@ suite-check jobs and the composite actions.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html). A new or wider suite rule is not marked breaking, though it
 can fail a caller that has hits: a baseline takes a new rule's hits once
-([ADR-0005](docs/adr/0005-a-new-rules-hits-may-enter-a-baseline-once.md)).
+([ADR-0005](docs/adr/0005-a-new-rules-hits-may-enter-a-baseline-once.md)). A changed input default is not marked
+breaking either: a caller keeps working but behaves differently (`scripts/check_workflows.py` warns on one and fails
+only an input that is removed, retyped or newly required), and the entry under Changed says what a caller that
+relied on the old value must set.
 
 Before tagging `v1.MINOR.PATCH`, move the Unreleased notes under `## [1.MINOR.PATCH] - YYYY-MM-DD`: the tag's GitHub
 Release takes its notes from that section, and `release-tag.yml` fails without one. Links in a section are absolute, since
@@ -26,7 +29,40 @@ the Release page does not resolve relative ones.
 - Suite rule `admin-fail-open` leaves alone an `if not <token>:` branch that holds only an `if opt_out():` that returns
   and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
   does not check what it allows.
+- Suite rule `request-path-to-fs` treats filesystem probes and listings (`os.stat`, `os.listdir`, `Path.is_file`,
+  `exists`, …) as sinks. An allow-list membership check must name an allow-list (`ALLOWED`, `allowed_hosts`,
+  `SAFE_NAMES`) or a local literal; `KNOWN` and `SEEN` no longer clear taint.
+- Suite rule `request-url-outbound` keeps taint through helper calls (`taint_assume_safe_functions: false`). An
+  `if url not in cache: raise` guard no longer clears taint unless the container is an allow-list or a local literal.
+- Suite rule `data-path-join` uses the same allow-list constraint on `if x not in C: raise`.
+- `suite-rules.yml` checks that the baseline only shrinks on every event, not only on pull requests: a push compares
+  with the previous commit, and a first push, schedule or manual run with the merge base with the default branch.
+- `suite-rules.yml` fails when a change deletes `.suite-prompts-allowlist.txt`, and when the prompt check meets a Python
+  file it cannot parse, instead of passing.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
+- Suite rule `inter-path-join`: a check inside a `try` body (`if not inside(p): raise`, `safe_name(name)`) no longer
+  holds in an `except` block, or after the `try` when a handler falls through (`except ValueError: pass`).
+- Suite rule `urllib-scheme-allowlist`: a same-file helper counts only when it returns the URL whose scheme it
+  checked (or something built from it), and a named constant in `scheme not in SCHEMES` no longer counts when the
+  same file sets it, above the check, to anything but a literal of only `http` and `https`.
+- Suite rule `token-compare` sees a `.type` or `.kind` compared with a constant read from settings, config, secrets or
+  the environment (`tok.type == settings.tokens.ADMIN`, `auth.kind != Config.API_TOKEN`).
+- Suite rule `request-url-outbound`: a call named `*_or_404` clears its argument only when it is a lookup
+  (`get_or_404`, `get_object_or_404`, `find_*_or_404`, `lookup_*_or_404`, `first_or_404`, `one_or_404`), not
+  `fetch_or_404(url)`.
+- Suite rules `request-path-to-fs`, `request-url-outbound` and `data-path-join`: `if x in names:` with a local literal
+  `names` clears `x` only when the literal is assigned ahead of the check and not added to (`+=`, `|=`), deleted or
+  assigned something else since, in a branch or a loop too. A reassignment after the literal counts in any
+  statement, at any depth.
+- Suite rule `cortex-util-copy` no longer takes `dataclasses.replace(obj)`, `copy.replace(obj)` or
+  `obj.replace(**changes)` in a `write_*_atomic` / `atomic_*` function for a file rename.
+- The ADR `decisions` check names the ports of a new compose service, and reads `__all__ = __all__ + ["x"]` and
+  `[*__all__, "x"]` as adding `x`.
+- `suite-check.yml` reports a Dependabot `updates: [...]` flow list, which its cooldown check cannot read, and a
+  Dockerfile it cannot read, instead of passing the one and stopping at the other.
+- `python-ci.yml`'s type check says so when it runs with no base branch to compare with (a push), so its ratchet did not
+  run.
+- `actions/indexnow` leaves out a page with a `noindex` for one search engine's crawler (`googlebot`, `bingbot`).
 - Suite rule `inter-path-join`: `is_within(root, p)` and the like clear only `p`, not the base it is held to, and
   `p.resolve().parent != d` clears `p` only when `d` is a directory by name (`root`, `*_dir`), a constant or a local
   assigned from a `.resolve()`, not another caller-supplied path.
@@ -38,6 +74,12 @@ the Release page does not resolve relative ones.
 ### Fixed
 
 - `python-ci.yml`'s type check fails when mypy exits 1 without naming a type error, instead of passing.
+- Suite rule `inter-path-join` no longer reports an earlier join for a comprehension's loop variable of the same name
+  (`p = os.path.join(root, name)`, then `[open(p) for p in files]`).
+- `release-tag.yml` checks a release tag's `Bolt-Commit` digest as well as its `Bolt-Tree`: it verified with
+  `--tree-only`, which skips the commit digest ADR-0013 asks for. The job now fetches the tag's history to do it.
+- `suite-check.yml`'s image `latest` check finds a `push: {tags: ...}` trigger behind another inline event that has a
+  `push` key of its own.
 - `suite-check.yml`'s ADR `decisions` job warns when it cannot read the pull request's current description (always so
   in a private repo) and checks the one from the event, instead of doing so silently.
 

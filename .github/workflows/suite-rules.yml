@@ -56,23 +56,36 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/pyyaml/bin/python" "pyyaml==$PYYAML"
           echo "$RUNNER_TEMP/pyyaml/bin" >> "$GITHUB_PATH"
       - name: The base branch's baseline
-        if: github.event_name == 'pull_request'
         env:
           BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         # Only a baseline absent from a base that resolves is first adoption. Any other git error fails the step:
-        # skipping the ratchet would let the baseline grow whenever the lookup broke.
+        # skipping the ratchet would let the baseline grow whenever the lookup broke. Push events compare against
+        # the previous commit (`github.event.before`); a missing or zero before-SHA (a first push, a schedule, a manual
+        # run) falls back to where this commit left the default branch.
         run: |
           set -eu
-          base="origin/$BASE_REF"
+          if [ -n "${BASE_REF:-}" ]; then
+            base="origin/$BASE_REF"
+          elif [ -n "${EVENT_BEFORE:-}" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            base="$EVENT_BEFORE"
+            # A force push leaves the previous commit on no branch, so the checkout did not fetch it.
+            git cat-file -e "$base^{commit}" 2> /dev/null || git fetch --quiet --no-tags origin "$base" || true
+          else
+            # The point this commit left the default branch, not its tip: a run on an older ref (`main`, a tag) must
+            # not be held to what landed since.
+            base="$(git merge-base HEAD "origin/${DEFAULT_BRANCH:-dev}" || true)"
+          fi
           if ! git rev-parse --verify --quiet "$base^{commit}" > /dev/null; then
-            echo "::error::$base does not resolve; the baseline ratchet needs the base branch"
+            echo "::error::${base:-the default branch} does not resolve; the baseline ratchet needs the base branch"
             exit 1
           fi
           if git cat-file -e "$base:.suite-rules-baseline.json" 2> /dev/null; then
             git show "$base:.suite-rules-baseline.json" > "$RUNNER_TEMP/base-baseline.json"
             echo "BASE_BASELINE=$RUNNER_TEMP/base-baseline.json" >> "$GITHUB_ENV"
           else
-            echo "No baseline on $BASE_REF yet: first adoption, no ratchet check."
+            echo "No baseline on $base yet: first adoption, no ratchet check."
           fi
       - name: Check
         env:
@@ -81,8 +94,32 @@ jobs:
           # shellcheck disable=SC2086 # PATHS is a space-separated list on purpose
           python3 .argus-ci/suite-rules/check.py check --root . ${BASE_BASELINE:+--base-baseline "$BASE_BASELINE"} $PATHS
       - name: Test prompts
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          EVENT_BEFORE: ${{ github.event.before }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         # Opt-in: runs once the repo commits .suite-prompts-allowlist.txt (check.py prompts --write).
+        # A change cannot drop the check by deleting the file: if the base has the allowlist, this
+        # tree must keep it. Adding a prompt to the allowlist is still the review of that prompt.
         run: |
+          set -eu
+          if [ -n "${BASE_REF:-}" ]; then
+            base="origin/$BASE_REF"
+          elif [ -n "${EVENT_BEFORE:-}" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            base="$EVENT_BEFORE"
+            # A force push leaves the previous commit on no branch, so the checkout did not fetch it.
+            git cat-file -e "$base^{commit}" 2> /dev/null || git fetch --quiet --no-tags origin "$base" || true
+          else
+            # The point this commit left the default branch, not its tip: a run on an older ref (`main`, a tag) must
+            # not be held to what landed since.
+            base="$(git merge-base HEAD "origin/${DEFAULT_BRANCH:-dev}" || true)"
+          fi
+          if git rev-parse --verify --quiet "$base^{commit}" > /dev/null && git cat-file -e "$base:.suite-prompts-allowlist.txt" 2> /dev/null; then
+            if [ ! -f .suite-prompts-allowlist.txt ]; then
+              echo "::error::.suite-prompts-allowlist.txt exists on $base and is missing here; the prompt check cannot be turned off by the change under review"
+              exit 1
+            fi
+          fi
           if [ -f .suite-prompts-allowlist.txt ]; then
             python3 .argus-ci/suite-rules/check.py prompts --root .
           else

@@ -2,9 +2,11 @@
 """Fail a Dockerfile whose final stage runs as root, or as a named user it never creates.
 
 An external ``FROM`` starts as root: the base image's own USER is not in this file, so it cannot
-be credited, except the official library images in ``_NONROOT_OFFICIAL``. ``postgres`` runs as
-``postgres``; argus-realms ``db/Dockerfile`` is ``FROM postgres:16-bookworm`` with no USER of its
-own. A same-named image on any other registry does not get that credit. ``FROM`` a stage built
+be credited, except the official library images in ``_NONROOT_OFFICIAL``. The official ``postgres``
+image starts as root and its entrypoint drops to ``postgres``; that drop is the allowlist, not a
+claim that the container's first process is unprivileged. argus-realms ``db/Dockerfile`` is
+``FROM postgres:16-bookworm`` with no USER of its own. A same-named image on any other registry
+does not get that credit. ``FROM`` a stage built
 earlier in the same file keeps the user that stage ended with (argus-forge's final stage is
 ``FROM runtime-base``, and runtime-base already did ``USER forge``).
 
@@ -146,9 +148,17 @@ def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
         value = scope.get(name)
         modifier, alt = m.group(2), m.group(3) or ""
         if modifier == ":-":
-            out.append(value if value else alt)
+            if value:
+                out.append(value)
+            else:
+                alt_val, alt_missing = _expand(alt, scope)
+                out.append(alt_val)
+                unresolved = unresolved or alt_missing
         elif modifier == ":+":
-            out.append(alt if value else "")
+            if value:
+                alt_val, alt_missing = _expand(alt, scope)
+                out.append(alt_val)
+                unresolved = unresolved or alt_missing
         elif value is None:
             unresolved = unresolved or name
         else:
@@ -473,10 +483,20 @@ def _shell_parts(body: str) -> list[str]:
     while i < len(body):
         ch = body[i]
         if quote:
+            if ch == "\\" and quote != "'" and i + 1 < len(body):
+                buf.append(ch)
+                buf.append(body[i + 1])
+                i += 2
+                continue
             buf.append(ch)
             if ch == quote:
                 quote = None
             i += 1
+            continue
+        if ch == "\\" and i + 1 < len(body):
+            buf.append(ch)
+            buf.append(body[i + 1])
+            i += 2
             continue
         if ch in "\"'":
             quote = ch
@@ -505,10 +525,10 @@ def _strip_run_flags(body: str) -> str:
         rest = body.lstrip()
         if not rest.startswith("--"):
             return rest
-        _word, sep, tail = rest.partition(" ")
-        if not sep:
+        parts = rest.split(None, 1)
+        if len(parts) < 2:
             return ""
-        body = tail
+        body = parts[1]
 
 
 def _argv(segment: str) -> list[str] | None:
@@ -613,6 +633,26 @@ def _created_in_argv(argv: list[str]) -> tuple[str, str | None] | None:
     return operands[0], uid
 
 
+def _shell_c_script(argv: list[str]) -> str | None:
+    """When *argv* is ``sh -c <script>`` (or bash/dash/ash/zsh with combined flags like ``-lc``), return *script*."""
+    if not argv or PurePosixPath(argv[0]).name not in {"sh", "bash", "dash", "ash", "zsh"}:
+        return None
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if tok == "--":
+            return None
+        if not tok.startswith("-") or tok == "-":
+            return None
+        if "c" in tok[1:]:
+            return argv[i + 1] if i + 1 < len(argv) else None
+        if tok in {"-o", "+o"}:
+            i += 2
+            continue
+        i += 1
+    return None
+
+
 def created_users(instruction: str) -> list[tuple[str, str | None]]:
     """Users created by a RUN instruction: ``(username, uid or None)``, name as the only operand."""
     parts = instruction.split(None, 1)
@@ -621,9 +661,23 @@ def created_users(instruction: str) -> list[tuple[str, str | None]]:
     body = _strip_run_flags(parts[1])
     if not body:
         return []
-    segments = [body] if body.startswith("[") else _shell_parts(body)
     found: list[tuple[str, str | None]] = []
-    for segment in segments:
+    if body.startswith("["):
+        argv = _argv(body)
+        if not argv:
+            return []
+        script = _shell_c_script(argv)
+        if script is not None:
+            for segment in _shell_parts(script):
+                sub = _argv(segment)
+                if sub:
+                    created = _created_in_argv(sub)
+                    if created:
+                        found.append(created)
+            return found
+        created = _created_in_argv(argv)
+        return [created] if created else []
+    for segment in _shell_parts(body):
         argv = _argv(segment)
         if not argv:
             continue
@@ -717,6 +771,18 @@ def is_dockerfile(path: Path) -> bool:
     return name == "Dockerfile" or name.startswith("Dockerfile.") or name.endswith(".Dockerfile")
 
 
+def _problems_file(path: Path) -> list[str]:
+    """One file's problems. One that can't be read (a dangling link, a FIFO, no permission) is a problem of its own:
+    it must neither stop the scan nor pass unread."""
+    try:
+        if not path.is_file():  # reading a FIFO would block
+            return [f"{path.as_posix()}:1: cannot be read: not a regular file, or a link to nothing"]
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return [f"{path.as_posix()}:1: cannot be read: {exc.strerror or exc}"]
+    return problems_text(text, path.as_posix())
+
+
 def problems_tree(root: Path) -> list[str]:
     found: list[str] = []
     for dirpath, dirnames, filenames in os.walk(root):
@@ -724,7 +790,7 @@ def problems_tree(root: Path) -> list[str]:
         for name in sorted(filenames):
             path = Path(dirpath) / name
             if is_dockerfile(path):
-                found += problems_text(path.read_text(encoding="utf-8", errors="replace"), path.as_posix())
+                found += _problems_file(path)
     return found
 
 
@@ -733,7 +799,7 @@ def main(argv: list[str]) -> int:
     found: list[str] = []
     for target in targets:
         if target.is_file():
-            found += problems_text(target.read_text(encoding="utf-8", errors="replace"), target.as_posix())
+            found += _problems_file(target)
         elif target.is_dir():
             found += problems_tree(target)
         else:

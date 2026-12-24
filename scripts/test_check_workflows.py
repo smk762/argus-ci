@@ -1,6 +1,9 @@
 """Unit tests for the workflow checks (stdlib unittest)."""
+import io
 import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -218,3 +221,26 @@ class Ownership(unittest.TestCase):
         timeout = run_mock.call_args.kwargs.get("timeout")
         self.assertIsInstance(timeout, (int, float))
         self.assertGreater(timeout, 0)
+
+    def test_readme_suite_rules_ref_default_matches_workflow(self):
+        import re
+        import yaml
+
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules.yml").read_text(encoding="utf-8"))
+        on_block = wf.get("on") or wf[True]
+        self.assertEqual(on_block["workflow_call"]["inputs"]["rules-ref"]["default"], "")
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        m = re.search(r"^\|\s*`rules-ref`\s*\|\s*([^|]+)\|", readme, re.MULTILINE)
+        self.assertIsNotNone(m)
+        self.assertIn("job.workflow_sha", m.group(1))
+
+    def test_malformed_yaml_is_a_reported_error_not_a_traceback(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "broken.yml"
+            path.write_text(":\n  - [\n", encoding="utf-8")
+            out = io.StringIO()
+            with redirect_stdout(out):
+                rc = main(["--pins", str(path)])
+        self.assertEqual(rc, 2)
+        self.assertIn("broken.yml", out.getvalue())
+        self.assertIn("YAML parse error", out.getvalue())

@@ -41,4 +41,5 @@ jobs:
       - name: Generated rules are up to date
         run: |
           python3 suite-rules/semgrep/_generate.py
+          git add -N suite-rules/semgrep/
           git diff --exit-code suite-rules/semgrep/

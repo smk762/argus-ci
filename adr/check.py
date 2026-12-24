@@ -132,7 +132,11 @@ def parse(path: str, text: str) -> tuple[Adr | None, list[str]]:
         if not sep or line[:1].isspace():
             errors.append(f"{path}: front matter line not understood: {line.strip()!r}")
             continue
-        adr.meta[key.strip()] = _value(raw)
+        k = key.strip()
+        if k in adr.meta:
+            errors.append(f"{path}: duplicate front matter key `{k}`")
+            continue
+        adr.meta[k] = _value(raw)
     return adr, errors
 
 

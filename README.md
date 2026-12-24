@@ -150,7 +150,7 @@ their changes were checked on `dev`. A PR hits a trigger when it:
 - removes a public module under `src/` (no path part starting with `_`), or removes a name from a module's
   `__all__` or the whole `__all__`. In a library repo, adding a public module counts too: argus-cortex (every stage imports it) and
   argus-atlas (argus-realms imports it) are the library repos (`LIBRARIES`).
-  A service's modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
+  Other services' modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
 - removes or rewords a "Must never happen" statement in `CLAUDE.md`. A new row, or a change to how a row
   is enforced, isn't a change of mind;
 - adds or removes a repo's row in `SUITE.md`, or changes its Kind or Port column. The description changes on
@@ -279,8 +279,8 @@ finding class and has a positive and a negative fixture, and
 ai-code-auditor scans with the same catalogue, so its findings and CI agree.
 
 It's opt-in. Existing violations are recorded in the repo's `.suite-rules-baseline.json`: CI fails
-on **new** violations only, and on a pull request the baseline may only shrink compared with the base
-branch: no rule's total may grow, so a renamed file or an edited line only needs the baseline regenerated.
+on **new** violations only, and the baseline may only shrink compared with the base branch (on a push, the
+previous commit): no rule's total may grow, so a renamed file or an edited line only needs the baseline regenerated.
 
 ```yaml
 jobs:
@@ -435,7 +435,7 @@ read it.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `rules-ref` | `v1` | argus-ci ref the catalogue is read from. Keep it in step with the `@ref` you call. |
+| `rules-ref` | `job.workflow_sha` (fallback `v1`) | argus-ci ref the catalogue is read from; defaults to the commit the reusable workflow was called at. |
 | `paths` | `.` | Space-separated paths to scan. |
 
 Tool versions are pinned in the catalogue (`[tools]`). *Convention* rules enforce a code shape; the
@@ -654,7 +654,7 @@ deploy, so they are crawled without waiting for a sitemap read. Call it twice in
 | `key` | dragonhound.dev's key | Public by design: IndexNow checks `<site>/<key>.txt` |
 
 It sends every `.html` page in `dir` except 404 pages, `_`/`.` directories, fragments with no `<html>` and `noindex`
-pages, using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
+pages (`robots`, or one engine's crawler such as `googlebot` or `bingbot`), using a same-host canonical as the URL. It waits for the key file to go live, sends a given set of URLs at
 most once a day (an actions cache entry), and never fails the job: a refusal is a warning, retried next deploy.
 
 ## `branch-rules.yml`

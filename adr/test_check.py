@@ -62,6 +62,14 @@ class Lint(unittest.TestCase):
         adr, errors = check.parse("docs/adr/0001-x.md", "---\nstatus: accepted  # proposed | accepted\n---\n# 0001. X\n")
         self.assertEqual((adr.meta["status"], errors), ("accepted", []))
 
+    def test_duplicate_front_matter_key_is_reported(self):
+        adr, errors = check.parse(
+            "docs/adr/0001-x.md",
+            "---\nstatus: proposed\nstatus: accepted\n---\n# 0001. X\n",
+        )
+        self.assertEqual(adr.meta["status"], "proposed")
+        self.assertEqual(errors, ["docs/adr/0001-x.md: duplicate front matter key `status`"])
+
 
     def test_a_quoted_hash_is_not_a_comment(self):
         adr, _ = check.parse("docs/adr/0001-x.md",

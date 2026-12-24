@@ -137,11 +137,21 @@ rules:
                     ...
                     <... os.rename(...) ...>
                     ...
-              - pattern: |
-                  def $F(...):
-                    ...
-                    <... $P.replace($Q) ...>
-                    ...
+              # Path.replace(target) takes the target alone. dataclasses.replace(obj) and copy.replace(obj) copy an
+              # object, and `x.replace(**changes)` is a record's method: neither moves a file. A string's replace takes
+              # two arguments, so it never matched.
+              - patterns:
+                  - pattern: |
+                      def $F(...):
+                        ...
+                        <... $P.replace($Q) ...>
+                        ...
+                  - metavariable-regex:
+                      metavariable: $P
+                      regex: '^(?!(?:dataclasses|copy)$)'
+                  - metavariable-regex:
+                      metavariable: $Q
+                      regex: '^(?!\*)'
               - pattern: |
                   def $F(...):
                     ...

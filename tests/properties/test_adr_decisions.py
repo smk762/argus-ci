@@ -67,8 +67,17 @@ def entries(node, path=()) -> tuple[set, set]:
                 keys |= sub_keys
                 items |= sub_items
                 items.add((path, pairs(item)))
+            elif isinstance(item, list):
+                sub_keys, sub_items = entries(item, path)
+                keys |= sub_keys
+                items |= sub_items
             else:
-                items.add((path, item))
+                try:
+                    hash(item)
+                    val = item
+                except TypeError:
+                    val = json.dumps(item, sort_keys=True, default=repr)
+                items.add((path, val))
     return keys, items
 
 
@@ -135,6 +144,8 @@ class Compose(unittest.TestCase):
             want = f"adds port `{port}` to service `{name}`"
         got = dec.compose("docker-compose.yml", compose_text(svcs), compose_text(new))
         self.assertIn(f"docker-compose.yml: {want}", got)
+        for port in set(new[name]) - set(svcs.get(name, [])):  # a new service's ports too
+            self.assertIn(f"docker-compose.yml: adds port `{port}` to service `{name}`", got)
 
     @given(services)
     def test_an_unchanged_file_never_triggers(self, svcs: dict[str, list[str]]) -> None:
@@ -210,6 +221,11 @@ class Verdict(unittest.TestCase):
     @given(st.text(), st.text())
     def test_never_raises(self, body: str, compose: str) -> None:
         dec.verdict([("docker-compose.yml", None, compose), ("SUITE.md", compose, body)], body)
+
+    def test_entries_handles_nested_lists(self) -> None:
+        keys, items = entries({"a": [[1, 2], ["x"]]})
+        self.assertEqual(keys, {("a",)})
+        self.assertEqual(items, {(("a",), 1), (("a",), 2), (("a",), "x")})
 
 
 if __name__ == "__main__":

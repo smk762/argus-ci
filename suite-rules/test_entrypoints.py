@@ -279,10 +279,31 @@ class Imports(unittest.TestCase):
                 self.assertFalse(entrypoints._silenced([comment], "entrypoints-on-top", 1))
         self.assertTrue(entrypoints._silenced(["# nosemgrep: entrypoints-on-top"], "entrypoints-on-top", 1))
 
+    def test_relative_parts_returns_none_for_non_positive_level(self):
+        from pathlib import PurePosixPath
+
+        self.assertIsNone(entrypoints._relative_parts(PurePosixPath("sub/mod.py"), 0, "other"))
+        self.assertIsNone(entrypoints._relative_parts(PurePosixPath("sub/mod.py"), -1, "other"))
+        self.assertEqual(entrypoints._relative_parts(PurePosixPath("sub/mod.py"), 1, "other"), ["sub", "other"])
+
     def test_selected_normalises_dotdot_and_ignores_root_escape(self):
         self.assertTrue(entrypoints._selected("pkg/mod.py", ["pkg/../pkg/mod.py"]))
         self.assertTrue(entrypoints._selected("pkg/mod.py", ["./a/../pkg"]))
         self.assertFalse(entrypoints._selected("pkg/mod.py", ["../outside/pkg"]))
+
+    def test_a_nested_library_directory_named_like_an_entry_stem_is_still_scanned(self):
+        hits = _repo({
+            "src/widget/__init__.py": "",
+            "src/widget/lib.py": "VALUE = 1\n",
+            "src/widget/cli.py": "",
+            "src/widget/server.py": "app = 1\n",
+            "src/widget/core/__init__.py": "",
+            "src/widget/core/cli/__init__.py": "",
+            "src/widget/core/cli/mod.py": "from widget.cli import main\n",
+            ".importlinter": _contract(
+                "widget.lib\n            widget.core", "widget.cli\n            widget.server"),
+        })
+        self.assertTrue(any(rel.endswith("core/cli/mod.py") for rel, _detail in hits), hits)
 
 
 if __name__ == "__main__":

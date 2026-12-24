@@ -228,6 +228,15 @@ class ImageLatest(unittest.TestCase):
     def test_a_missing_path_fails(self):
         self.assertEqual(main(["check", str(FIXTURES / "no-such.yml")]), 2)
 
+    def test_flow_end_skips_comments_inside_flow_collections(self):
+        from check_image_latest import _flow_end
+
+        text = "on:\n  push:\n    branches: [dev, # note ] 'quote\n      main]\n"
+        start = text.index("[")
+        end = _flow_end(text, start)
+        self.assertEqual(text[end - 1], "]")
+        self.assertIn("main]", text[start:end])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: smk762/argus-ci/.github/workflows/python-ci.yml@v1
+    uses: smk762/argus-ci/.github/workflows/python-ci.yml@<sha> # v1.5.0
     with:
       test-extras: "dev,server,cli"        # extras for the test install
       post-test: "uv run --no-sync argus-curator schema --check"  # optional
@@ -95,7 +95,7 @@ on:
 
 jobs:
   suite:
-    uses: smk762/argus-ci/.github/workflows/suite-check.yml@v1
+    uses: smk762/argus-ci/.github/workflows/suite-check.yml@<sha> # v1.5.0
 ```
 
 Inputs: `repo-name` (default: the repository's name), `suite-url` (default: cortex `dev`).
@@ -255,7 +255,7 @@ button a live backend offers. The UI needs a backend-free build command, a spec,
 ```yaml
 jobs:
   bombadil:
-    uses: smk762/argus-ci/.github/workflows/bombadil.yml@v1
+    uses: smk762/argus-ci/.github/workflows/bombadil.yml@<sha> # v1.5.0
     with:
       working-directory: web
 ```
@@ -294,7 +294,7 @@ previous commit): no rule's total may grow, so a renamed file or an edited line 
 ```yaml
 jobs:
   suite-rules:
-    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@v1
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.5.0
 ```
 
 To adopt it, write the baseline from an argus-ci checkout and commit it with the job:
@@ -560,7 +560,7 @@ is a separate change.
 ```yaml
 jobs:
   import-contracts:
-    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@v1
+    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@<sha> # v1.5.0
 ```
 
 Set `include_external_packages = True`. The package's dependencies then need not be installed: import-linter
@@ -686,7 +686,7 @@ permissions:
 
 jobs:
   branch-rules:
-    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@v1
+    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@<sha> # v1.5.0
 ```
 
 Three jobs, from `branch-rules/check.py`:
@@ -719,19 +719,19 @@ PyPI [trusted publishing cannot run inside a reusable workflow](https://docs.pyp
 
 ## Versioning
 
-Each release gets an immutable `v1.MINOR.PATCH` tag, and `v1` moves to the latest backward-compatible one.
+Each release gets an immutable `v1.MINOR.PATCH` tag.
 Callers pin a release by commit SHA, with the tag as a comment, and let Dependabot bump it:
 
 ```yaml
-uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.0.0
+uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.5.0
 ```
 
-`@v1` still works and follows every release, but don't use it in a job that passes argus-ci a secret or a deploy
-credential (`pages-deploy`, `docs-check` with `denylist`): `v1` moves, and whatever it moves to runs with that secret.
-Either way, a reusable workflow reads its scripts
+Don't call `@v1`. That tag is retired ([ADR-0014](docs/adr/0014-retire-the-moving-v1-tag.md)): it stays at v1.0.0 and gets no fixes.
+
+A reusable workflow reads its scripts
 (`branch-rules/`, `adr/`, `import-contracts/`, the suite-rules catalogue) from the commit it was called at
 (`job.workflow_sha`), so a pinned caller never runs newer checks than its pin. Breaking changes to inputs get a new
-major (`v2.0.0`, then `v2`).
+major (`v2.0.0`).
 
 ### Signed releases and verifying your pin ([ADR-0013](docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md))
 

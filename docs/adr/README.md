@@ -25,5 +25,6 @@ accepted ADR is never edited: a change of mind is a new ADR that supersedes it, 
 | [0011](0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md) | Consumers may pin argus-ci by SHA; reusable workflows read their scripts from the called commit | proposed | 2026-12-06 |
 | [0012](0012-python-ci-type-check-is-mypy-with-a-shrinking-baseline.md) | python-ci's opt-in type check is pinned mypy with a file baseline that only shrinks | proposed | 2026-12-12 |
 | [0013](0013-sign-releases-with-git-bolt-consumers-verify-pins.md) | Sign release tags with git-bolt; consumers verify their argus-ci pin against their own copy of the key | accepted | 2026-12-15 |
+| [0014](0014-retire-the-moving-v1-tag.md) | Retire the moving `v1` tag; callers pin a release by commit SHA | proposed | 2026-12-24 |
 
 `0000-template.md` is the template, not a decision.

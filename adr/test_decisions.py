@@ -147,7 +147,7 @@ class Yaml(unittest.TestCase):
     def test_a_block_scalar_in_a_list_item_is_skipped(self):
         keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
         self.assertEqual(keys, {("steps",), ("steps", "run")})
-        self.assertEqual({i for _, i in items}, set())
+        self.assertEqual({i for _, i in items}, {"run: |\necho key: val\n- x"})
 
     def test_a_list_items_anchor_tag_or_block_indicator_is_not_its_value(self):
         _, items = decisions.yaml_entries("a:\n  - &first foo\n  - !!str bar\n  - >-\n    folded\n  - baz\n")
@@ -160,7 +160,7 @@ class Yaml(unittest.TestCase):
 
     def test_a_mapping_item_is_recorded_as_its_own_keys_and_values(self):
         _, items = decisions.yaml_entries("ports:\n  - target: 80\n    published: '8080'\n    extra:\n      - z\n  - '9000:90'\n")
-        self.assertEqual(items, {(("ports",), "extra:, published: 8080, target: 80"), (("ports",), "9000:90"),
+        self.assertEqual(items, {(("ports",), "extra: [z], published: 8080, target: 80"), (("ports",), "9000:90"),
                                  (("ports", "extra"), "z")})
 
     def test_a_mapping_item_holding_a_list_of_mapping_items_keeps_both(self):
@@ -169,11 +169,48 @@ class Yaml(unittest.TestCase):
         text = ("containers:\n  - name: c\n    ports:\n      - containerPort: 80\n        protocol: TCP\n"
                 "    image: app:1\n  - name: d\n")
         _, items = decisions.yaml_entries(text)
-        self.assertEqual(items, {(("containers",), "image: app:1, name: c, ports:"),
+        self.assertEqual(items, {(("containers",), "image: app:1, name: c, ports: [{containerPort: 80, protocol: TCP}]"),
                                  (("containers", "ports"), "containerPort: 80, protocol: TCP"),
                                  (("containers",), "name: d")})
         _, changed = decisions.yaml_entries(text.replace("app:1", "app:2"))
-        self.assertIn((("containers",), "image: app:2, name: c, ports:"), changed - items)
+        self.assertIn((("containers",), "image: app:2, name: c, ports: [{containerPort: 80, protocol: TCP}]"),
+                      changed - items)
+
+    def test_a_value_nested_in_a_mapping_item_is_part_of_the_item(self):
+        # Only the key's own line was recorded (`with:`, `run: |`, `env:`), so an edit below it left the item as it was.
+        text = ("steps:\n  - name: build  # the step\n    with:\n      target: 'dist'  # where\n      jobs: 2\n"
+                "    env:\n      - A=1\n      - name: B\n        value: 2\n"
+                "    run: |\n      make all\n        # indented, and no comment\n\n      make test\n"
+                "    after: x\n")
+        _, items = decisions.yaml_entries(text)
+        item = ("after: x, env: [A=1, {name: B, value: 2}], name: build, "
+                "run: |\nmake all\n  # indented, and no comment\nmake test, with: {jobs: 2, target: dist}")
+        self.assertEqual({i for p, i in items if p == ("steps",)}, {item})
+        for old, new in (("'dist'", "out"), ("jobs: 2", "jobs: 3"), ("A=1", "A=2"), ("value: 2", "value: 3"),
+                         ("make test", "make check"), ("run: |", "run: >"), ("# indented", "# moved")):
+            with self.subTest(old):
+                _, changed = decisions.yaml_entries(text.replace(old, new))
+                self.assertNotIn((("steps",), item), changed)
+
+    def test_a_nested_value_written_another_way_is_the_same_item(self):
+        # The other direction: quotes, comments, indentation and the order of a nested mapping's keys are not a change.
+        one = "ports:\n  - target: 80\n    labels:\n      b: '2'\n      a: 1\n    tags:\n      - x\n"
+        two = "ports:\n- labels:   # sorted\n        a: \"1\"\n        b: 2\n  tags:\n  - 'x'\n  target: 80\n"
+        self.assertEqual({i for p, i in decisions.yaml_entries(one)[1] if p == ("ports",)},
+                         {i for p, i in decisions.yaml_entries(two)[1] if p == ("ports",)})
+
+    def test_a_long_syntax_port_with_a_changed_nested_value_is_a_new_port(self):
+        old = "services:\n  web:\n    ports:\n      - target: 80\n        x-meta:\n          zone: a\n"
+        self.assertEqual(decisions.compose("compose.yml", old, old.replace("zone: a", "zone: b")),
+                         ["compose.yml: adds port `target: 80, x-meta: {zone: b}` to service `web`"])
+        self.assertEqual(decisions.compose("compose.yml", old, old.replace("zone: a", "zone: 'a'  # same")), [])
+
+    def test_a_list_item_on_a_later_line_opens_its_quote(self):
+        # Seen as one string, the dash after a newline was taken for a prose dash, so the `#` ended the line.
+        self.assertEqual(decisions._strip_comment('tags:\n- "a # b"'), 'tags:\n- "a # b"')
+        self.assertEqual(decisions._strip_comment("- a\n  - 'b # c'  # d"), "- a\n  - 'b # c'")
+        self.assertTrue(decisions._opens_scalar("- a\n- 'b'", 6))
+        self.assertFalse(decisions._opens_scalar("a\nRework parser - 'tis simpler", 18))  # mid-line: still prose
 
     def test_a_flow_mapping_in_a_flow_list_is_one_item(self):
         new = "services:\n  web:\n    ports: [{target: 80, published: '80,81'}, \"9000:90\"]\n"

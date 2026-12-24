@@ -191,9 +191,27 @@ class Ownership(unittest.TestCase):
     ROOT = Path(__file__).resolve().parent.parent
 
     def files(self):
-        out = [*(self.ROOT / ".github/workflows").glob("*.yml"), *(self.ROOT / "scripts").glob("*.py"),
-               *(self.ROOT / "adr").glob("*.py"), *self.ROOT.glob("*/check.py")]
+        # Everything under .github: `*.yaml` workflows, composite actions and the scripts beside them too.
+        github = self.ROOT / ".github"
+        out = [*github.rglob("*.yml"), *github.rglob("*.yaml"), *github.rglob("*.py"),
+               *(self.ROOT / "scripts").glob("*.py"), *(self.ROOT / "adr").glob("*.py"), *self.ROOT.glob("*/check.py")]
         return [p for p in dict.fromkeys(out) if not p.name.startswith("test_")]
+
+    def test_the_scan_covers_yaml_workflows_and_composite_actions(self):
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            wanted = [".github/workflows/a.yml", ".github/workflows/b.yaml", ".github/actions/x/action.yml",
+                      ".github/actions/x/action.yaml", ".github/actions/x/run.py", "scripts/s.py"]
+            for rel in [*wanted, ".github/actions/x/test_run.py"]:
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_text("env: DARKROOM_URL\n", encoding="utf-8")
+            scan = Ownership("files")
+            scan.ROOT = root
+            self.assertEqual(sorted(p.relative_to(root).as_posix() for p in scan.files()), sorted(wanted))
+        here = {p.relative_to(self.ROOT).as_posix() for p in self.files()}
+        self.assertIn(".github/actions/indexnow/action.yml", here)
 
     def test_no_rag_or_qdrant_logic(self):
         # agent-composer owns rag_and_chat; a job that needs it calls agent-composer's API.

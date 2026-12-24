@@ -59,6 +59,19 @@ class At(unittest.TestCase):
         self.assertEqual(code, 2, out)
         self.assertIn("cannot list .github/workflows at HEAD", out)
 
+    def test_a_base_with_an_empty_workflows_tree_fails(self):
+        # git lists an empty tree with exit 0 and no names; that must not pass as "nothing to compare".
+        def git(*args: str, stdin: str = "") -> str:
+            return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], input=stdin,
+                                  check=True, capture_output=True, text=True).stdout.strip()
+
+        workflows = git("mktree", stdin=f"040000 tree {git('mktree')}\tworkflows\n")
+        root = git("mktree", stdin=f"040000 tree {workflows}\t.github\n")
+        git("tag", "empty", git("commit-tree", root, "-m", "empty"))
+        code, out = self._main("empty")
+        self.assertEqual(code, 2, out)
+        self.assertIn("cannot list .github/workflows at empty", out)
+
     def test_a_removed_workflow_with_a_space_in_its_name_is_reported(self):
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
         Path(".github/workflows/my flow.yml").write_text(WF, encoding="utf-8")

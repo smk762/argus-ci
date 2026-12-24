@@ -4416,7 +4416,7 @@ rules:
                     ...
           - pattern: $X
       # The body of `if X in ALLOWED`, when that check dominates and the if has no else, and the container
-      # is an allow-list: a constant, an allow-named name or a literal. `if url in cache:` is not one.
+      # is an allow-list: an allow-named name or a literal. `if url in cache:` is not one.
       - patterns:
           - pattern-either:
               - pattern-inside: |

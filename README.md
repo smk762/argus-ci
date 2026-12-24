@@ -279,8 +279,8 @@ finding class and has a positive and a negative fixture, and
 ai-code-auditor scans with the same catalogue, so its findings and CI agree.
 
 It's opt-in. Existing violations are recorded in the repo's `.suite-rules-baseline.json`: CI fails
-on **new** violations only, and on a pull request the baseline may only shrink compared with the base
-branch: no rule's total may grow, so a renamed file or an edited line only needs the baseline regenerated.
+on **new** violations only, and the baseline may only shrink compared with the base branch (on a push, the
+previous commit): no rule's total may grow, so a renamed file or an edited line only needs the baseline regenerated.
 
 ```yaml
 jobs:

@@ -35,6 +35,10 @@ the Release page does not resolve relative ones.
 - Suite rule `request-url-outbound` keeps taint through helper calls (`taint_assume_safe_functions: false`). An
   `if url not in cache: raise` guard no longer clears taint unless the container is an allow-list or a local literal.
 - Suite rule `data-path-join` uses the same allow-list constraint on `if x not in C: raise`.
+- `suite-rules.yml` checks that the baseline only shrinks on every event, not only on pull requests: a push compares
+  with the previous commit, and a first push, schedule or manual run with the merge base with the default branch.
+- `suite-rules.yml` fails when a change deletes `.suite-prompts-allowlist.txt`, and when the prompt check meets a Python
+  file it cannot parse, instead of passing.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
 - Suite rule `urllib-scheme-allowlist`: a same-file helper counts only when it returns the URL whose scheme it
   checked (or something built from it), and a named constant in `scheme not in SCHEMES` no longer counts when the

@@ -285,7 +285,7 @@ def _in_allowlist_body() -> str:
              f"              regex: '{ALLOWLIST_NAME}'")
     return "\n".join([
         *block("The body of `if X in ALLOWED`, when that check dominates and the if has no else, and the container\n"
-               "      # is an allow-list: a constant, an allow-named name or a literal. `if url in cache:` is not one.",
+               "      # is an allow-list: an allow-named name or a literal. `if url in cache:` is not one.",
                named),
         *block("The same, when the container is a function's own non-empty literal, not reassigned since.",
                _local_literal_container()),

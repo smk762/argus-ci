@@ -19,6 +19,9 @@ the Release page does not resolve relative ones.
 
 ### Changed
 
+- `docs-check.yml`: `allow-pattern` is matched against the text a finding matched (the IP, path or address), no longer
+  against the whole line, and never clears a `denylist` hit. A pattern written for other text on the line no longer
+  silences the finding: match the finding itself.
 - Suite rule `token-compare` sees a secret compared with a `.type` or `.kind` attribute, or with a field of an object
   named `token` (`provided == token.value`). Only lexer and enum constants are still left alone: `token.OP`,
   and `Token.COMMA`, `TOKEN_COMMA` or `AuthMethod.BEARER` compared with a `.type` or `.kind`.

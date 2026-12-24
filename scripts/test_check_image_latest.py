@@ -152,6 +152,37 @@ class ImageLatest(unittest.TestCase):
         ):
             self.assertTrue(tag_triggered(is_tag), is_tag)
 
+    def test_inline_on_reads_only_its_own_push_key(self):
+        nested = "workflow_dispatch: {inputs: {push: {type: boolean}, tags: {type: string}}}"
+        for is_tag in (
+            f"on: {{{nested}, push: {{tags: ['v*']}}}}\n",
+            "on: {workflow_dispatch: {inputs: {a: {description: 'on, push: {x: 1}'}}}, push: {tags: ['v*']}}\n",
+            f"on: {{schedule: [{{cron: '0 0 * * *'}}], {nested}, 'push': {{tags: ['v*']}}}}\n",
+        ):
+            self.assertTrue(tag_triggered(is_tag), is_tag)
+            self.assertEqual(len(problems(_tags("            type=raw,value=latest\n", on=is_tag), "w.yml")), 1, is_tag)
+        for non_tag in (
+            "on: {workflow_dispatch: {inputs: {push: {tags: x}}}}\n",
+            "on: {workflow_dispatch: {inputs: {a: {description: 'on, push: {tags: 1}'}}}, push: {branches: [dev]}}\n",
+            f"on: {{{nested}}}\n",
+        ):
+            self.assertFalse(tag_triggered(non_tag), non_tag)
+
+    def test_inline_on_counts_a_bracket_with_no_space_before_it(self):
+        for is_tag in (
+            'on: {"push":{"branches":["dev"],"tags":["v*"]}}\n',
+            'on: {"workflow_dispatch":{"inputs":{"a":{"type":"string"}}},"push":{"tags":["v*"]}}\n',
+            "on: {workflow_dispatch: {}, push: {branches:[dev], tags: ['v*']}}\n",
+            "on: {pull_request:{branches: [dev]}, push: {tags: ['v*']}}\n",
+            "on: {workflow_dispatch: &w {inputs: {}}, push: {tags: ['v*']}}\n",
+        ):
+            self.assertTrue(tag_triggered(is_tag), is_tag)
+        for non_tag in (
+            'on: {"workflow_dispatch":{"inputs":{"push":{"tags":"x"}}},"push":{"branches":["dev"]}}\n',
+            "on: {pull_request:{branches: [dev]}, push: {branches:[dev]}}\n",
+        ):
+            self.assertFalse(tag_triggered(non_tag), non_tag)
+
     def test_string_false_comparison_is_not_dash_only_guard(self):
         for enable in (
             "${{ contains(github.ref_name, '-') == 'false' }}",

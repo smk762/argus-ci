@@ -18,6 +18,9 @@ and import-contracts' ignore_imports.
   check.py ratchet [--root DIR] --base REF
   check.py check   [--root DIR] [--base REF] [paths ...]    lint, and on a PR the ratchet too
 
+``check`` with no ``--base`` (a push: nothing to compare with) says that it skipped the ratchet. An
+empty ``--base`` is a usage error: a caller's variable that expanded to nothing is not a push.
+
 Exit 0 when the check holds, 1 on a type error outside the baseline, a stale baseline entry or a
 grown baseline, 2 on a usage, mypy or git error.
 """
@@ -203,7 +206,7 @@ def main(argv: list[str] | None = None) -> int:
         command = sub.add_parser(name)
         command.add_argument("--root", default=".")
         if name != "lint":
-            command.add_argument("--base", default="", help=f"Base branch ref. The ratchet reads {BASELINE} there.")
+            command.add_argument("--base", default=None, help=f"Base branch ref. The ratchet reads {BASELINE} there.")
         if name != "ratchet":
             command.add_argument("paths", nargs="*", help="What mypy checks (default: src/).")
     args = parser.parse_args(argv)
@@ -217,9 +220,15 @@ def main(argv: list[str] | None = None) -> int:
                 print("error: --base is required", file=sys.stderr)
                 return 2
             return ratchet(root, args.base)
+        if args.cmd == "check" and args.base == "":
+            print("error: --base is empty; name the base ref, or leave --base out to skip the ratchet", file=sys.stderr)
+            return 2
         paths = args.paths or DEFAULT_PATHS
         code = lint(root, paths)
-        if args.cmd == "lint" or code == 2 or not args.base:
+        if args.cmd == "lint" or code == 2:
+            return code
+        if args.base is None:
+            print(f"::notice::No --base: the {BASELINE} ratchet did not run, only the type check.")
             return code
         return max(code, ratchet(root, args.base))
     except ValueError as exc:

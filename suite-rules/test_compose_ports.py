@@ -2,6 +2,8 @@
 
 The fixtures prove the catalogue rule. These tests cover the loader and the file walk.
 """
+import copy
+import pickle
 import sys
 import tempfile
 import unittest
@@ -39,6 +41,19 @@ class Loader(unittest.TestCase):
         self.assertIsInstance(loaded["c"], str)
         self.assertEqual(loaded["d"], 22)
         self.assertIsInstance(loaded["d"], int)
+
+    def test_a_loaded_document_survives_copy_and_pickle_with_its_lines(self):
+        loaded = compose_ports.load_compose("services:\n  api:\n    ports:\n      - \"0.0.0.0:1:1\"\n      - 8107\n")
+        for rebuild in (copy.copy, copy.deepcopy, lambda value: pickle.loads(pickle.dumps(value))):
+            for value in loaded["services"]["api"]["ports"]:
+                again = rebuild(value)
+                self.assertIs(type(again), type(value))
+                self.assertEqual(again, value)
+                self.assertEqual(again.line, value.line)
+        again = copy.deepcopy(loaded)
+        self.assertEqual(again, loaded)
+        self.assertEqual([port.line for port in again["services"]["api"]["ports"]], [4, 5])
+        self.assertEqual(again["services"]["api"]["ports"].line, loaded["services"]["api"]["ports"].line)
 
 
 class Interpolation(unittest.TestCase):
@@ -124,6 +139,22 @@ class Scan(unittest.TestCase):
             (root / "compose.yml").symlink_to(outside_file)
             (root / "linked").symlink_to(outside_dir)
             self.assertEqual(compose_ports.scan(root, [], (), "compose-loopback"), [])
+
+    def test_marked_scalars_can_be_copied_and_pickled(self):
+        import copy
+        import pickle
+
+        mi = compose_ports.MarkedInt(8080, 12)
+        for rebuilt in (copy.copy(mi), copy.deepcopy(mi), pickle.loads(pickle.dumps(mi))):
+            self.assertIsInstance(rebuilt, compose_ports.MarkedInt)
+            self.assertEqual(int(rebuilt), 8080)
+            self.assertEqual(rebuilt.line, 12)
+
+        ms = compose_ports.MarkedStr("8080:80", 7)
+        for rebuilt in (copy.copy(ms), copy.deepcopy(ms), pickle.loads(pickle.dumps(ms))):
+            self.assertIsInstance(rebuilt, compose_ports.MarkedStr)
+            self.assertEqual(str(rebuilt), "8080:80")
+            self.assertEqual(rebuilt.line, 7)
 
 
 if __name__ == "__main__":

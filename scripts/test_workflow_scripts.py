@@ -102,6 +102,70 @@ class CalledCommitScripts(unittest.TestCase):
                 self.assertIn(f"chose {rel}", r.stdout)
 
 
+class DecisionsBody(unittest.TestCase):
+    """The ADR `decisions` job reads the PR's current body, and says so when it can't."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def run_step(self, gh: str) -> tuple[subprocess.CompletedProcess, str]:
+        """Run the step with *gh* as the `gh` command's script. Returns the result and the body decisions.py was given."""
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-check.yml").read_text(encoding="utf-8"))
+        run = next(s for s in wf["jobs"]["decisions"]["steps"] if s.get("name") == "A decision has a record")["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            for name, body in (("gh", gh), ("git", "echo base")):
+                (root / "bin" / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+                (root / "bin" / name).chmod(0o755)
+            (root / "adr").mkdir()
+            (root / "adr/decisions.py").write_text("", encoding="utf-8")
+            env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "RUNNER_TEMP": tmp,
+                   "GITHUB_REPOSITORY": "smk762/argus-ci", "REPO": "smk762/argus-ci", "PR_NUMBER": "1",
+                   "BASE_REF": "dev", "EVENT_BODY": "as opened"}
+            r = subprocess.run(["bash", "-e", "-c", run], cwd=tmp, env=env, capture_output=True, text=True)
+            return r, (root / "pr-body.md").read_text(encoding="utf-8")
+
+    def test_the_current_body_is_used(self):
+        r, body = self.run_step("echo 'no-adr: a typo'")
+        self.assertEqual((r.returncode, body), (0, "no-adr: a typo\n"), r.stderr)
+        self.assertNotIn("::warning::", r.stdout)
+
+    def test_a_failed_read_warns_before_it_falls_back(self):
+        r, body = self.run_step("echo 'gh: Resource not accessible by integration (HTTP 403)' >&2; exit 1")
+        self.assertEqual((r.returncode, body), (0, "as opened\n"), r.stderr)
+        self.assertIn("::warning::", r.stdout)
+        self.assertIn("HTTP 403", r.stdout)
+        self.assertIn("push a commit", r.stdout)
+        # suite-check.yml's own `permissions:` caps the token, so a caller's grant can't be the way out.
+        self.assertNotIn("grant", r.stdout)
+
+
+class Codeowners(unittest.TestCase):
+    """The review gate covers itself: a PR can't drop an owner, or change a workflow, without asking one."""
+
+    def test_the_gate_and_the_workflows_have_an_owner(self):
+        text = (Path(__file__).resolve().parent.parent / ".github/CODEOWNERS").read_text(encoding="utf-8")
+        owned = {line.split()[0]: line.split()[1:] for line in text.splitlines() if line.strip() and line[0] != "#"}
+        for path in ("/.github/", "/.github/CODEOWNERS", "/AGENTS.md", "/CLAUDE.md",
+                     "/.bolt/", "/scripts/", "/adr/", "/typecheck/", "/INVARIANTS.md"):
+            self.assertTrue(owned.get(path), path)
+
+
+class ReadmeExamples(unittest.TestCase):
+    """An example that hands argus-ci a secret pins it: `v1` moves, and what it moves to runs with the secret."""
+
+    def test_no_example_passes_a_secret_to_a_moving_tag(self):
+        readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
+        checked = 0
+        for block in re.findall(r"```yaml\n(.*?)```", readme, re.DOTALL):
+            # Each `uses:` with what it is given: up to the next `uses:`.
+            for ref, given in re.findall(r"uses: (smk762/argus-ci/\S+)(.*?)(?=\buses:|\Z)", block, re.DOTALL):
+                if "secrets." in given:
+                    checked += 1
+                    self.assertFalse(ref.endswith("@v1"), ref)
+        self.assertGreaterEqual(checked, 3)
+
+
 class SuiteRulesBaseline(unittest.TestCase):
     """The base branch's baseline: absent is first adoption, any other git failure fails the step."""
 
@@ -145,6 +209,90 @@ class SuiteRulesBaseline(unittest.TestCase):
             self.assertIn("does not resolve", r.stdout)
             self.assertNotIn("BASE_BASELINE", env)
 
+    def test_a_push_compares_against_the_previous_commit(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+            g("init", "-q", "-b", "dev")
+            (repo / ".suite-rules-baseline.json").write_text('{"entries": []}\n', encoding="utf-8")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+            before = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                                    capture_output=True, text=True).stdout.strip()
+            env_file = root / "github_env"
+            env_file.write_text("", encoding="utf-8")
+            env = {**os.environ, "BASE_REF": "", "EVENT_BEFORE": before, "DEFAULT_BRANCH": "dev",
+                   "RUNNER_TEMP": str(root), "GITHUB_ENV": str(env_file)}
+            r = subprocess.run(["bash", "-e", "-c", self.step()], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn("BASE_BASELINE=", env_file.read_text(encoding="utf-8"))
+
+    def test_a_force_push_and_a_run_on_an_older_ref_find_their_base(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            up, repo, env_file = root / "up", root / "repo", root / "github_env"
+            up.mkdir()
+
+            def g(cwd, *a):
+                return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(entries):
+                (up / ".suite-rules-baseline.json").write_text(f'{{"entries": [{entries}]}}\n', encoding="utf-8")
+                g(up, "add", ".")
+                g(up, "commit", "-q", "-m", "c")
+                return g(up, "rev-parse", "HEAD")
+
+            def run(before):
+                env_file.write_text("", encoding="utf-8")
+                env = {**os.environ, "BASE_REF": "", "EVENT_BEFORE": before, "DEFAULT_BRANCH": "dev",
+                       "RUNNER_TEMP": str(root), "GITHUB_ENV": str(env_file)}
+                r = subprocess.run(["bash", "-e", "-c", self.step()], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                return (root / "base-baseline.json").read_text(encoding="utf-8")
+
+            g(up, "init", "-q", "-b", "dev")
+            g(up, "config", "uploadpack.allowAnySHA1InWant", "true")
+            older = commit("1, 2")
+            replaced = commit("3")
+            g(up, "reset", "-q", "--hard", older)
+            commit("1")
+            # file:// so the clone holds only what the branches reach, as actions/checkout's does.
+            g(root, "clone", "-q", up.as_uri(), str(repo))
+            self.assertIn("[3]", run(replaced))
+            # A manual run on the older commit is held to that commit, not to the smaller baseline on dev's tip.
+            g(repo, "checkout", "-q", older)
+            self.assertIn("[1, 2]", run(""))
+
+    def test_deleting_the_prompt_allowlist_fails_when_the_base_has_it(self):
+        import tempfile
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules.yml").read_text(encoding="utf-8"))
+        step = next(s for s in wf["jobs"]["suite-rules"]["steps"] if s.get("name") == "Test prompts")["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+            g("init", "-q", "-b", "dev")
+            (repo / ".suite-prompts-allowlist.txt").write_text("# empty\n", encoding="utf-8")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "allow")
+            g("update-ref", "refs/remotes/origin/dev", "HEAD")
+            (repo / ".suite-prompts-allowlist.txt").unlink()
+            env = {**os.environ, "BASE_REF": "dev", "EVENT_BEFORE": "", "DEFAULT_BRANCH": "dev",
+                   "RUNNER_TEMP": str(root)}
+            r = subprocess.run(["bash", "-e", "-c", step], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("missing here", r.stdout)
+
+    def test_generated_rules_drift_check_sees_untracked_files(self):
+        text = (self.ROOT / ".github/workflows/suite-rules-self-test.yml").read_text(encoding="utf-8")
+        self.assertIn("git add -N suite-rules/semgrep/", text)
+
 
 class ReleaseNotes(unittest.TestCase):
     """release-tag.yml: a verified tag gets a GitHub Release whose notes are its CHANGELOG.md section."""
@@ -163,6 +311,20 @@ class ReleaseNotes(unittest.TestCase):
     def test_only_a_verified_tag_is_released_and_only_that_job_writes(self):
         self.assertEqual(self.JOBS["github-release"]["needs"], "signed")
         self.assertEqual([n for n, j in self.JOBS.items() if "permissions" in j], ["github-release"])
+
+    def test_the_tag_is_verified_in_full_over_its_whole_history(self):
+        # `--tree-only` checks Bolt-Tree and skips Bolt-Commit. The full check reads the commit's ancestors, so
+        # the tag's history has to be fetched: git-bolt refuses a shallow clone.
+        steps = self.JOBS["signed"]["steps"]
+        verify = next(s["run"] for s in steps if s.get("name") == "git bolt verify tag")
+        self.assertIn('git bolt verify tag "$TAG"', verify)
+        self.assertNotIn("--tree-only", verify)
+        self.assertNotIn("--allow-unsigned", verify)
+        fetch = next(s["run"] for s in steps if s.get("name", "").startswith("Fetch the tag"))
+        self.assertIn("--unshallow", fetch)
+        self.assertNotIn("--depth", fetch)
+        self.assertLess(steps.index(next(s for s in steps if s.get("run") == fetch)),
+                        steps.index(next(s for s in steps if s.get("run") == verify)))
 
     def test_the_notes_are_that_versions_section(self):
         log = "# Changelog\n\n## [Unreleased]\n\n- next\n\n## [1.10.0] - 2026-01-02\n\n- ten\n\n## [1.1.0] - 2026-01-01\n\n- one\n"

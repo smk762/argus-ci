@@ -102,6 +102,7 @@ jobs:
           path: .argus-ci
           sparse-checkout: adr/check.py
           sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Check docs/adr
         env:
           EVENT: ${{ github.event_name }}
@@ -144,22 +145,16 @@ jobs:
           path: .argus-ci
           sparse-checkout: adr/decisions.py
           sparse-checkout-cone-mode: false
-      - name: A decision has a record
+          persist-credentials: false
+      - name: Read the pull request's description
+        # Its own step: the token is in this step's environment only, never in the one that runs decisions.py.
         env:
-          BASE_REF: ${{ github.base_ref }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           EVENT_BODY: ${{ github.event.pull_request.body }}
           REPO: ${{ github.repository }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
-          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
-          script=.argus-ci/adr/decisions.py
-          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=adr/decisions.py
-          if [ ! -f "$script" ]; then
-            echo "::error::$script is not in the checkout"
-            exit 1
-          fi
           # The body as it is now: the event's copy is frozen, so an edited body needs only a re-run. Reading it takes
           # `pull-requests: read` in a private repo, which this job never has. A caller's grant stops at this workflow's
           # own `permissions:`, and asking for it here would stop the workflow starting for every caller that doesn't
@@ -169,6 +164,19 @@ jobs:
             body=$EVENT_BODY
           fi
           printf '%s\n' "$body" > "$RUNNER_TEMP/pr-body.md"
+      - name: A decision has a record
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
+          script=.argus-ci/adr/decisions.py
+          [ "$GITHUB_REPOSITORY" != smk762/argus-ci ] || script=adr/decisions.py
+          if [ ! -f "$script" ]; then
+            echo "::error::$script is not in the checkout"
+            exit 1
+          fi
           python3 "$script" --base "$(git merge-base "origin/$BASE_REF" HEAD)" --repo "$REPO" \
             --body-file "$RUNNER_TEMP/pr-body.md"
 

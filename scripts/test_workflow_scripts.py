@@ -108,9 +108,10 @@ class DecisionsBody(unittest.TestCase):
     ROOT = Path(__file__).resolve().parent.parent
 
     def run_step(self, gh: str) -> tuple[subprocess.CompletedProcess, str]:
-        """Run the step with *gh* as the `gh` command's script. Returns the result and the body decisions.py was given."""
+        """Run the job's scripts with *gh* as the `gh` command's script, each step with only the token its own `env:`
+        gives it. Returns the result (output of every step) and the body decisions.py was given."""
         wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-check.yml").read_text(encoding="utf-8"))
-        run = next(s for s in wf["jobs"]["decisions"]["steps"] if s.get("name") == "A decision has a record")["run"]
+        steps = [s for s in wf["jobs"]["decisions"]["steps"] if "run" in s]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / "bin").mkdir()
@@ -118,12 +119,36 @@ class DecisionsBody(unittest.TestCase):
                 (root / "bin" / name).write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
                 (root / "bin" / name).chmod(0o755)
             (root / "adr").mkdir()
-            (root / "adr/decisions.py").write_text("", encoding="utf-8")
+            (root / "adr/decisions.py").write_text(
+                "import os\nprint('decisions.py sees:', sorted(k for k, v in os.environ.items() if v == 'the-token'))\n",
+                encoding="utf-8")
             env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "RUNNER_TEMP": tmp,
                    "GITHUB_REPOSITORY": "smk762/argus-ci", "REPO": "smk762/argus-ci", "PR_NUMBER": "1",
                    "BASE_REF": "dev", "EVENT_BODY": "as opened"}
-            r = subprocess.run(["bash", "-e", "-c", run], cwd=tmp, env=env, capture_output=True, text=True)
+            env = {k: v for k, v in env.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}  # the host's own
+            out = err = ""
+            for step in steps:
+                token = {k: "the-token" for k, v in (step.get("env") or {}).items() if "github.token" in str(v)}
+                r = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp, env={**env, **token},
+                                   capture_output=True, text=True)
+                out, err = out + r.stdout, err + r.stderr
+                if r.returncode:
+                    break
+            r = subprocess.CompletedProcess(r.args, r.returncode, out, err)
             return r, (root / "pr-body.md").read_text(encoding="utf-8")
+
+    def test_only_gh_gets_the_token(self):
+        # decisions.py is fetched from argus-ci at the called ref: it must not run with the job's token.
+        r, body = self.run_step('echo "gh has ${GH_TOKEN:-nothing}"')
+        self.assertEqual((r.returncode, body), (0, "gh has the-token\n"), r.stderr)
+        self.assertIn("decisions.py sees: []", r.stdout)
+
+    def test_the_fetched_scripts_checkout_keeps_no_credentials(self):
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-check.yml").read_text(encoding="utf-8"))
+        for job in ("adr", "decisions"):
+            fetched = [s["with"] for s in wf["jobs"][job]["steps"] if (s.get("with") or {}).get("path") == ".argus-ci"]
+            with self.subTest(job):
+                self.assertEqual([w.get("persist-credentials") for w in fetched], [False])
 
     def test_the_current_body_is_used(self):
         r, body = self.run_step("echo 'no-adr: a typo'")
@@ -138,6 +163,30 @@ class DecisionsBody(unittest.TestCase):
         self.assertIn("push a commit", r.stdout)
         # suite-check.yml's own `permissions:` caps the token, so a caller's grant can't be the way out.
         self.assertNotIn("grant", r.stdout)
+
+
+class Actionlint(unittest.TestCase):
+    """self-check.yml runs only an actionlint download whose SHA-256 matches."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_a_download_that_does_not_match_its_checksum_never_runs(self):
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/self-check.yml").read_text(encoding="utf-8"))
+        step = next(s for s in wf["jobs"]["actionlint"]["steps"] if s.get("name") == "actionlint")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "bin").mkdir()
+            # A tampered download, saved with `-o FILE` or printed: running it leaves a file called `ran`.
+            (root / "bin/curl").write_text(
+                f"#!/bin/sh\nout=/dev/stdout\nwhile [ $# -gt 0 ]; do [ \"$1\" != -o ] || out=$2; shift; done\n"
+                f"echo 'touch \"{tmp}/ran\"' > \"$out\"\n", encoding="utf-8")
+            (root / "bin/curl").chmod(0o755)
+            env = {**os.environ, "PATH": f"{root / 'bin'}:{os.environ['PATH']}", "RUNNER_TEMP": tmp,
+                   **{k: str(v) for k, v in (step.get("env") or {}).items()}}
+            r = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp, env=env, capture_output=True, text=True)
+            self.assertFalse((root / "ran").exists(), "the unverified download was run")
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertIn("actionlint.tar.gz: FAILED", r.stdout)
 
 
 class Codeowners(unittest.TestCase):

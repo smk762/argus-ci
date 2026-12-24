@@ -126,6 +126,8 @@ jobs:
           terms = [t.strip() for t in os.environ.get("DENYLIST", "").splitlines() if t.strip()]
           if terms:
               checks.append(("private term", re.compile("|".join(map(re.escape, terms)), re.I), None))
+          else:
+              print("::warning::docs-check: denylist secret is unset (skipped on fork pull requests or when DOCS_DENYLIST is not configured)")
 
           hits = 0
           for path in files:

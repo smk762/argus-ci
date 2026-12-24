@@ -219,6 +219,17 @@ class Key(unittest.TestCase):
         self.assertEqual((Path(root) / "abcdef0123456789.txt").read_text(), "abcdef0123456789")
         self.assertEqual(indexnow.main(["key", root, "../x"]), 1)
 
+    def test_canonical_checks_scheme_and_strips_fragment(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "frag.html").write_text(
+                '<html><head><link rel="canonical" href="https://example.com/frag/#top"></head></html>'
+            )
+            (root / "wrong-scheme.html").write_text(
+                '<html><head><link rel="canonical" href="http://example.com/wrong/"></head></html>'
+            )
+            self.assertEqual(indexnow.urls(root, "https://example.com"), ["https://example.com/frag/"])
+
     def test_action_urls_step_never_fails_and_skips_empty_site(self):
         import os
         import re

@@ -224,7 +224,8 @@ To regenerate the reference locally, run `uv run python -m typer argus_curator.c
 | `allow-pattern`  | `""`          | Regex. A finding whose matched text matches it is ignored (for false positives). A `denylist` hit never is. |
 
 Secret: `denylist` (optional). It holds newline-separated private terms, matched case-insensitively. It is
-never committed. A secret is not passed to pull requests from forks, so the denylist is skipped there.
+never committed. A secret is not passed to pull requests from forks, so the denylist is skipped there, and
+the job says so with a warning. It gives the same warning wherever the secret is unset.
 
 ## `bombadil.yml`
 

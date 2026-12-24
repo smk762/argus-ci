@@ -69,7 +69,9 @@ def page_url(rel: Path, site: str) -> str:
 
 def urls(root: Path, site: str) -> list[str]:
     site = site.rstrip("/")
-    host = urlsplit(site).netloc.lower()
+    site_parts = urlsplit(site)
+    site_scheme = site_parts.scheme.lower()
+    host = site_parts.netloc.lower()
     found: set[str] = set()
     for path in sorted(root.rglob("*.html")):
         rel = path.relative_to(root)
@@ -85,11 +87,11 @@ def urls(root: Path, site: str) -> list[str]:
         href = HREF.search(tag.group(0)) if tag else None
         if href:
             # A relative (`/x/`) or scheme-relative (`//host/x`) canonical is resolved against the page, so it is
-            # submitted as the absolute URL IndexNow needs; hosts compare case-insensitively.
+            # submitted as the absolute URL IndexNow needs; scheme and host must match the site, fragments dropped.
             parts = urlsplit(urljoin(url, htmllib.unescape(href.group(1))))
-            if parts.netloc.lower() != host:
+            if parts.scheme.lower() != site_scheme or parts.netloc.lower() != host:
                 continue
-            url = parts._replace(netloc=parts.netloc.lower()).geturl()  # one URL per page, on the `host` field's host
+            url = parts._replace(scheme=site_scheme, netloc=parts.netloc.lower(), fragment="").geturl()
         found.add(url)
     return sorted(found)
 

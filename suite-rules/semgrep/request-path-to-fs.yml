@@ -3595,7 +3595,7 @@ rules:
                         ...
           - metavariable-regex:
               metavariable: $C
-              regex: '^(?:(?:.*\.)?(?!(?:\w*_)?(?i:den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)|dis(?:allow|permit)|un(?:allow|permit|safe)))(?:[A-Z0-9_]*(?i:ALLOW|PERMIT|SAFE)[A-Z0-9_]*|(?:[a-z0-9_]+_)?(?i:allow|permit|safe)\w*)|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
+              regex: '^(?:(?:.*\.)?(?!(?:\w*_)?(?i:den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)|dis(?:allow|permit)|un(?:allow|permit|safe)))(?:[A-Z0-9_]*_|[a-z0-9_]+_)?(?:(?i:allow|permit)|SAFE(?:LIST)?(?![A-Z0-9])|[Ss]afe(?:list)?(?![a-z0-9]))\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
           - pattern: $X
       # The same guard when `$C` is a function's own non-empty literal, not reassigned since.
       - patterns:
@@ -4906,7 +4906,7 @@ rules:
                     comparison: str($X) == str($Z)
           - metavariable-regex:
               metavariable: $C
-              regex: '^(?:(?:.*\.)?(?!(?:\w*_)?(?i:den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)|dis(?:allow|permit)|un(?:allow|permit|safe)))(?:[A-Z0-9_]*(?i:ALLOW|PERMIT|SAFE)[A-Z0-9_]*|(?:[a-z0-9_]+_)?(?i:allow|permit|safe)\w*)|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
+              regex: '^(?:(?:.*\.)?(?!(?:\w*_)?(?i:den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)|dis(?:allow|permit)|un(?:allow|permit|safe)))(?:[A-Z0-9_]*_|[a-z0-9_]+_)?(?:(?i:allow|permit)|SAFE(?:LIST)?(?![A-Z0-9])|[Ss]afe(?:list)?(?![a-z0-9]))\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
           - pattern: $X
       # The same, when the container is a function's own non-empty literal, not reassigned since.
       - patterns:

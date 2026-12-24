@@ -162,9 +162,11 @@ _NORMALISED = "\n          - metavariable-regex:\n              metavariable: $N
 # allow-lists, while `KNOWN_UNSAFE` and `hosts_disallowed` are not.
 _DENY_NAME = (r"(?!(?:\w*_)?(?i:den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)"
               r"|dis(?:allow|permit)|un(?:allow|permit|safe)))")
+# The allow words start a word of the name too (`SHALLOW_CACHE` is no allow-list), and `safe` is a whole one:
+# `safetensors_seen` and `SAFETENSORS` name a file format.
+_ALLOW_WORD = r"(?:(?i:allow|permit)|SAFE(?:LIST)?(?![A-Z0-9])|[Ss]afe(?:list)?(?![a-z0-9]))"
 ALLOWLIST_NAME = (
-    r"^(?:(?:.*\.)?" + _DENY_NAME + r"(?:[A-Z0-9_]*(?i:ALLOW|PERMIT|SAFE)[A-Z0-9_]*"
-    r"|(?:[a-z0-9_]+_)?(?i:allow|permit|safe)\w*)"
+    r"^(?:(?:.*\.)?" + _DENY_NAME + r"(?:[A-Z0-9_]*_|[a-z0-9_]+_)?" + _ALLOW_WORD + r"\w*"
     r"|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$"
 )
 

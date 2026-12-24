@@ -65,11 +65,19 @@ class FixturePrs(unittest.TestCase):
             git("init", "-q")
             shutil.copytree(case / "base", tmp, dirs_exist_ok=True)
             Path(tmp, "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\xff")  # binary files are never read as text
-            git("add", ".")
+            git("add", "-A")
             git("commit", "-qm", "base")
+            for entry in Path(tmp).iterdir():
+                if entry.name == ".git":
+                    continue
+                if entry.is_dir():
+                    shutil.rmtree(entry)
+                else:
+                    entry.unlink()
             shutil.copytree(case / "head", tmp, dirs_exist_ok=True)
             Path(tmp, "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x01\xfe")
-            git("commit", "-qam", "head")
+            git("add", "-A")
+            git("commit", "-qm", "head")
 
             def run(body: str) -> tuple[int, str]:
                 out = io.StringIO()

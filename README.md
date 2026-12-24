@@ -51,6 +51,7 @@ jobs:
 | `typecheck`       | `false`              | Run mypy on `typecheck-paths` in the test env, once (first `python-versions` entry). See below. |
 | `typecheck-paths` | `src/`               | Paths mypy checks. The repo's own mypy config (`[tool.mypy]`, `mypy.ini`) applies. |
 | `cov-fail-under`  | `0`                  | Fail the tests below this total coverage percent (pytest-cov, over `src/` when it exists). `0` is off. |
+| `test-workers`    | `0`                  | Run pytest in this many processes (pytest-xdist). `0` is one process. See below. |
 
 ### Type check and coverage floor
 
@@ -68,6 +69,13 @@ sees the package and its dependencies. A file with a type error fails the job un
 only shrinks: a listed file that now passes fails the job until it is removed, and on a pull request an entry the
 base branch doesn't have fails it. To seed the baseline, run `mypy src/` and list the files it reports.
 `cov-fail-under` uses the repo's own pytest-cov when its extras bring one, else a pinned one.
+
+### Parallel tests
+
+`test-workers: 4` runs the suite in four processes, one per core of a GitHub-hosted runner on a public repo. It uses
+the repo's own pytest-xdist when its extras bring one, else a pinned one. Suites of a minute or more finish about three
+times sooner; one of a few seconds gains nothing. Before turning it on, run `pytest -n 4` and compare the passed and
+skipped counts with a plain run: a test that shares a port, a fixed path or a name that changes between runs fails.
 
 ## `suite-check.yml`
 

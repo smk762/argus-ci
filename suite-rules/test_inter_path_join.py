@@ -954,6 +954,54 @@ class OracleTest(unittest.TestCase):
         )
         self.assertTrue(ipj.analyze_source(src))
 
+    def test_aliases_inside_compound_bodies_are_tracked(self):
+        for body in (
+            "    if cond:\n        q = p\n    open(q)\n",
+            "    for _ in xs:\n        q = p\n    open(q)\n",
+            "    with ctx():\n        q = p\n    open(q)\n",
+        ):
+            src = f"def helper(p, cond, xs, ctx):\n{body}\ndef caller(root, name):\n    helper(root / name, True, [1], None)\n"
+            with self.subTest(body=body):
+                self.assertTrue(ipj.analyze_source(src))
+
+    def test_resolved_state_after_if_else_intersects_else_branch(self):
+        src = (
+            "from pathlib import Path\n"
+            "def helper(p, raw, cond, base):\n"
+            "    p = p.resolve()\n"
+            "    if cond:\n"
+            "        p = p.resolve()\n"
+            "    else:\n"
+            "        p = Path(raw)\n"
+            "    p.relative_to(base)\n"
+            "    open(p)\n"
+            "def caller(root, name):\n"
+            "    helper(root / name, name, False, root)\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+
+    def test_all_caps_data_names_are_not_trusted_dirs(self):
+        for name in ("DATA_FILE", "INPUT_PATH", "TARGET_FILE"):
+            with self.subTest(name=name):
+                self.assertFalse(ipj._is_trusted_dir(ipj.ast.parse(name, mode="eval").body, set()))
+        self.assertTrue(ipj._is_trusted_dir(ipj.ast.parse("ROOT_DIR", mode="eval").body, set()))
+
+    def test_allowlist_container_rejects_dynamic_values(self):
+        for expr in ("[user_input]", "(request.args['file'],)", "{'a': user_input}", "[]"):
+            with self.subTest(expr=expr):
+                self.assertFalse(ipj._is_allowlist_expr(ipj.ast.parse(expr, mode="eval").body))
+        for expr in ("['a', 'b']", "('a', ALLOWED)", "{'a': 1}"):
+            with self.subTest(expr=expr):
+                self.assertTrue(ipj._is_allowlist_expr(ipj.ast.parse(expr, mode="eval").body))
+
+    def test_allowlist_dir_listing_rejects_dynamic_args_and_dotdot_glob(self):
+        for expr in ("os.listdir(user_input)", "user_input.iterdir()", "ROOT.glob('../*')", "ROOT.glob(pat)"):
+            with self.subTest(expr=expr):
+                self.assertFalse(ipj._is_allowlist_expr(ipj.ast.parse(expr, mode="eval").body))
+        for expr in ("os.listdir(ROOT)", "ROOT.iterdir()", "ROOT.glob('*.json')"):
+            with self.subTest(expr=expr):
+                self.assertTrue(ipj._is_allowlist_expr(ipj.ast.parse(expr, mode="eval").body))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -322,10 +322,35 @@ _ALLOWLIST_NAME_RE = re.compile(
 )
 
 
-def _is_allowlist_expr(node: ast.AST) -> bool:
-    """True when *node* is an UPPER_CASE constant, literal container, or directory listing."""
-    if isinstance(node, (ast.Set, ast.Tuple, ast.List, ast.Dict)):
+def _is_allowlist_elem(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant):
         return True
+    if isinstance(node, ast.Name):
+        return bool(_ALLOWLIST_NAME_RE.match(node.id))
+    if isinstance(node, ast.Attribute):
+        return bool(_ALLOWLIST_NAME_RE.match(node.attr))
+    return False
+
+
+def _is_allowlist_dir_ref(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return True
+    if _is_trusted_dir(node, frozenset()):
+        return True
+    if isinstance(node, ast.Call) and _call_name(node) in {"Path", "PurePath", "PurePosixPath"} and len(node.args) == 1:
+        return _is_allowlist_dir_ref(node.args[0])
+    return False
+
+
+def _is_allowlist_expr(node: ast.AST) -> bool:
+    """True when *node* is an UPPER_CASE constant, static literal container, or static dir listing."""
+    if isinstance(node, (ast.Set, ast.Tuple, ast.List)):
+        return bool(node.elts) and all(_is_allowlist_elem(e) for e in node.elts)
+    if isinstance(node, ast.Dict):
+        return bool(node.keys) and all(
+            k is not None and _is_allowlist_elem(k) and _is_allowlist_elem(v)
+            for k, v in zip(node.keys, node.values, strict=True)
+        )
     if isinstance(node, ast.Name):
         return bool(_ALLOWLIST_NAME_RE.match(node.id))
     if isinstance(node, ast.Attribute):
@@ -333,9 +358,15 @@ def _is_allowlist_expr(node: ast.AST) -> bool:
     if isinstance(node, ast.Call):
         cname = _call_name(node)
         if cname in {"frozenset", "set", "tuple"} and len(node.args) == 1:
-            return isinstance(node.args[0], (ast.Set, ast.Tuple, ast.List, ast.Dict))
-        if cname in {"listdir", "iterdir", "glob", "rglob"}:
-            return True
+            return _is_allowlist_expr(node.args[0])
+        if cname == "listdir":
+            return len(node.args) == 1 and _is_allowlist_dir_ref(node.args[0])
+        if cname == "iterdir" and isinstance(node.func, ast.Attribute):
+            return _is_allowlist_dir_ref(node.func.value)
+        if cname in {"glob", "rglob"} and isinstance(node.func, ast.Attribute) and len(node.args) == 1:
+            pat = node.args[0]
+            if isinstance(pat, ast.Constant) and isinstance(pat.value, str) and ".." not in pat.value:
+                return _is_allowlist_dir_ref(node.func.value)
     return False
 
 
@@ -390,9 +421,11 @@ def _is_trusted_dir(node: ast.AST, resolved: Set[str]) -> bool:
         return False
     name = node.id if isinstance(node, ast.Name) else node.attr
     low = name.lower().lstrip("_")
+    if name != "__file__" and _is_data_name(name):
+        return False
     if _ALL_CAPS.match(name) or name == "__file__" or low in SAFE_NAMES or low.endswith(("_dir", "_root", "_folder")):
         return True
-    return isinstance(node, ast.Name) and name in resolved and not _is_data_name(name)
+    return isinstance(node, ast.Name) and name in resolved
 
 
 def _vars_validated_by_positive_cond(test: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
@@ -853,15 +886,30 @@ def _fn_uses_param_as_fs_sink(
                 test_validated = validated or bool(pos_guarded & aliases)
                 if not test_validated and _expr_uses_sink(stmt.test, aliases):
                     return True, validated, aliases, resolved
-                found, _, _, b_res = _scan_block(stmt.body, test_validated, aliases, resolved)
+                found, _, b_aliases, b_res = _scan_block(stmt.body, test_validated, aliases, resolved)
                 if found:
                     return True, validated, aliases, resolved
+                body_exits = _body_exits(stmt.body)
                 if stmt.orelse:
-                    found, _, _, _ = _scan_block(stmt.orelse, validated, aliases, resolved)
+                    found, _, e_aliases, e_res = _scan_block(stmt.orelse, validated, aliases, resolved)
                     if found:
                         return True, validated, aliases, resolved
-                resolved &= b_res
-                if _body_exits(stmt.body) and (_vars_validated_by_rejecting_if(stmt.test, resolved) & aliases):
+                    else_exits = _body_exits(stmt.orelse)
+                    if not body_exits:
+                        aliases |= b_aliases
+                    if not else_exits:
+                        aliases |= e_aliases
+                    if body_exits and not else_exits:
+                        resolved &= e_res
+                    elif else_exits and not body_exits:
+                        resolved &= b_res
+                    elif not body_exits and not else_exits:
+                        resolved &= b_res & e_res
+                else:
+                    if not body_exits:
+                        aliases |= b_aliases
+                        resolved &= b_res
+                if body_exits and (_vars_validated_by_rejecting_if(stmt.test, resolved) & aliases):
                     validated = True
                 continue
             if isinstance(stmt, _TRY_TYPES):
@@ -890,37 +938,43 @@ def _fn_uses_param_as_fs_sink(
                 for case in stmt.cases:
                     if case.guard is not None and not validated and _expr_uses_sink(case.guard, aliases):
                         return True, validated, aliases, resolved
-                    found, _, _, _ = _scan_block(case.body, validated, aliases, resolved)
+                    found, _, c_aliases, _ = _scan_block(case.body, validated, aliases, resolved)
                     if found:
                         return True, validated, aliases, resolved
+                    aliases |= c_aliases
                 continue
             if isinstance(stmt, (ast.For, ast.AsyncFor)):
                 if not validated and _expr_uses_sink(stmt.iter, aliases):
                     return True, validated, aliases, resolved
-                found, _, _, _ = _scan_block(stmt.body, validated, aliases, resolved)
+                found, _, b_aliases, _ = _scan_block(stmt.body, validated, aliases, resolved)
                 if found:
                     return True, validated, aliases, resolved
-                found, _, _, _ = _scan_block(stmt.orelse, validated, aliases, resolved)
+                aliases |= b_aliases
+                found, _, e_aliases, _ = _scan_block(stmt.orelse, validated, aliases, resolved)
                 if found:
                     return True, validated, aliases, resolved
+                aliases |= e_aliases
                 continue
             if isinstance(stmt, ast.While):
                 if not validated and _expr_uses_sink(stmt.test, aliases):
                     return True, validated, aliases, resolved
-                found, _, _, _ = _scan_block(stmt.body, validated, aliases, resolved)
+                found, _, b_aliases, _ = _scan_block(stmt.body, validated, aliases, resolved)
                 if found:
                     return True, validated, aliases, resolved
-                found, _, _, _ = _scan_block(stmt.orelse, validated, aliases, resolved)
+                aliases |= b_aliases
+                found, _, e_aliases, _ = _scan_block(stmt.orelse, validated, aliases, resolved)
                 if found:
                     return True, validated, aliases, resolved
+                aliases |= e_aliases
                 continue
             if isinstance(stmt, (ast.With, ast.AsyncWith)):
                 for item in stmt.items:
                     if not validated and _expr_uses_sink(item.context_expr, aliases):
                         return True, validated, aliases, resolved
-                found, _, _, _ = _scan_block(stmt.body, validated, aliases, resolved)
+                found, _, b_aliases, _ = _scan_block(stmt.body, validated, aliases, resolved)
                 if found:
                     return True, validated, aliases, resolved
+                aliases |= b_aliases
                 continue
             if not validated:
                 for child in ast.iter_child_nodes(stmt):

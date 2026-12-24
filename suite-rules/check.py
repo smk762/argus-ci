@@ -131,7 +131,11 @@ def _targets(root: Path, paths: list[str]) -> list[str]:
 
 
 def run_ruff(rules: list[Rule], root: Path, paths: list[str], *, exclude: tuple[str, ...] = EXCLUDE) -> list[Hit]:
-    by_code = {c: r for r in rules if r.tool == "ruff" for c in r.codes}
+    by_code: dict[str, list[Rule]] = {}
+    for r in rules:
+        if r.tool == "ruff":
+            for c in r.codes:
+                by_code.setdefault(c, []).append(r)
     if not by_code:
         return []
     cmd = [*_cmd("RUFF", "ruff"), "check", "--isolated", "--no-cache", "--exit-zero", "--output-format", "json",
@@ -144,12 +148,15 @@ def run_ruff(rules: list[Rule], root: Path, paths: list[str], *, exclude: tuple[
         raise RuntimeError(f"ruff failed: {r.stderr.strip()[:500]}")
     hits = []
     for d in json.loads(r.stdout or "[]"):
-        rule = by_code.get(d.get("code") or "")
-        if rule is None:
+        matched = by_code.get(d.get("code") or "")
+        if not matched:
             continue
         rel = os.path.relpath(d["filename"], root)
         n = int((d.get("location") or {}).get("row") or 0)
-        hits.append(Hit(rule.id, rel, n, _line(root, rel, n), f"{d.get('code')}: {d.get('message', '')}"))
+        line_text = _line(root, rel, n)
+        detail = f"{d.get('code')}: {d.get('message', '')}"
+        for rule in matched:
+            hits.append(Hit(rule.id, rel, n, line_text, detail))
     return hits
 
 
@@ -525,8 +532,11 @@ def prompts_in_jsonl(text: str) -> list[str]:
 def _walk(root: Path) -> list[Path]:
     """The .py and .jsonl files under *root*, never descending into _SKIP_DIRS (node_modules alone
     can hold hundreds of thousands of files)."""
+    def _fail(err: OSError) -> None:
+        raise err
+
     out = []
-    for d, dirs, files in os.walk(root):
+    for d, dirs, files in os.walk(root, onerror=_fail):
         dirs[:] = [x for x in dirs if x not in _SKIP_DIRS]
         out += [Path(d, f) for f in files if f.endswith((".py", ".jsonl"))]
     return sorted(out)

@@ -906,11 +906,25 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(ipj.analyze_source(good), [])
 
     def test_not_in_only_validates_against_allowlist_comparators(self):
-        for expr in ("x not in request.args", "x not in cache", "x not in DISALLOWED"):
+        for expr in (
+            "x not in request.args",
+            "x not in cache",
+            "x not in DISALLOWED",
+            "x not in DENY_LIST",
+            "x not in BLOCK_LIST",
+            "x not in UNSAFE_PATHS",
+        ):
             with self.subTest(expr=expr):
                 test = ipj.ast.parse(expr, mode="eval").body
                 self.assertEqual(ipj._vars_validated_by_rejecting_if(test), set())
-        for expr in ("x not in ALLOWED", "x not in {'a', 'b'}", "x not in os.listdir(root)"):
+        for expr in (
+            "x not in ALLOWED",
+            "x not in UNIT_TEST_ROOTS",
+            "x not in BANNER_DIRS",
+            "x not in DISTRO_PATHS",
+            "x not in {'a', 'b'}",
+            "x not in os.listdir(root)",
+        ):
             with self.subTest(expr=expr):
                 test = ipj.ast.parse(expr, mode="eval").body
                 self.assertEqual(ipj._vars_validated_by_rejecting_if(test), {"x"})

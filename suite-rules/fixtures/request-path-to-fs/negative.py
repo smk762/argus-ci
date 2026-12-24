@@ -121,9 +121,28 @@ def bare(name: str):
 @app.get("/parent/{name}")
 def parent(name: str):
     path = RECORDINGS / name
-    if not path.is_file() or path.resolve().parent != RECORDINGS.resolve():
+    if path.resolve().parent != RECORDINGS.resolve():
+        raise HTTPException(404)
+    if not path.is_file():
         raise HTTPException(404)
     return FileResponse(path)
+
+
+@app.get("/parent-and-file/{name}")
+def parent_and_file(name: str):
+    # `or` runs is_file() only on a path the containment check passed.
+    path = RECORDINGS / name
+    if path.resolve().parent != RECORDINGS.resolve() or not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path)
+
+
+@app.get("/resolved-and-file/{name}")
+def resolved_and_file(name: str):
+    p = (RECORDINGS / name).resolve()
+    if not p.is_relative_to(RECORDINGS) or not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p)
 
 
 @app.get("/manifest/{name}")

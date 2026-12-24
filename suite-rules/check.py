@@ -480,8 +480,8 @@ def prompts_in_py(text: str) -> list[str]:
     """Prompts in Python source: values of prompt-named keywords, dict keys and assignments."""
     try:
         tree = ast.parse(text)
-    except SyntaxError:
-        return []
+    except SyntaxError as exc:
+        raise ValueError(f"cannot parse Python source: {exc}") from exc
     out = []
     for n in ast.walk(tree):
         pairs: list[tuple[str, ast.AST]] = []
@@ -541,7 +541,10 @@ def collect_prompts(root: Path, paths: list[str] | None = None) -> dict[str, lis
         rel = f.relative_to(root)
         listed = any(f.resolve() == e or e in f.resolve().parents for e in extra)
         if f.suffix == ".py" and (listed or _is_test(rel)):
-            got = prompts_in_py(f.read_text(encoding="utf-8", errors="replace"))
+            try:
+                got = prompts_in_py(f.read_text(encoding="utf-8", errors="replace"))
+            except ValueError as exc:
+                raise ValueError(f"{rel.as_posix()}: {exc}") from exc
         elif f.suffix == ".jsonl" and (listed or _is_test(rel) or "eval" in rel.parts[:-1]):
             got = prompts_in_jsonl(f.read_text(encoding="utf-8", errors="replace"))
         else:
@@ -579,7 +582,11 @@ def _print_hits(hits: list[Hit]) -> None:
 
 
 def _prompts(root: Path, allowlist: str, write: bool, paths: list[str]) -> int:
-    found = collect_prompts(root, paths)
+    try:
+        found = collect_prompts(root, paths)
+    except ValueError as exc:
+        print(exc)
+        return 1
     path = root / allowlist
     if write:
         write_allowlist(path, list(found))

@@ -14,7 +14,7 @@ The triggers, read from the diff between REF and HEAD (this list is their only s
     there; a branch added beside the old ones, or the branches reordered, is not a bump;
   * a public module removed under `src/` (no path part starting with `_`), or a name removed from a module's
     `__all__`, or the whole `__all__` removed. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
-    which argus-realms imports) adding a public module triggers too. A service's modules have no outside importers (stages talk over HTTP, argus-cortex
+    which argus-realms imports) adding a public module triggers too. Other services' modules have no outside importers (stages talk over HTTP, argus-cortex
     ADR-0002), so adding one is a refactor, not a decision;
   * a "Must never happen" statement removed or reworded: a row of the root CLAUDE.md's "Must never happen" table, or
     of INVARIANTS.md's table, where a repo keeps the rows a check enforces. A new row, a new "Enforced by", or a row

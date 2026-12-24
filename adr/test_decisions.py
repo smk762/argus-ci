@@ -28,6 +28,20 @@ def expect(case: Path) -> tuple[str, list[str]]:
     return verdict, [line.split(": ", 1)[1] for line in lines if line.startswith("trigger: ")]
 
 
+class Docs(unittest.TestCase):
+    def test_readme_does_not_claim_every_service_module_has_no_importers(self):
+        readme = (HERE.parent / "README.md").read_text(encoding="utf-8")
+        self.assertIn("Other services' modules have no outside importers", readme)
+        self.assertNotIn("A service's modules have no outside importers", readme)
+
+    def test_adr_0010_records_the_self_reference_exemption(self):
+        text = (HERE.parent / "docs/adr/0010-pin-third-party-actions-to-commit-shas.md").read_text(encoding="utf-8")
+        self.assertIn("Accepted risk:", text)
+        self.assertIn("smk762/argus-ci", text)
+        self.assertIn("ADR-0011", text)
+        self.assertIn("ADR-0013", text)
+
+
 class FixturePrs(unittest.TestCase):
     def test_each_fixture_pr(self):
         cases = sorted(p for p in CASES.iterdir() if p.is_dir())

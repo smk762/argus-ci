@@ -150,7 +150,7 @@ their changes were checked on `dev`. A PR hits a trigger when it:
 - removes a public module under `src/` (no path part starting with `_`), or removes a name from a module's
   `__all__` or the whole `__all__`. In a library repo, adding a public module counts too: argus-cortex (every stage imports it) and
   argus-atlas (argus-realms imports it) are the library repos (`LIBRARIES`).
-  A service's modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
+  Other services' modules have no outside importers (stages talk over HTTP), so adding one there is a refactor;
 - removes or rewords a "Must never happen" statement in `CLAUDE.md`. A new row, or a change to how a row
   is enforced, isn't a change of mind;
 - adds or removes a repo's row in `SUITE.md`, or changes its Kind or Port column. The description changes on
@@ -279,8 +279,8 @@ finding class and has a positive and a negative fixture, and
 ai-code-auditor scans with the same catalogue, so its findings and CI agree.
 
 It's opt-in. Existing violations are recorded in the repo's `.suite-rules-baseline.json`: CI fails
-on **new** violations only, and on a pull request the baseline may only shrink compared with the base
-branch: no rule's total may grow, so a renamed file or an edited line only needs the baseline regenerated.
+on **new** violations only, and the baseline may only shrink compared with the base branch (on a push, the
+previous commit): no rule's total may grow, so a renamed file or an edited line only needs the baseline regenerated.
 
 ```yaml
 jobs:

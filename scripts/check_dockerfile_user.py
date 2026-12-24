@@ -2,9 +2,11 @@
 """Fail a Dockerfile whose final stage runs as root, or as a named user it never creates.
 
 An external ``FROM`` starts as root: the base image's own USER is not in this file, so it cannot
-be credited, except the official library images in ``_NONROOT_OFFICIAL``. ``postgres`` runs as
-``postgres``; argus-realms ``db/Dockerfile`` is ``FROM postgres:16-bookworm`` with no USER of its
-own. A same-named image on any other registry does not get that credit. ``FROM`` a stage built
+be credited, except the official library images in ``_NONROOT_OFFICIAL``. The official ``postgres``
+image starts as root and its entrypoint drops to ``postgres``; that drop is the allowlist, not a
+claim that the container's first process is unprivileged. argus-realms ``db/Dockerfile`` is
+``FROM postgres:16-bookworm`` with no USER of its own. A same-named image on any other registry
+does not get that credit. ``FROM`` a stage built
 earlier in the same file keeps the user that stage ended with (argus-forge's final stage is
 ``FROM runtime-base``, and runtime-base already did ``USER forge``).
 
@@ -473,10 +475,20 @@ def _shell_parts(body: str) -> list[str]:
     while i < len(body):
         ch = body[i]
         if quote:
+            if ch == "\\" and quote != "'" and i + 1 < len(body):
+                buf.append(ch)
+                buf.append(body[i + 1])
+                i += 2
+                continue
             buf.append(ch)
             if ch == quote:
                 quote = None
             i += 1
+            continue
+        if ch == "\\" and i + 1 < len(body):
+            buf.append(ch)
+            buf.append(body[i + 1])
+            i += 2
             continue
         if ch in "\"'":
             quote = ch

@@ -214,7 +214,12 @@ def _semgrep_available() -> bool:
     return bool(os.environ.get("SEMGREP")) or shutil.which("semgrep") is not None
 
 
-@unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
+def _in_ci() -> bool:
+    return os.environ.get("CI", "").lower() in {"1", "true", "yes"} or bool(os.environ.get("GITHUB_ACTIONS"))
+
+
+# In CI a missing semgrep is a failure, not a skip: a green suite with the oracle skipped would hide misses.
+@unittest.skipUnless(_semgrep_available() or _in_ci(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
 class GeneratorOracle(unittest.TestCase):
     def test_no_missed_flows_and_false_positives_under_the_ceiling(self):
         import json
@@ -270,6 +275,22 @@ class Oracle(unittest.TestCase):
     def test_a_guard_in_an_outer_loop_does_not_check_an_inner_pass(self):
         body = [["loop", "wt", [["guard"], ["loop", "wt", [["use"], ["assign"]]]]]]
         self.assertEqual(self.flows(body), [True])
+
+
+class OracleAvailability(unittest.TestCase):
+    def test_ci_without_semgrep_does_not_skip_the_oracle(self):
+        env = {k: v for k, v in os.environ.items() if k != "SEMGREP"}
+        env["CI"] = "1"
+        env["GITHUB_ACTIONS"] = "true"
+        env["PATH"] = "/nonexistent"
+        proc = subprocess.run(
+            [sys.executable, "-m", "unittest",
+             "test_generator_oracle.GeneratorOracle.test_no_missed_flows_and_false_positives_under_the_ceiling"],
+            cwd=HERE, env=env, capture_output=True, text=True, timeout=60,
+        )
+        combined = (proc.stdout + proc.stderr).lower()
+        self.assertNotEqual(proc.returncode, 0, combined)
+        self.assertNotIn("skipped", combined)
 
 
 if __name__ == "__main__":

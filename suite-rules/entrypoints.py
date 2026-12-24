@@ -421,7 +421,10 @@ def _import_hits(pkg: Package, root: Path, exclude: tuple[str, ...], ignores: li
     hits: list[tuple[str, int, str]] = []
     for dirpath, dirs, files in os.walk(pkg.root):
         rel_dir = Path(dirpath).relative_to(pkg.root)
-        dirs[:] = [name for name in dirs if name not in exclude and name not in _SKIP and name not in stems
+        # Entry-stem directories are skipped only at the package root, matching the
+        # `rel_dir.parts[0] in stems` check below. A nested library dir named `cli` is still walked.
+        prune_stems = stems if not rel_dir.parts else set()
+        dirs[:] = [name for name in dirs if name not in exclude and name not in _SKIP and name not in prune_stems
                    and not name.startswith("_")]
         if rel_dir.parts and (rel_dir.parts[0] in stems or rel_dir.parts[0].startswith("_")):
             continue

@@ -925,6 +925,35 @@ class OracleTest(unittest.TestCase):
             files = ipj._selected_files(root, [], ())
             self.assertEqual(len(files), 1, files)
 
+    def test_containment_guard_does_not_validate_the_trusted_root(self):
+        # `is_within(p, name)` checks `name`, not `p`. Marking `p` validated hid the
+        # earlier unchecked join of `rel` when `p` itself reached a sink.
+        src = (
+            "def f(path, name, rel):\n"
+            "    p = path / rel\n"
+            "    if not is_within(p, name):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+        src_ok = (
+            "def f(root, name):\n"
+            "    if not is_within(root, name):\n"
+            "        raise ValueError\n"
+            "    return (root / name).read_text()\n"
+        )
+        self.assertEqual(ipj.analyze_source(src_ok), [])
+
+    def test_retaint_inside_if_is_not_undone_by_sanitized_restore(self):
+        src = (
+            "def f(root, name, rel, cond):\n"
+            "    name = safe_name(name)\n"
+            "    if cond:\n"
+            "        name = rel\n"
+            "    return (root / name).read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+
 
 if __name__ == "__main__":
     unittest.main()

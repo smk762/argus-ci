@@ -29,6 +29,16 @@ the Release page does not resolve relative ones.
 - Suite rule `admin-fail-open` leaves alone an `if not <token>:` branch that holds only an `if opt_out():` that returns
   and then a `raise`: it is closed by default. The opt-out function's name must hold `insecure` or `opt_out`; the rule
   does not check what it allows.
+- Suite rule `request-path-to-fs` treats filesystem probes and listings (`os.stat`, `os.listdir`, `Path.is_file`,
+  `exists`, …) as sinks. An allow-list membership check must name an allow-list (`ALLOWED`, `allowed_hosts`,
+  `SAFE_NAMES`) or a local literal; `KNOWN` and `SEEN` no longer clear taint.
+- Suite rule `request-url-outbound` keeps taint through helper calls (`taint_assume_safe_functions: false`). An
+  `if url not in cache: raise` guard no longer clears taint unless the container is an allow-list or a local literal.
+- Suite rule `data-path-join` uses the same allow-list constraint on `if x not in C: raise`.
+- `suite-rules.yml` checks that the baseline only shrinks on every event, not only on pull requests: a push compares
+  with the previous commit, and a first push, schedule or manual run with the merge base with the default branch.
+- `suite-rules.yml` fails when a change deletes `.suite-prompts-allowlist.txt`, and when the prompt check meets a Python
+  file it cannot parse, instead of passing.
 - The ADR `decisions` check asks for a decision when a module's whole `__all__` is removed.
 - Suite rule `inter-path-join`: a check inside a `try` body (`if not inside(p): raise`, `safe_name(name)`) no longer
   holds in an `except` block, or after the `try` when a handler falls through (`except ValueError: pass`).

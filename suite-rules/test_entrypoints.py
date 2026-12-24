@@ -291,6 +291,20 @@ class Imports(unittest.TestCase):
         self.assertTrue(entrypoints._selected("pkg/mod.py", ["./a/../pkg"]))
         self.assertFalse(entrypoints._selected("pkg/mod.py", ["../outside/pkg"]))
 
+    def test_a_nested_library_directory_named_like_an_entry_stem_is_still_scanned(self):
+        hits = _repo({
+            "src/widget/__init__.py": "",
+            "src/widget/lib.py": "VALUE = 1\n",
+            "src/widget/cli.py": "",
+            "src/widget/server.py": "app = 1\n",
+            "src/widget/core/__init__.py": "",
+            "src/widget/core/cli/__init__.py": "",
+            "src/widget/core/cli/mod.py": "from widget.cli import main\n",
+            ".importlinter": _contract(
+                "widget.lib\n            widget.core", "widget.cli\n            widget.server"),
+        })
+        self.assertTrue(any(rel.endswith("core/cli/mod.py") for rel, _detail in hits), hits)
+
 
 if __name__ == "__main__":
     unittest.main()

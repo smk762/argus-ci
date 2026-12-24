@@ -208,6 +208,90 @@ class SuiteRulesBaseline(unittest.TestCase):
             self.assertIn("does not resolve", r.stdout)
             self.assertNotIn("BASE_BASELINE", env)
 
+    def test_a_push_compares_against_the_previous_commit(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+            g("init", "-q", "-b", "dev")
+            (repo / ".suite-rules-baseline.json").write_text('{"entries": []}\n', encoding="utf-8")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "base")
+            before = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True,
+                                    capture_output=True, text=True).stdout.strip()
+            env_file = root / "github_env"
+            env_file.write_text("", encoding="utf-8")
+            env = {**os.environ, "BASE_REF": "", "EVENT_BEFORE": before, "DEFAULT_BRANCH": "dev",
+                   "RUNNER_TEMP": str(root), "GITHUB_ENV": str(env_file)}
+            r = subprocess.run(["bash", "-e", "-c", self.step()], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+            self.assertIn("BASE_BASELINE=", env_file.read_text(encoding="utf-8"))
+
+    def test_a_force_push_and_a_run_on_an_older_ref_find_their_base(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            up, repo, env_file = root / "up", root / "repo", root / "github_env"
+            up.mkdir()
+
+            def g(cwd, *a):
+                return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(entries):
+                (up / ".suite-rules-baseline.json").write_text(f'{{"entries": [{entries}]}}\n', encoding="utf-8")
+                g(up, "add", ".")
+                g(up, "commit", "-q", "-m", "c")
+                return g(up, "rev-parse", "HEAD")
+
+            def run(before):
+                env_file.write_text("", encoding="utf-8")
+                env = {**os.environ, "BASE_REF": "", "EVENT_BEFORE": before, "DEFAULT_BRANCH": "dev",
+                       "RUNNER_TEMP": str(root), "GITHUB_ENV": str(env_file)}
+                r = subprocess.run(["bash", "-e", "-c", self.step()], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                return (root / "base-baseline.json").read_text(encoding="utf-8")
+
+            g(up, "init", "-q", "-b", "dev")
+            g(up, "config", "uploadpack.allowAnySHA1InWant", "true")
+            older = commit("1, 2")
+            replaced = commit("3")
+            g(up, "reset", "-q", "--hard", older)
+            commit("1")
+            # file:// so the clone holds only what the branches reach, as actions/checkout's does.
+            g(root, "clone", "-q", up.as_uri(), str(repo))
+            self.assertIn("[3]", run(replaced))
+            # A manual run on the older commit is held to that commit, not to the smaller baseline on dev's tip.
+            g(repo, "checkout", "-q", older)
+            self.assertIn("[1, 2]", run(""))
+
+    def test_deleting_the_prompt_allowlist_fails_when_the_base_has_it(self):
+        import tempfile
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules.yml").read_text(encoding="utf-8"))
+        step = next(s for s in wf["jobs"]["suite-rules"]["steps"] if s.get("name") == "Test prompts")["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo = root / "repo"
+            repo.mkdir()
+            g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+            g("init", "-q", "-b", "dev")
+            (repo / ".suite-prompts-allowlist.txt").write_text("# empty\n", encoding="utf-8")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "allow")
+            g("update-ref", "refs/remotes/origin/dev", "HEAD")
+            (repo / ".suite-prompts-allowlist.txt").unlink()
+            env = {**os.environ, "BASE_REF": "dev", "EVENT_BEFORE": "", "DEFAULT_BRANCH": "dev",
+                   "RUNNER_TEMP": str(root)}
+            r = subprocess.run(["bash", "-e", "-c", step], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("missing here", r.stdout)
+
+    def test_generated_rules_drift_check_sees_untracked_files(self):
+        text = (self.ROOT / ".github/workflows/suite-rules-self-test.yml").read_text(encoding="utf-8")
+        self.assertIn("git add -N suite-rules/semgrep/", text)
+
 
 class ReleaseNotes(unittest.TestCase):
     """release-tag.yml: a verified tag gets a GitHub Release whose notes are its CHANGELOG.md section."""

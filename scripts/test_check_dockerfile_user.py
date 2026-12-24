@@ -395,6 +395,24 @@ class PastMistakes(unittest.TestCase):
         self.assertEqual(_shell_c_script(["bash", "--rcfile", "/dev/null", "-lc", "id"]), "id")
         self.assertIsNone(_shell_c_script(["bash", "--norc", "script.sh"]))
 
+    def test_expand_default_and_alternate_words_recursively(self):
+        from check_dockerfile_user import _expand
+
+        self.assertEqual(_expand("${A:-$B}", {"B": "app"}), ("app", None))
+        self.assertEqual(_expand("${A:-$B}", {}), ("", "B"))
+        self.assertEqual(_expand('${A:-"app"}', {}), ("app", None))
+        self.assertEqual(_expand("${A:+$B}", {"A": "1", "B": "app"}), ("app", None))
+        self.assertEqual(_expand("${A:+$B}", {"A": ""}), ("", None))
+        df = (
+            "FROM python:3.12-slim\n"
+            "ARG FALLBACK=app\n"
+            "ARG CUSTOM\n"
+            "RUN useradd app\n"
+            "USER ${CUSTOM:-$FALLBACK}\n"
+        )
+        self.assertEqual(final_user(df)[0], "app")
+        self.assertEqual(problems_text(df, "D"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

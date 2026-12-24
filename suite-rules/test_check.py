@@ -302,12 +302,40 @@ class Catalogue(unittest.TestCase):
     def test_bad_catalogue_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "c.toml"
-            p.write_text('[[rules]]\nid = "a"\nclass = "c"\ntool = "ruff"\nmessage = "m"\n')
-            with self.assertRaises(ValueError):
+            p.write_text('[[rules]]\nid = "a"\nclass = "c"\ntool = "ruff"\nkind = "guard"\nmessage = "m"\n')
+            with self.assertRaisesRegex(ValueError, "needs codes"):
                 check.load_rules(p)  # a ruff rule without codes
             p.write_text('[[rules]]\nid = "a"\nclass = "c"\ntool = "ruff"\ncodes = ["S1"]\nkind = "vibes"\nmessage = "m"\n')
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "kind must be"):
                 check.load_rules(p)
+
+    def test_run_ruff_emits_hits_for_all_rules_claiming_same_code(self):
+        import subprocess
+        r1 = check.Rule("rule-one", "c1", "ruff", "MEDIUM", "m1", codes=("S108",))
+        r2 = check.Rule("rule-two", "c2", "ruff", "MEDIUM", "m2", codes=("S108",))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "a.py").write_text('p = "/tmp/x"\n')
+            fake = subprocess.CompletedProcess(
+                ["ruff"], 0,
+                stdout=json.dumps([{"code": "S108", "filename": str(root / "a.py"), "location": {"row": 1}, "message": "tmp"}]),
+                stderr="",
+            )
+            with mock.patch.object(check.subprocess, "run", return_value=fake):
+                hits = check.run_ruff([r1, r2], root, [])
+        self.assertEqual([h.rule for h in hits], ["rule-one", "rule-two"])
+
+    def test_walk_raises_on_unreadable_directory(self):
+        err = PermissionError(13, "Permission denied", "/tmp/unreadable")
+
+        def fake_walk(top, *, onerror=None, **kwargs):
+            if onerror is not None:
+                onerror(err)
+            return iter(())
+
+        with mock.patch.object(check.os, "walk", side_effect=fake_walk):
+            with self.assertRaises(PermissionError):
+                check._walk(Path("/tmp"))
 
 
 class Fixtures(unittest.TestCase):
@@ -395,8 +423,13 @@ class Generate(unittest.TestCase):
             self.assertTrue(raising.match(name), name)
         for name in ("fetch_or_404", "load_or_404", "download_or_404", "client.fetch_or_404", "or_404", "forget_or_404"):
             self.assertFalse(raising.match(name), name)
-        for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root"):
+        for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root", "is_domain_valid",
+                     "is_url_safe", "obj.is_safe_url"):
             self.assertTrue(predicate.match(name), name)
+        for name in ("is_unsafe", "is_invalid", "is_disallowed", "is_unpermitted", "is_not_safe",
+                     "is_not_allowed", "obj.is_unsafe_url", "host_not_allowed", "deny_allowed",
+                     "block_list_allowed", "disallowed_permitted"):
+            self.assertFalse(predicate.match(name), name)
 
     def test_allowlist_name_rejects_denylist_containers(self):
         import re
@@ -600,6 +633,18 @@ class Generate(unittest.TestCase):
 
         self.assertEqual(args('"{scheme}://{}/x"'), [0])
         self.assertEqual(args('"https://{sub}.{}.{}/x"'), [0, 1])
+
+    def test_nested_format_specs_in_authority_are_matched(self):
+        import re
+
+        def args(s):
+            return [i for i in range(_generate._HOLES) if re.match(_generate._unpinned_format(i), s)]
+
+        self.assertEqual(args('"{0:{w}}/users/{1}"'), [0])
+        self.assertEqual(args('"{0:>{width}}://{1}/x"'), [0, 1])
+        self.assertEqual(args('"{:{w}}://{}/x"'), [0, 1])
+        self.assertEqual(args('"{scheme:{w}}://{}/x"'), [0])
+        self.assertEqual(args('"https://api.example.com/{0:{w}}"'), [])
 
 
     def test_a_keyword_that_fills_the_host_is_a_sink(self):

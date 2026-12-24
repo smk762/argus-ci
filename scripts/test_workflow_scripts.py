@@ -146,7 +146,8 @@ class Codeowners(unittest.TestCase):
     def test_the_gate_and_the_workflows_have_an_owner(self):
         text = (Path(__file__).resolve().parent.parent / ".github/CODEOWNERS").read_text(encoding="utf-8")
         owned = {line.split()[0]: line.split()[1:] for line in text.splitlines() if line.strip() and line[0] != "#"}
-        for path in ("/.github/", "/.github/CODEOWNERS", "/AGENTS.md", "/CLAUDE.md"):
+        for path in ("/.github/", "/.github/CODEOWNERS", "/AGENTS.md", "/CLAUDE.md",
+                     "/.bolt/", "/scripts/", "/adr/", "/typecheck/", "/INVARIANTS.md"):
             self.assertTrue(owned.get(path), path)
 
 

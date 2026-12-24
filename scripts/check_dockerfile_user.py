@@ -148,9 +148,17 @@ def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
         value = scope.get(name)
         modifier, alt = m.group(2), m.group(3) or ""
         if modifier == ":-":
-            out.append(value if value else alt)
+            if value:
+                out.append(value)
+            else:
+                alt_val, alt_missing = _expand(alt, scope)
+                out.append(alt_val)
+                unresolved = unresolved or alt_missing
         elif modifier == ":+":
-            out.append(alt if value else "")
+            if value:
+                alt_val, alt_missing = _expand(alt, scope)
+                out.append(alt_val)
+                unresolved = unresolved or alt_missing
         elif value is None:
             unresolved = unresolved or name
         else:

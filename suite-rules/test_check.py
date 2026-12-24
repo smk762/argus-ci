@@ -302,12 +302,40 @@ class Catalogue(unittest.TestCase):
     def test_bad_catalogue_is_refused(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "c.toml"
-            p.write_text('[[rules]]\nid = "a"\nclass = "c"\ntool = "ruff"\nmessage = "m"\n')
-            with self.assertRaises(ValueError):
+            p.write_text('[[rules]]\nid = "a"\nclass = "c"\ntool = "ruff"\nkind = "guard"\nmessage = "m"\n')
+            with self.assertRaisesRegex(ValueError, "needs codes"):
                 check.load_rules(p)  # a ruff rule without codes
             p.write_text('[[rules]]\nid = "a"\nclass = "c"\ntool = "ruff"\ncodes = ["S1"]\nkind = "vibes"\nmessage = "m"\n')
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "kind must be"):
                 check.load_rules(p)
+
+    def test_run_ruff_emits_hits_for_all_rules_claiming_same_code(self):
+        import subprocess
+        r1 = check.Rule("rule-one", "c1", "ruff", "MEDIUM", "m1", codes=("S108",))
+        r2 = check.Rule("rule-two", "c2", "ruff", "MEDIUM", "m2", codes=("S108",))
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "a.py").write_text('p = "/tmp/x"\n')
+            fake = subprocess.CompletedProcess(
+                ["ruff"], 0,
+                stdout=json.dumps([{"code": "S108", "filename": str(root / "a.py"), "location": {"row": 1}, "message": "tmp"}]),
+                stderr="",
+            )
+            with mock.patch.object(check.subprocess, "run", return_value=fake):
+                hits = check.run_ruff([r1, r2], root, [])
+        self.assertEqual([h.rule for h in hits], ["rule-one", "rule-two"])
+
+    def test_walk_raises_on_unreadable_directory(self):
+        err = PermissionError(13, "Permission denied", "/tmp/unreadable")
+
+        def fake_walk(top, *, onerror=None, **kwargs):
+            if onerror is not None:
+                onerror(err)
+            return iter(())
+
+        with mock.patch.object(check.os, "walk", side_effect=fake_walk):
+            with self.assertRaises(PermissionError):
+                check._walk(Path("/tmp"))
 
 
 class Fixtures(unittest.TestCase):

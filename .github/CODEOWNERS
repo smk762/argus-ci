@@ -8,3 +8,9 @@
 # The review gate itself, and the workflows and actions every consumer runs.
 /.github/ @smk762
 /.github/CODEOWNERS @smk762
+# The release signers and pins, the code that runs in consumers' CI, and the list of what enforces each rule.
+/.bolt/ @smk762
+/scripts/ @smk762
+/adr/ @smk762
+/typecheck/ @smk762
+/INVARIANTS.md @smk762

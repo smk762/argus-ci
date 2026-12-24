@@ -62,18 +62,23 @@ jobs:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         # Only a baseline absent from a base that resolves is first adoption. Any other git error fails the step:
         # skipping the ratchet would let the baseline grow whenever the lookup broke. Push events compare against
-        # the previous commit (`github.event.before`); a missing or zero before-SHA falls back to the default branch.
+        # the previous commit (`github.event.before`); a missing or zero before-SHA (a first push, a schedule, a manual
+        # run) falls back to where this commit left the default branch.
         run: |
           set -eu
           if [ -n "${BASE_REF:-}" ]; then
             base="origin/$BASE_REF"
           elif [ -n "${EVENT_BEFORE:-}" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
             base="$EVENT_BEFORE"
+            # A force push leaves the previous commit on no branch, so the checkout did not fetch it.
+            git cat-file -e "$base^{commit}" 2> /dev/null || git fetch --quiet --no-tags origin "$base" || true
           else
-            base="origin/${DEFAULT_BRANCH:-dev}"
+            # The point this commit left the default branch, not its tip: a run on an older ref (`main`, a tag) must
+            # not be held to what landed since.
+            base="$(git merge-base HEAD "origin/${DEFAULT_BRANCH:-dev}" || true)"
           fi
           if ! git rev-parse --verify --quiet "$base^{commit}" > /dev/null; then
-            echo "::error::$base does not resolve; the baseline ratchet needs the base branch"
+            echo "::error::${base:-the default branch} does not resolve; the baseline ratchet needs the base branch"
             exit 1
           fi
           if git cat-file -e "$base:.suite-rules-baseline.json" 2> /dev/null; then
@@ -102,8 +107,12 @@ jobs:
             base="origin/$BASE_REF"
           elif [ -n "${EVENT_BEFORE:-}" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
             base="$EVENT_BEFORE"
+            # A force push leaves the previous commit on no branch, so the checkout did not fetch it.
+            git cat-file -e "$base^{commit}" 2> /dev/null || git fetch --quiet --no-tags origin "$base" || true
           else
-            base="origin/${DEFAULT_BRANCH:-dev}"
+            # The point this commit left the default branch, not its tip: a run on an older ref (`main`, a tag) must
+            # not be held to what landed since.
+            base="$(git merge-base HEAD "origin/${DEFAULT_BRANCH:-dev}" || true)"
           fi
           if git rev-parse --verify --quiet "$base^{commit}" > /dev/null && git cat-file -e "$base:.suite-prompts-allowlist.txt" 2> /dev/null; then
             if [ ! -f .suite-prompts-allowlist.txt ]; then

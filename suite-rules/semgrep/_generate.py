@@ -158,9 +158,13 @@ _NORMALISED = "\n          - metavariable-regex:\n              metavariable: $N
 # What `C` in `if X in C:` must look like for its body to count as checked: a name that says it is an
 # allow-list (`ALLOWED`, `allowed_hosts`, `permitted`, `SAFE_NAMES`), or a literal container. A cache, a
 # `seen` set, `KNOWN`, or a list loaded at runtime holds whatever was put in it.
+# The deny words count from the start of a word of the name, so `allowed_accounts` (`un`) and `allowed_discs` (`dis`) are
+# allow-lists, while `KNOWN_UNSAFE` and `hosts_disallowed` are not.
+_DENY_NAME = (r"(?!(?:\w*_)?(?i:den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)"
+              r"|dis(?:allow|permit)|un(?:allow|permit|safe)))")
 ALLOWLIST_NAME = (
-    r"^(?:(?:.*\.)?(?!(?:DIS|DENY|BLOCK|FORBID|BAN|REJECT|UN)[A-Z0-9_]*)[A-Z0-9_]*(?i:ALLOW|PERMIT|SAFE)[A-Z0-9_]*"
-    r"|(?:.*\.)?(?!\w*(?i:deny|block|forbid|ban|reject|dis|un))(?:[a-z0-9_]+_)?(?i:allow|permit|safe)\w*"
+    r"^(?:(?:.*\.)?" + _DENY_NAME + r"(?:[A-Z0-9_]*(?i:ALLOW|PERMIT|SAFE)[A-Z0-9_]*"
+    r"|(?:[a-z0-9_]+_)?(?i:allow|permit|safe)\w*)"
     r"|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$"
 )
 
@@ -321,7 +325,22 @@ _NAMED_VALIDATORS = """      # A validator call that raises on a bad value clear
               metavariable: $F
               regex: """ + RAISING_VALIDATOR + "\n" + "\n".join(
     f"          - pattern-not: {c}(...)" for c in WERKZEUG_SAFE_JOIN) + """
-          - focus-metavariable: $X"""
+          - focus-metavariable: $X
+      # What a captured call returns is checked too: `target = validate_url(url)`, `node = get_or_404(id)`. Without
+      # taint_assume_safe_functions the argument's taint would reach it. Not when an argument makes a call other than
+      # str(): a sink there (`body = validate_response(requests.get(url))`) runs before the check, and would be cleared too.
+      - patterns:
+          - pattern: $F($...ARGS)
+          - pattern-either:
+              - pattern-inside: $Y = $F(...)
+              - pattern-inside: '$Y: $T = $F(...)'
+          - metavariable-regex:
+              metavariable: $...ARGS
+              regex: '^(?![\\s\\S]*(?<!\\w)(?!str\\()\\w+\\s*\\()'
+          - metavariable-regex:
+              metavariable: $F
+              regex: """ + RAISING_VALIDATOR + "\n" + "\n".join(
+    f"          - pattern-not: {c}(...)" for c in WERKZEUG_SAFE_JOIN)
 
 # The path rules' validators: argus_cortex.fs's own functions, resolved through the imports (`from argus_cortex.fs
 # import safe_join`, `from argus_cortex import fs`, an alias). They raise PathRefused on a value outside the root, so it
@@ -418,6 +437,21 @@ _WITHIN_BODY = f"""      # The body of `if is_within(root, p):`, when the if has
               - pattern-inside: $X.resolve(...).is_relative_to(...) and ...
               - pattern-inside: not {_FS}.is_within(..., $X) or ...
               - pattern-inside: {_FS}.is_within(..., $X) and ...
+              - pattern-inside: $X.resolve(...).parent != $B or ...
+              - pattern-inside: $B != $X.resolve(...).parent or ...
+              - pattern-inside: $X.resolve(...).parent == $B and ...
+              - pattern-inside: $B == $X.resolve(...).parent and ...
+          - pattern: $X
+      # The same on a path resolved when it was assigned:
+      # `p = (root / X).resolve()`, `if not p.is_relative_to(root) or not p.is_file(): raise`.
+      - patterns:
+          - pattern-either:
+              - pattern-inside: not $X.is_relative_to(...) or ...
+              - pattern-inside: $X.is_relative_to(...) and ...
+              - pattern-inside: $X.parent != $B or ...
+              - pattern-inside: $B != $X.parent or ...
+              - pattern-inside: $X.parent == $B and ...
+              - pattern-inside: $B == $X.parent and ...{_RESOLVED}
           - pattern: $X"""
 
 

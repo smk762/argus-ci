@@ -128,6 +128,23 @@ def parent(name: str):
     return FileResponse(path)
 
 
+@app.get("/parent-and-file/{name}")
+def parent_and_file(name: str):
+    # `or` runs is_file() only on a path the containment check passed.
+    path = RECORDINGS / name
+    if path.resolve().parent != RECORDINGS.resolve() or not path.is_file():
+        raise HTTPException(404)
+    return FileResponse(path)
+
+
+@app.get("/resolved-and-file/{name}")
+def resolved_and_file(name: str):
+    p = (RECORDINGS / name).resolve()
+    if not p.is_relative_to(RECORDINGS) or not p.is_file():
+        raise HTTPException(404)
+    return FileResponse(p)
+
+
 @app.get("/manifest/{name}")
 def manifest_file(name: str):
     images = {"plate.png": 1, "depth.png": 2}

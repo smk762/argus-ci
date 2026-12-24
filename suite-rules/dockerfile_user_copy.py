@@ -149,9 +149,9 @@ def _blank_string(chars: list[str], i: int, py: bool) -> int:
                     if chars[k] not in ("\n", "\r"):
                         chars[k] = " "
             return i + 1
-        if not triple and chars[i] == "\n":
+        if not triple and quote != "`" and chars[i] == "\n":
             # A single-line string ends at the newline even when the quote never closed, so one
-            # unmatched quote cannot swallow the rest of the file.
+            # unmatched quote cannot swallow the rest of the file. A JS template literal spans lines.
             return i + 1
         i += 1
     return i

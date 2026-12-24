@@ -229,6 +229,44 @@ class SuiteRulesBaseline(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
             self.assertIn("BASE_BASELINE=", env_file.read_text(encoding="utf-8"))
 
+    def test_a_force_push_and_a_run_on_an_older_ref_find_their_base(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            up, repo, env_file = root / "up", root / "repo", root / "github_env"
+            up.mkdir()
+
+            def g(cwd, *a):
+                return subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *a],
+                                      check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit(entries):
+                (up / ".suite-rules-baseline.json").write_text(f'{{"entries": [{entries}]}}\n', encoding="utf-8")
+                g(up, "add", ".")
+                g(up, "commit", "-q", "-m", "c")
+                return g(up, "rev-parse", "HEAD")
+
+            def run(before):
+                env_file.write_text("", encoding="utf-8")
+                env = {**os.environ, "BASE_REF": "", "EVENT_BEFORE": before, "DEFAULT_BRANCH": "dev",
+                       "RUNNER_TEMP": str(root), "GITHUB_ENV": str(env_file)}
+                r = subprocess.run(["bash", "-e", "-c", self.step()], cwd=repo, env=env, capture_output=True, text=True)
+                self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+                return (root / "base-baseline.json").read_text(encoding="utf-8")
+
+            g(up, "init", "-q", "-b", "dev")
+            g(up, "config", "uploadpack.allowAnySHA1InWant", "true")
+            older = commit("1, 2")
+            replaced = commit("3")
+            g(up, "reset", "-q", "--hard", older)
+            commit("1")
+            # file:// so the clone holds only what the branches reach, as actions/checkout's does.
+            g(root, "clone", "-q", up.as_uri(), str(repo))
+            self.assertIn("[3]", run(replaced))
+            # A manual run on the older commit is held to that commit, not to the smaller baseline on dev's tip.
+            g(repo, "checkout", "-q", older)
+            self.assertIn("[1, 2]", run(""))
+
     def test_deleting_the_prompt_allowlist_fails_when_the_base_has_it(self):
         import tempfile
         wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules.yml").read_text(encoding="utf-8"))

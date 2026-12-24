@@ -204,6 +204,24 @@ rules:
           - pattern-not: flask.safe_join(...)
           - pattern-not: flask.helpers.safe_join(...)
           - focus-metavariable: $X
+      # What a captured call returns is checked too: `target = validate_url(url)`, `node = get_or_404(id)`. Without
+      # taint_assume_safe_functions the argument's taint would reach it. Not when an argument makes a call other than
+      # str(): a sink there (`body = validate_response(requests.get(url))`) runs before the check, and would be cleared too.
+      - patterns:
+          - pattern: $F($...ARGS)
+          - pattern-either:
+              - pattern-inside: $Y = $F(...)
+              - pattern-inside: '$Y: $T = $F(...)'
+          - metavariable-regex:
+              metavariable: $...ARGS
+              regex: '^(?![\s\S]*(?<!\w)(?!str\()\w+\s*\()'
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|resolve_under\w*|(get|find|lookup)(_\w+)?_or_404|(first|one)_or_404)$
+          - pattern-not: werkzeug.utils.safe_join(...)
+          - pattern-not: werkzeug.security.safe_join(...)
+          - pattern-not: flask.safe_join(...)
+          - pattern-not: flask.helpers.safe_join(...)
       # relative_to raises ValueError when the resolved path is outside the root.
       - by-side-effect: true
         patterns:
@@ -3570,7 +3588,7 @@ rules:
                         ...
           - metavariable-regex:
               metavariable: $C
-              regex: '^(?:(?:.*\.)?(?!(?:DIS|DENY|BLOCK|FORBID|BAN|REJECT|UN)[A-Z0-9_]*)[A-Z0-9_]*(?i:ALLOW|PERMIT|SAFE)[A-Z0-9_]*|(?:.*\.)?(?!\w*(?i:deny|block|forbid|ban|reject|dis|un))(?:[a-z0-9_]+_)?(?i:allow|permit|safe)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
+              regex: '^(?:(?:.*\.)?(?!(?:\w*_)?(?i:den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)|dis(?:allow|permit)|un(?:allow|permit|safe)))(?:[A-Z0-9_]*(?i:ALLOW|PERMIT|SAFE)[A-Z0-9_]*|(?:[a-z0-9_]+_)?(?i:allow|permit|safe)\w*)|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
           - pattern: $X
       # The same guard when `$C` is a function's own non-empty literal, not reassigned since.
       - patterns:
@@ -4881,7 +4899,7 @@ rules:
                     comparison: str($X) == str($Z)
           - metavariable-regex:
               metavariable: $C
-              regex: '^(?:(?:.*\.)?(?!(?:DIS|DENY|BLOCK|FORBID|BAN|REJECT|UN)[A-Z0-9_]*)[A-Z0-9_]*(?i:ALLOW|PERMIT|SAFE)[A-Z0-9_]*|(?:.*\.)?(?!\w*(?i:deny|block|forbid|ban|reject|dis|un))(?:[a-z0-9_]+_)?(?i:allow|permit|safe)\w*|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
+              regex: '^(?:(?:.*\.)?(?!(?:\w*_)?(?i:den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)|dis(?:allow|permit)|un(?:allow|permit|safe)))(?:[A-Z0-9_]*(?i:ALLOW|PERMIT|SAFE)[A-Z0-9_]*|(?:[a-z0-9_]+_)?(?i:allow|permit|safe)\w*)|[\[\{\(][\s\S]*|(?:frozenset|set|tuple)\([\s\S]*)$'
           - pattern: $X
       # The same, when the container is a function's own non-empty literal, not reassigned since.
       - patterns:

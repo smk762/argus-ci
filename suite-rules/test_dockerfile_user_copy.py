@@ -99,6 +99,13 @@ class Walk(unittest.TestCase):
         hits = dockerfile_user_copy._line_hits(unsilenced, ".py", "dockerfile-user-copy")
         self.assertEqual([line for line, _sig in hits], [3])
 
+    def test_a_template_literal_spans_lines(self):
+        # `dist/*` inside the literal is not a comment that hides the copy below it.
+        text = ('const df = `FROM alpine\nCOPY dist/* /app/\nRUN [ "$1" == "@" ]\n`;\n'
+                'const f = (l) => l === "@";\n').replace("@", "USER")
+        hits = dockerfile_user_copy._line_hits(text, ".ts", "dockerfile-user-copy")
+        self.assertEqual([line for line, _sig in hits], [5])
+
     def test_an_unclosed_quote_does_not_hide_a_later_parser_copy(self):
         # An unmatched quote used to run until a later quote. If that span held FROM and a
         # newline it was treated as a Dockerfile fixture and blanked, hiding the parser copy.

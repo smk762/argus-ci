@@ -402,9 +402,10 @@ class Generate(unittest.TestCase):
         import re
         rx = re.compile(_generate.ALLOWLIST_NAME)
         for bad in ("DISALLOWED", "DENY_ALLOW_LIST", "BLOCKED", "FORBIDDEN_HOSTS", "disallowed_hosts", "unpermitted",
-                    "KNOWN", "SEEN", "CACHE"):
+                    "KNOWN", "SEEN", "CACHE", "KNOWN_UNSAFE", "HOSTS_DISALLOWED", "unsafe_names", "block_list_allowed"):
             self.assertIsNone(rx.match(bad), bad)
-        for good in ("ALLOWED", "ALLOWED_HOSTS", "allowed_hosts", "permitted", "settings.ALLOWED_HOSTS"):
+        for good in ("ALLOWED", "ALLOWED_HOSTS", "allowed_hosts", "permitted", "settings.ALLOWED_HOSTS",
+                     "allowed_accounts", "allowed_functions", "allowed_discs"):
             self.assertIsNotNone(rx.match(good), good)
 
     def test_no_sanitizer_clears_a_value_without_a_check(self):

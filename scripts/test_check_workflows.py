@@ -1,7 +1,10 @@
 """Unit tests for the workflow checks (stdlib unittest)."""
 import io
+import os
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -132,12 +135,6 @@ class PythonCi(unittest.TestCase):
 
 class DocsCheck(unittest.TestCase):
     def test_allow_pattern_applies_per_finding_and_never_skips_denylist(self):
-        import os
-        import subprocess
-        import sys
-        import tempfile
-        import textwrap
-
         wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/docs-check.yml").read_text())
         step = next(s for s in wf["jobs"]["hygiene"]["steps"] if s.get("name") == "Scan published docs")
         run_src = step["run"]
@@ -162,6 +159,22 @@ class DocsCheck(unittest.TestCase):
             res_deny = subprocess.run([sys.executable, "-c", script, str(lst)], cwd=tmp, env=env_deny, capture_output=True, text=True)
             self.assertEqual(res_deny.returncode, 1)
             self.assertIn("private term: (denylisted)", res_deny.stdout)
+
+    def test_an_unset_denylist_is_said_out_loud(self):
+        # A fork's pull request gets no secret: the denylist can't run there, and the run has to show that.
+        wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/docs-check.yml").read_text())
+        step = next(s for s in wf["jobs"]["hygiene"]["steps"] if s.get("name") == "Scan published docs")
+        script = textwrap.dedent(step["run"].split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0])
+        with tempfile.TemporaryDirectory() as tmp:
+            lst = Path(tmp, "docs.lst")
+            lst.write_bytes(b"README.md\0")
+            Path(tmp, "README.md").write_text("clean\n", encoding="utf-8")
+            for denylist, warned in (("", True), (" \n", True), ("secretword", False)):
+                with self.subTest(denylist=denylist):
+                    r = subprocess.run([sys.executable, "-c", script, str(lst)], cwd=tmp, capture_output=True, text=True,
+                                       env={**os.environ, "ALLOW": "", "DENYLIST": denylist})
+                    self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                    self.assertEqual("::warning::docs-check: denylist secret is unset" in r.stdout, warned, r.stdout)
 
 
 class ScriptInjection(unittest.TestCase):

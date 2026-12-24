@@ -640,6 +640,52 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(ipj.analyze_source(silent_lit), [])
         self.assertEqual([h.line for h in ipj.analyze_source(still_fires)], [2])
 
+    def test_comprehension_target_shadows_an_outer_join_when_the_iterable_is_tainted(self):
+        # `p` in the element is a loop element of `files`, not the join on line 3.
+        returned = (
+            "import os\n"
+            "def file_paths(base, name, files):\n"
+            "    p = os.path.join(base, name)\n"
+            "    return [p / 'INDEX.json' for p in files]\n"
+        )
+        sink = (
+            "import os\n"
+            "def f(root, name, files):\n"
+            "    p = os.path.join(root, name)\n"
+            "    return [open(p) for p in files]\n"
+        )
+        self.assertEqual(ipj.analyze_source(returned), [])
+        self.assertEqual(ipj.analyze_source(sink), [])
+        # A target of another name leaves the outer join in reach.
+        self.assertEqual([h.line for h in ipj.analyze_source(returned.replace("for p in", "for _ in"))], [3])
+        self.assertEqual([h.line for h in ipj.analyze_source(sink.replace("for p in", "for _ in"))], [3])
+
+    def test_a_check_in_a_try_body_does_not_hold_where_a_handler_falls_through(self):
+        head = (
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    try:\n"
+            "        if not inside(p):\n"
+            "            raise ValueError(p)\n"
+        )
+        swallowed = head + "    except ValueError:\n        pass\n    open(p)\n"
+        reraised = head + "    except ValueError:\n        raise\n    open(p)\n"
+        in_handler = head + "    except ValueError:\n        open(p)\n        raise\n"
+        in_else = head + "    except ValueError:\n        pass\n    else:\n        open(p)\n"
+        statement = (
+            "def f(root, name):\n"
+            "    try:\n"
+            "        safe_name(name)\n"
+            "    except ValueError:\n"
+            "        log('bad name')\n"
+            "    open(root / name)\n"
+        )
+        self.assertEqual([h.line for h in ipj.analyze_source(swallowed)], [2])
+        self.assertEqual([h.line for h in ipj.analyze_source(in_handler)], [2])
+        self.assertEqual([h.line for h in ipj.analyze_source(statement)], [6])
+        self.assertEqual(ipj.analyze_source(reraised), [])
+        self.assertEqual(ipj.analyze_source(in_else), [])
+
     def test_passthru_function_tracks_keyword_arguments(self):
         src_kw = (
             "def pick(base, name):\n"

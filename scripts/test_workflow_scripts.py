@@ -127,13 +127,20 @@ class DecisionsBody(unittest.TestCase):
                    "BASE_REF": "dev", "EVENT_BODY": "as opened"}
             env = {k: v for k, v in env.items() if k not in ("GH_TOKEN", "GITHUB_TOKEN")}  # the host's own
             out = err = ""
+            injected = 0
             for step in steps:
-                token = {k: "the-token" for k, v in (step.get("env") or {}).items() if "github.token" in str(v)}
+                token = {
+                    k: "the-token"
+                    for k, v in (step.get("env") or {}).items()
+                    if any(tok in str(v).lower() for tok in ("github.token", "github_token"))
+                }
+                injected += len(token)
                 r = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp, env={**env, **token},
                                    capture_output=True, text=True)
                 out, err = out + r.stdout, err + r.stderr
                 if r.returncode:
                     break
+            self.assertGreater(injected, 0, "expected at least one step to receive the job token")
             r = subprocess.CompletedProcess(r.args, r.returncode, out, err)
             return r, (root / "pr-body.md").read_text(encoding="utf-8")
 

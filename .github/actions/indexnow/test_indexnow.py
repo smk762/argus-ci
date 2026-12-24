@@ -262,10 +262,13 @@ class Key(unittest.TestCase):
             )
             self.assertEqual(res_empty.returncode, 0, res_empty.stdout + res_empty.stderr)
             self.assertIn("count=0", gh_out.read_text(encoding="utf-8").splitlines())
+        steps = re.split(r"(?m)^    - ", raw)[1:]
         for step_id in ("sent", "submit"):
-            sm = re.search(rf"-\s*if:\s*(.*)\n(?:.*\n){{0,6}}?\s*id:\s*{step_id}\b", raw)
-            self.assertIsNotNone(sm, f"step {step_id} not found")
-            self.assertIn("steps.urls.outputs.count != '0'", sm.group(1))
+            step = next((s for s in steps if re.search(rf"(?m)^\s*id:\s*{step_id}\b", s)), None)
+            self.assertIsNotNone(step, f"step {step_id} not found")
+            im = re.search(r"(?m)^(?:      )?if:\s*(.*)$", step)
+            self.assertIsNotNone(im, f"step {step_id} has no if:")
+            self.assertIn("steps.urls.outputs.count != '0'", im.group(1))
 
 
 if __name__ == "__main__":

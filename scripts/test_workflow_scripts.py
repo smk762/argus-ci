@@ -159,7 +159,7 @@ class ReadmeExamples(unittest.TestCase):
         for block in re.findall(r"```yaml\n(.*?)```", readme, re.DOTALL):
             # Each `uses:` with what it is given: up to the next `uses:`.
             for ref, given in re.findall(r"uses: (smk762/argus-ci/\S+)(.*?)(?=\buses:|\Z)", block, re.DOTALL):
-                if "secrets." in given:
+                if re.search(r"\bsecrets\s*:|secrets\.", given):
                     checked += 1
                     self.assertFalse(ref.endswith("@v1"), ref)
         self.assertGreaterEqual(checked, 3)

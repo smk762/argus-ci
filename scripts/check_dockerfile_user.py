@@ -634,6 +634,12 @@ def _shell_c_script(argv: list[str]) -> str | None:
         tok = argv[i]
         if tok == "--":
             return None
+        if tok in {"--rcfile", "--init-file"}:
+            i += 2
+            continue
+        if tok.startswith("--"):
+            i += 1
+            continue
         if not tok.startswith("-") or tok == "-":
             return None
         if "c" in tok[1:]:

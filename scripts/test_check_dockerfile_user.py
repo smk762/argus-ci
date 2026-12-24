@@ -388,6 +388,13 @@ class PastMistakes(unittest.TestCase):
         self.assertEqual(_shell_parts(r"find . -exec chmod g+w {} \;"), [r"find . -exec chmod g+w {} \;"])
         self.assertEqual(_shell_parts(r'echo "a\"; b" && true'), [r'echo "a\"; b"', "true"])
 
+    def test_shell_c_script_skips_long_options_containing_c(self):
+        from check_dockerfile_user import _shell_c_script
+
+        self.assertEqual(_shell_c_script(["bash", "--norc", "-c", "useradd app"]), "useradd app")
+        self.assertEqual(_shell_c_script(["bash", "--rcfile", "/dev/null", "-lc", "id"]), "id")
+        self.assertIsNone(_shell_c_script(["bash", "--norc", "script.sh"]))
+
 
 if __name__ == "__main__":
     unittest.main()

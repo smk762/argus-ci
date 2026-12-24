@@ -130,6 +130,12 @@ def _flow_end(text: str, start: int) -> int:
         if quote:
             if ch == quote:
                 quote = None
+        elif ch == "#" and (i == start or text[i - 1].isspace()):
+            nl = text.find("\n", i)
+            if nl == -1:
+                return len(text)
+            i = nl + 1
+            continue
         elif ch in "\"'" and _opens_scalar(text, i, True):
             quote = ch
         elif ch in "[{":

@@ -395,8 +395,13 @@ class Generate(unittest.TestCase):
             self.assertTrue(raising.match(name), name)
         for name in ("fetch_or_404", "load_or_404", "download_or_404", "client.fetch_or_404", "or_404", "forget_or_404"):
             self.assertFalse(raising.match(name), name)
-        for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root"):
+        for name in ("is_safe_name", "allowed_file", "host_is_allowed", "is_within_root", "is_domain_valid",
+                     "is_url_safe", "obj.is_safe_url"):
             self.assertTrue(predicate.match(name), name)
+        for name in ("is_unsafe", "is_invalid", "is_disallowed", "is_unpermitted", "is_not_safe",
+                     "is_not_allowed", "obj.is_unsafe_url", "host_not_allowed", "deny_allowed",
+                     "block_list_allowed", "disallowed_permitted"):
+            self.assertFalse(predicate.match(name), name)
 
     def test_allowlist_name_rejects_denylist_containers(self):
         import re

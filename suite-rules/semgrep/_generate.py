@@ -297,8 +297,16 @@ def _in_allowlist_body() -> str:
 # `_or_404` counts for a lookup only (`get_or_404`, `get_object_or_404`, `first_or_404`): the value named a stored
 # record or the call raised. `fetch_or_404(url)` and `load_or_404(url)` say nothing about the URL, and may fetch it.
 # The path rules don't trust names: they take argus_cortex.fs's functions only (_CORTEX_VALIDATORS).
+_PREDICATE_DENY = (
+    r"(?!(?:\w*_)?(?i:not_|den(?:y|ied)|forbid|reject|(?:ban|banned|block|blocked|blocklist)(?:_|$)"
+    r"|dis(?:allow|permit)|invalid|un(?:allow|permit|safe)))"
+)
 RAISING_VALIDATOR = r"^(.*\.)?(validate_\w+|ensure_(safe|valid|allowed|within|under)\w*|require_(safe|valid|allowed|within|under)\w*|resolve_under\w*|(get|find|lookup)(_\w+)?_or_404|(first|one)_or_404)$"
-PREDICATE = r"^(.*\.)?(is_\w*(safe|valid|allowed|permitted|within|under_root)\w*|\w+_is_(safe|valid|allowed)|allowed_\w+|\w+_(allowed|permitted))$"
+PREDICATE = (
+    r"^(.*\.)?" + _PREDICATE_DENY
+    + r"(is_(?:\w*_)?(safe|valid|allowed|permitted|within|under_root)\w*"
+    + r"|\w+_is_(safe|valid|allowed)|allowed_\w+|\w+_(allowed|permitted))$"
+)
 
 # Werkzeug's safe_join (and Flask's re-export) returns None for a path that leaves the root; it never raises.
 WERKZEUG_SAFE_JOIN = ("werkzeug.utils.safe_join", "werkzeug.security.safe_join", "flask.safe_join",

@@ -132,6 +132,26 @@ class PythonCi(unittest.TestCase):
         self.assertEqual(step["env"]["POST_TEST"], "${{ inputs.post-test }}")
         self.assertNotIn("${{", step["run"])
 
+    def _pytest_calls(self, workers, cov="0"):
+        """The pytest command lines the test step runs, with `uv` replaced by a recorder."""
+        wf = yaml.safe_load((Path(__file__).resolve().parent.parent / ".github/workflows/python-ci.yml").read_text())
+        step = next(s for s in wf["jobs"]["test"]["steps"] if s.get("name") == "pytest")
+        self.assertEqual(step["env"]["TEST_WORKERS"], "${{ inputs.test-workers }}")
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp, "uv")
+            fake.write_text('#!/bin/sh\necho "$@" >> "$UV_LOG"\n', encoding="utf-8")
+            fake.chmod(0o755)
+            log = Path(tmp, "log")
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "UV_LOG": str(log),
+                   "TEST_WORKERS": workers, "COV_FAIL_UNDER": cov}
+            subprocess.run(["bash", "-e", "-c", step["run"]], cwd=tmp, env=env, check=True)
+            return [ln for ln in log.read_text(encoding="utf-8").splitlines() if " pytest " in f"{ln} "]
+
+    def test_test_workers_reaches_pytest_with_and_without_coverage(self):
+        self.assertEqual(self._pytest_calls("0"), ["run --no-sync pytest --tb=short -q"])
+        self.assertEqual(self._pytest_calls("4"), ["run --no-sync pytest --tb=short -q -n 4"])
+        self.assertIn("-q -n 4 --cov", self._pytest_calls("4", cov="70")[0])
+
 
 class DocsCheck(unittest.TestCase):
     def test_allow_pattern_applies_per_finding_and_never_skips_denylist(self):

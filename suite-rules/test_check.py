@@ -326,7 +326,7 @@ class Catalogue(unittest.TestCase):
         self.assertEqual([h.rule for h in hits], ["rule-one", "rule-two"])
 
     def test_walk_raises_on_unreadable_directory(self):
-        err = PermissionError(13, "Permission denied", "/tmp/unreadable")
+        err = PermissionError(13, "Permission denied", "/unreadable")
 
         def fake_walk(top, *, onerror=None, **kwargs):
             if onerror is not None:
@@ -335,7 +335,7 @@ class Catalogue(unittest.TestCase):
 
         with mock.patch.object(check.os, "walk", side_effect=fake_walk):
             with self.assertRaises(PermissionError):
-                check._walk(Path("/tmp"))
+                check._walk(Path("/nonexistent"))
 
 
 class Fixtures(unittest.TestCase):

@@ -277,9 +277,9 @@ def _escape_char(lines: list[str]) -> str:
 
 
 def _heredoc_openers(inst: str, esc: str = "\\") -> list[tuple[str, bool]]:
-    """``(delimiter, strip_tabs)`` for BuildKit heredocs opened by a ``RUN`` or ``COPY`` instruction."""
+    """``(delimiter, strip_tabs)`` for BuildKit heredocs opened by a ``RUN``, ``COPY``, or ``ADD`` instruction."""
     parts = inst.split(None, 1)
-    if len(parts) < 2 or parts[0].upper() not in ("RUN", "COPY"):
+    if len(parts) < 2 or parts[0].upper() not in ("RUN", "COPY", "ADD"):
         return []
     body = parts[1]
     out: list[tuple[str, bool]] = []
@@ -648,15 +648,41 @@ def _shell_c_script(argv: list[str]) -> str | None:
         if tok.startswith("--"):
             i += 1
             continue
-        if not tok.startswith("-") or tok == "-":
+        if not tok.startswith(("-", "+")) or len(tok) == 1:
             return None
-        if "c" in tok[1:]:
-            return argv[i + 1] if i + 1 < len(argv) else None
-        if tok in {"-o", "+o"}:
-            i += 2
-            continue
-        i += 1
+        flags = tok[1:]
+        o_count = sum(1 for ch in flags if ch in ("o", "O"))
+        if tok.startswith("-") and "c" in flags:
+            target = i + 1 + o_count
+            return argv[target] if target < len(argv) else None
+        i += 1 + o_count
     return None
+
+
+def _exec_argv(body: str) -> list[str] | None:
+    """Parse a JSON-array exec-form RUN body, or return None for shell-form bodies."""
+    if not body.startswith("["):
+        return None
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(data, list) and all(isinstance(item, str) for item in data) and data:
+        return data
+    return None
+
+
+def _created_in_segment(argv: list[str], depth: int = 0) -> list[tuple[str, str | None]]:
+    script = _shell_c_script(argv) if depth < 4 else None
+    if script is not None:
+        found: list[tuple[str, str | None]] = []
+        for segment in _shell_parts(script):
+            sub = _argv(segment)
+            if sub:
+                found.extend(_created_in_segment(sub, depth + 1))
+        return found
+    created = _created_in_argv(argv)
+    return [created] if created else []
 
 
 def created_users(instruction: str) -> list[tuple[str, str | None]]:
@@ -667,29 +693,15 @@ def created_users(instruction: str) -> list[tuple[str, str | None]]:
     body = _strip_run_flags(parts[1])
     if not body:
         return []
+    exec_argv = _exec_argv(body)
+    if exec_argv is not None:
+        return _created_in_segment(exec_argv)
     found: list[tuple[str, str | None]] = []
-    if body.startswith("["):
-        argv = _argv(body)
-        if not argv:
-            return []
-        script = _shell_c_script(argv)
-        if script is not None:
-            for segment in _shell_parts(script):
-                sub = _argv(segment)
-                if sub:
-                    created = _created_in_argv(sub)
-                    if created:
-                        found.append(created)
-            return found
-        created = _created_in_argv(argv)
-        return [created] if created else []
     for segment in _shell_parts(body):
         argv = _argv(segment)
         if not argv:
             continue
-        created = _created_in_argv(argv)
-        if created:
-            found.append(created)
+        found.extend(_created_in_segment(argv))
     return found
 
 

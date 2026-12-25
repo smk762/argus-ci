@@ -413,6 +413,27 @@ class PastMistakes(unittest.TestCase):
         self.assertEqual(final_user(df)[0], "app")
         self.assertEqual(problems_text(df, "D"), [])
 
+    def test_shell_form_sh_c_and_bracket_test_and_combined_o_flags(self):
+        from check_dockerfile_user import _shell_c_script, created_users
+
+        self.assertEqual(_shell_c_script(["bash", "-euo", "pipefail", "-c", "useradd app"]), "useradd app")
+        self.assertEqual(_shell_c_script(["bash", "-O", "extglob", "-c", "useradd app"]), "useradd app")
+        self.assertEqual(_shell_c_script(["sh", "+o", "errexit", "-c", "useradd app"]), "useradd app")
+        self.assertEqual(created_users('RUN sh -c "useradd -u 1000 app"'), [("app", "1000")])
+        self.assertEqual(created_users('RUN /bin/bash -euo pipefail -c "adduser app"'), [("app", None)])
+        self.assertEqual(created_users("RUN [ -d /app ] && useradd app"), [("app", None)])
+        self.assertEqual(created_users("RUN [ ! -e /etc/foo ] || adduser foo"), [("foo", None)])
+
+    def test_add_heredoc_body_is_not_parsed_as_instructions(self):
+        df = (
+            "FROM python:3.12-slim\n"
+            "ADD <<EOF /app/notes\n"
+            "USER appuser\n"
+            "EOF\n"
+        )
+        self.assertEqual(final_user(df)[0], None)
+        self.assertTrue(problems_text(df, "D"))
+
 
 if __name__ == "__main__":
     unittest.main()

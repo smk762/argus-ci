@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -362,7 +363,24 @@ class ReleaseNotes(unittest.TestCase):
             (Path(d) / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
             run = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, capture_output=True, text=True, timeout=30,
                                  env={"PATH": os.environ["PATH"], "GITHUB_REF_NAME": tag, "RUNNER_TEMP": d})
-            return run.returncode, (Path(d) / "notes.md").read_text(encoding="utf-8")
+            notes_text = (Path(d) / "notes.md").read_text(encoding="utf-8") if run.returncode == 0 else ""
+            return run.returncode, notes_text
+
+    def test_notes_returns_empty_string_when_step_fails_before_writing_notes(self):
+        failed = subprocess.CompletedProcess(args=["bash"], returncode=1, stdout="", stderr="err")
+        with mock.patch.object(subprocess, "run", return_value=failed):
+            self.assertEqual(self.notes("", "v1.4.0"), (1, ""))
+
+    def test_readme_pages_deploy_example_pins_checkout_by_sha(self):
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme.split("## `actions/pages-deploy`", 1)[1].split("## `actions/indexnow`", 1)[0]
+        self.assertRegex(section, r"uses:\s+actions/checkout@[0-9a-f]{40}\b")
+        self.assertNotRegex(section, r"uses:\s+actions/checkout@v\d+\b")
+
+    def test_claude_md_branches_does_not_prescribe_direct_push_to_main(self):
+        claude = (self.ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        branches = claude.split("## Branches", 1)[1]
+        self.assertNotIn("origin/dev:main", branches)
 
     def test_only_a_verified_tag_is_released_and_only_that_job_writes(self):
         self.assertEqual(self.JOBS["github-release"]["needs"], "signed")

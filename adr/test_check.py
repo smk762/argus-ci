@@ -116,6 +116,21 @@ class Lint(unittest.TestCase):
         }
         self.assertEqual(check.lint(files), ["docs/adr/README.md: doesn't list 0003-c.md"])
 
+    def test_prose_link_before_table_does_not_shadow_status_check(self):
+        meta = "---\nstatus: accepted\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: []\nsuperseded-by: []\ntags: []\n---\n"
+        files = {
+            "docs/adr/0001-a.md": meta + "# 0001. A\n",
+            "docs/adr/README.md": (
+                "See [0001](0001-a.md) for the template.\n\n"
+                "| ADR | Status |\n|---|---|\n"
+                "| [0001](0001-a.md) | proposed |\n"
+            ),
+        }
+        self.assertEqual(
+            check.lint(files),
+            ["docs/adr/README.md: lists 0001-a.md as `proposed`, but its status is `accepted`"],
+        )
+
     def test_an_index_link_with_a_directory_prefix_is_that_adrs_row(self):
         # `../adr/0001-a.md` matched no file name, so the ADR read as unlisted.
         meta = "---\nstatus: {}\ndate: 2026-01-01\ndeciders: [a]\nsupersedes: []\nsuperseded-by: []\ntags: []\n---\n"

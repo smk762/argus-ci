@@ -512,6 +512,7 @@ def _ghost_entry_problems(pkg: Package, parser: configparser.ConfigParser) -> li
         return []
     kind = parser.get(CONTRACT, "type", fallback="").strip()
     ghosts: list[str] = []
+    parse_errors: list[str] = []
     if kind == "forbidden":
         for name in _items(parser.get(CONTRACT, "forbidden_modules", fallback="")):
             stem = name.split(".")[-1]
@@ -525,7 +526,8 @@ def _ghost_entry_problems(pkg: Package, parser: configparser.ConfigParser) -> li
                 continue
             parsed = _layer_modules(line)
             if isinstance(parsed, str):
-                return [parsed]
+                parse_errors.append(parsed)
+                continue
             _independent, items = parsed
             for name, optional in items:
                 if optional:
@@ -534,9 +536,10 @@ def _ghost_entry_problems(pkg: Package, parser: configparser.ConfigParser) -> li
                 stem = resolved.split(".")[-1]
                 if stem in ENTRY_NAMES and not _module_exists(pkg, resolved):
                     ghosts.append(resolved)
-    if not ghosts:
-        return []
-    return ["names an entry point that has no file yet: " + ", ".join(sorted(set(ghosts)))]
+    problems = list(parse_errors)
+    if ghosts:
+        problems.append("names an entry point that has no file yet: " + ", ".join(sorted(set(ghosts))))
+    return problems
 
 
 def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -> list[tuple[str, int, str]]:

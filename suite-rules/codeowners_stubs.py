@@ -56,7 +56,17 @@ def _strip_inline_comment(line: str) -> str:
         if ch == "#" and (i == 0 or line[i - 1].isspace()):
             break
         out.append(ch)
-    return "".join(out).strip()
+    end = len(out)
+    while end > 0 and out[end - 1].isspace():
+        bs = 0
+        j = end - 2
+        while j >= 0 and out[j] == "\\":
+            bs += 1
+            j -= 1
+        if bs % 2 == 1:
+            break
+        end -= 1
+    return "".join(out[:end]).lstrip()
 
 
 def _tokens(line: str) -> list[str]:

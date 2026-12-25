@@ -397,5 +397,14 @@ class ReleaseNotes(unittest.TestCase):
             self.assertEqual(self.notes(log, f"v{version}")[0], 0, version)
 
 
+    def test_suite_rules_disables_globbing_for_paths_and_branch_rules_fetches_full_history(self):
+        sr = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules.yml").read_text(encoding="utf-8"))
+        check_step = next(s for s in sr["jobs"]["suite-rules"]["steps"] if s.get("name") == "Check")
+        self.assertIn("set -f", check_step["run"])
+        br = yaml.safe_load((self.ROOT / ".github/workflows/branch-rules.yml").read_text(encoding="utf-8"))
+        co = br["jobs"]["pr-base"]["steps"][0]
+        self.assertEqual((co.get("with") or {}).get("fetch-depth"), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

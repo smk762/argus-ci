@@ -91,7 +91,8 @@ jobs:
         env:
           PATHS: ${{ inputs.paths }}
         run: |
-          # shellcheck disable=SC2086 # PATHS is a space-separated list on purpose
+          # shellcheck disable=SC2086 # PATHS is a space-separated list on purpose; set -f stops globbing
+          set -f
           python3 .argus-ci/suite-rules/check.py check --root . ${BASE_BASELINE:+--base-baseline "$BASE_BASELINE"} $PATHS
       - name: Test prompts
         env:

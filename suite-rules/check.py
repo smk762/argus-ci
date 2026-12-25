@@ -299,6 +299,8 @@ def read_baseline(path: Path) -> Counter[str]:
     if not path.is_file():
         return Counter()
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: baseline JSON root must be an object")
     out: Counter[str] = Counter()
     for e in data.get("entries") or []:
         key = f"{e['rule']}|{e['path']}|{e['text']}"
@@ -320,7 +322,10 @@ def baseline_rules(path: Path) -> frozenset[str] | None:
     """The rules the baseline at *path* was written with; None when there is no baseline."""
     if not path.is_file():
         return None
-    known = json.loads(path.read_text(encoding="utf-8")).get("rules")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: baseline JSON root must be an object")
+    known = data.get("rules")
     return frozenset(str(r) for r in known) if isinstance(known, list) else RULES_BEFORE_RECORDING
 
 

@@ -360,7 +360,7 @@ _CORTEX_VALIDATORS = f"""      # argus_cortex.fs's own functions, import-aware; 
       - by-side-effect: true
         patterns:
           - pattern-either:
-              - pattern: {_FS}.safe_join(..., $X, ...)
+              - pattern: {_FS}.safe_join($R, ..., $X, ...)
               - pattern: {_FS}.safe_name($X, ...)
               - pattern: {_FS}.safe_basename($X, ...)
           - focus-metavariable: $X"""

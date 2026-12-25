@@ -17,6 +17,11 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Deprecated
+
+- The moving `v1` tag. It stays at v1.0.0 and gets no fixes: pin a release by commit SHA
+  ([ADR-0014](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0014-retire-the-moving-v1-tag.md)).
+
 ## [1.5.0] - 2026-12-24
 
 ### Added

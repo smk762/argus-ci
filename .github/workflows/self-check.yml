@@ -1,6 +1,6 @@
 name: self-check
 
-# Every consumer pins @v1, so this repo checks its own workflows before they reach anyone:
+# Every consumer calls these workflows, so this repo checks them before a release reaches anyone:
 #   actionlint: syntax, expressions and shellcheck over every workflow;
 #   workflows: every workflow has least-privilege `permissions:` and no `pull_request_target`; no reusable workflow loses an input or secret, changes a type, or adds a required one
 #     compared with BASE. A deliberate break goes to a new major: set BASE to that tag in the same PR.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Checks this repo's own workflows. Every consumer pins a major tag (@v1), so a reusable workflow's
+"""Checks this repo's own workflows. Every consumer calls them, so a reusable workflow's
 inputs and secrets are a public API.
 
 Hygiene, for every workflow here: a top-level `permissions:` block (least privilege, inherited by
@@ -7,8 +7,8 @@ every caller of a reusable workflow) and no `pull_request_target` trigger. No `r
 a composite action, holds a `${{ }}` expression: the value is spliced into the script as code, so an input or
 `github` field reaches it through `env:` and is read as "$VAR". In every workflow and composite action, a third-party `uses:` names a full commit SHA (Dependabot bumps it): a tag can be repointed under every
 consumer at once. A local (`./`) action is exempt. A `docker://` ref is not a git SHA; it has to end in
-`@sha256:<64 hex>` (ai-code-auditor scripts/check_pinned_refs.py). `smk762/argus-ci/` stays on a major tag:
-consumers pin `@v1`.
+`@sha256:<64 hex>` (ai-code-auditor scripts/check_pinned_refs.py). `smk762/argus-ci/` may also be on a
+major tag, though `v1` is retired (ADR-0014).
 
 `--pins [ROOT|FILE]` runs that pin check on a consumer checkout (suite-check does). It does not compare
 workflow inputs with a base tag; that half stays this repo's self-check.
@@ -156,7 +156,7 @@ def _movable(ref: str) -> str | None:
             return None
         return f"`{ref}` is not pinned to an image digest (`docker://image@sha256:<64 hex>`)"
     if ref.startswith("smk762/argus-ci/") and _ARGUS_CI_TAG.search(ref):
-        return None  # consumers pin @v1; the scripts follow that tag (ADR-0011)
+        return None  # still accepted, though v1 is retired (ADR-0014)
     if _SHA.search(ref):
         return None
     return f"`{ref}` is not pinned to a commit SHA (`owner/repo@<sha> # vX.Y.Z`)"

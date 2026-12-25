@@ -311,6 +311,52 @@ class Workflow(unittest.TestCase):
         self.assertIsInstance(seen[0], (int, float))
         self.assertGreater(seen[0], 0)
 
+    def test_file_at_literal_pathspec_and_rejects_one_child_dir(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=root, check=True)
+            (root / "file[1].py").write_text("ok\n", encoding="utf-8")
+            (root / "onlydir").mkdir()
+            (root / "onlydir" / "child.py").write_text("x\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=root, check=True)
+
+            self.assertEqual(check.file_at(root, "HEAD", "file[1].py"), "ok\n")
+            with self.assertRaises(ValueError):
+                check.file_at(root, "HEAD", "onlydir/")
+            with self.assertRaises(ValueError):
+                check.file_at(root, "HEAD", "onlydir")
+
+    def test_file_at_uses_literal_pathspec_and_cat_file(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        calls = []
+
+        def fake_git(root, *args):
+            calls.append(args)
+            if args[0] == "rev-parse":
+                return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+            if args[0] == "ls-tree":
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=b"100644 blob abcdef0123456789\tfile[1].py\x00",
+                    stderr=b"",
+                )
+            if args[0] == "cat-file":
+                return SimpleNamespace(returncode=0, stdout=b"hello\n", stderr=b"")
+            raise AssertionError(f"unexpected git call: {args}")
+
+        with mock.patch.object(check, "_git", fake_git):
+            self.assertEqual(check.file_at(Path("."), "HEAD", "file[1].py"), "hello\n")
+        ls_tree = next(c for c in calls if c[0] == "ls-tree")
+        self.assertIn(":(literal)file[1].py", ls_tree)
+        self.assertTrue(any(c[0] == "cat-file" and c[1] == "blob" for c in calls))
+
 
 if __name__ == "__main__":
     unittest.main()

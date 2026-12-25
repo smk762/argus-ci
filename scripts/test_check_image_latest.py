@@ -237,6 +237,26 @@ class ImageLatest(unittest.TestCase):
         self.assertEqual(text[end - 1], "]")
         self.assertIn("main]", text[start:end])
 
+    def test_opens_scalar_block_sequence_after_key_and_doc_start(self):
+        from check_image_latest import _opens_scalar
+
+        for s in (
+            'key:\n- "ghcr.io/org/img:tag"',
+            'key:\n  - "ghcr.io/org/img:tag"',
+            '---\n- "ghcr.io/org/img:tag"',
+            'key:\n- - "ghcr.io/org/img:tag"',
+        ):
+            self.assertTrue(_opens_scalar(s, s.index('"'), in_flow=False), msg=s)
+        self.assertFalse(_opens_scalar("word- 'quote'", 6, in_flow=False))
+
+    def test_opens_scalar_flow_mapping_colon_without_space(self):
+        from check_image_latest import _opens_scalar
+
+        for s in ('{"image":"ghcr.io/org/img:tag"}', '{a:["b"]}'):
+            idx = s.index('"ghcr') if '"ghcr' in s else s.index('"b"')
+            self.assertTrue(_opens_scalar(s, idx, in_flow=True), msg=s)
+        self.assertFalse(_opens_scalar('key:"value"', 4, in_flow=False))
+
 
 if __name__ == "__main__":
     unittest.main()

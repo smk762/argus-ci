@@ -18,7 +18,7 @@ permissions:
   contents: read
 
 env:
-  BASE: v1.5.0 # the latest release; raise it after each one (CLAUDE.md "Releasing")
+  BASE: v1.5.1 # the latest release; raise it after each one (CLAUDE.md "Releasing")
   # git-bolt 2.0.0, the reproducible static Linux build from its GitHub release, checked by SHA-256 (ADR-0013).
   # Keep in step with release-tag.yml and the consumer job in README.md ("Signed releases").
   GIT_BOLT_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v2.0.0%2Bblake3-929b0f7553d6b4df867bf0203964b54a742fc7328d7d06317cd391e39277bab0/git-bolt-x86_64-unknown-linux-gnu

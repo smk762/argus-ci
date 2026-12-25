@@ -3,7 +3,7 @@ name: Branch rules (reusable)
 # CLAUDE.md "Branches". Opt in from a repo's ci.yml:
 #
 #   branch-rules:
-#     uses: smk762/argus-ci/.github/workflows/branch-rules.yml@<sha> # v1.5.0
+#     uses: smk762/argus-ci/.github/workflows/branch-rules.yml@<sha> # v1.5.1
 #
 # pr-base: a pull request into main must come from this repo's dev (the release PR).
 # main-tree: main's tree matches dev at their merge base. A release merge commit passes;

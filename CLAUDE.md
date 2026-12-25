@@ -80,7 +80,7 @@ Every user-facing PR adds a line under `[Unreleased]` in [CHANGELOG.md](CHANGELO
 
 A backward-compatible release tags `v1.MINOR.PATCH` with `git bolt tag` (signed, [ADR-0013](docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md);
 immutable, what Dependabot bumps consumers' SHA pins to). The old moving `v1` tag is retired: never move or delete it ([ADR-0014](docs/adr/0014-retire-the-moving-v1-tag.md)). Dry-run
-it from one consumer's branch first. A breaking change cuts `v2.0.0`. `dev` stays `v1`-compatible, so a deliberate break changes `BASE` in `self-check.yml` to the new major in the same PR.
+it from one consumer's branch first. A breaking change cuts `v2.0.0`. `dev` stays compatible with the latest release, `BASE` in `self-check.yml`: raise it to the new tag in the first PR after each release, or an input that release added can be removed unnoticed. A deliberate break changes `BASE` to the new major in the same PR.
 
 ## Gotchas
 

@@ -17,6 +17,17 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Fixed
+
+- `suite-rules.yml`: `inter-path-join` reports each unsafe path on a line instead of only the first, so a caller with
+  several on one line can see new hits. It no longer flags data loaded from a constant, such as `json.loads('{}')`
+  ([#214](https://github.com/smk762/argus-ci/pull/214)).
+- `suite-check.yml`: the Dependabot check reads the top-level `updates:` list even when a nested key above it is also
+  called `updates` ([#214](https://github.com/smk762/argus-ci/pull/214)).
+- `suite-rules.yml`: `data-path-join` and `request-path-to-fs` no longer take a two-argument `text.replace(old, new)`
+  for a file move, and a baseline file that is not a JSON object fails with a message that says so
+  ([#216](https://github.com/smk762/argus-ci/pull/216)).
+
 ## [1.5.1] - 2026-12-25
 
 ### Fixed

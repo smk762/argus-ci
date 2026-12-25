@@ -1063,6 +1063,59 @@ class OracleTest(unittest.TestCase):
         found = ipj.analyze_source(src)
         self.assertTrue(found, "expected tuple-unpacked join taint to be detected")
 
+    def test_slash_in_path_parts_not_full_sep_check(self):
+        cond = ipj.ast.parse("'/' in Path(x).parts or x.startswith('.')", mode="eval").body
+        self.assertNotIn("x", ipj._vars_validated_by_rejecting_if(cond, set()))
+        cond_full = ipj.ast.parse("'/' in x or x.startswith('.')", mode="eval").body
+        self.assertIn("x", ipj._vars_validated_by_rejecting_if(cond_full, set()))
+
+    def test_get_on_tainted_receiver_preserves_taint(self):
+        expr = ipj.ast.parse("payload.get('custom_key')", mode="eval").body
+        self.assertIn("payload", ipj._expr_tainted(expr, {"payload"}, set(), {}, set()))
+        expr_default = ipj.ast.parse("safe.get('custom_key', tainted)", mode="eval").body
+        self.assertIn("tainted", ipj._expr_tainted(expr_default, {"tainted"}, set(), {}, set()))
+
+    def test_starred_and_container_expressions_preserve_taint(self):
+        starred = ipj.ast.parse("Path(root, *parts)", mode="eval").body
+        self.assertIn("parts", ipj._expr_tainted(starred, {"parts"}, set(), {}, set()))
+        raw_starred = ipj.ast.parse("f(*parts)", mode="eval").body.args[0]
+        self.assertIn("parts", ipj._expr_tainted(raw_starred, {"parts"}, set(), {}, set()))
+        container = ipj.ast.parse("[safe, name]", mode="eval").body
+        self.assertIn("name", ipj._expr_tainted(container, {"name"}, set(), {}, set()))
+
+    def test_try_except_and_finally_use_pre_try_validation(self):
+        src_except = (
+            "def sink(p):\n"
+            "    try:\n"
+            "        p.resolve().relative_to(ROOT)\n"
+            "    except ValueError:\n"
+            "        p.unlink()\n"
+            "        raise\n"
+        )
+        fn_e = next(n for n in ipj.ast.parse(src_except).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertTrue(ipj._fn_uses_param_as_fs_sink(fn_e, "p", {}))
+
+        src_finally = (
+            "def sink(p):\n"
+            "    try:\n"
+            "        p.resolve().relative_to(ROOT)\n"
+            "    finally:\n"
+            "        p.unlink()\n"
+        )
+        fn_f = next(n for n in ipj.ast.parse(src_finally).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertTrue(ipj._fn_uses_param_as_fs_sink(fn_f, "p", {}))
+
+    def test_rebinding_param_by_unpack_augassign_or_walrus_clears_guard(self):
+        cases = [
+            "def f(p, raw):\n    p = safe_name(p)\n    p, _ = raw, ''\n    return p\n",
+            "def f(p, raw):\n    p = safe_name(p)\n    p += '/../x'\n    return p\n",
+            "def f(p, raw):\n    p = safe_name(p)\n    if (p := raw):\n        return p\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src):
+                fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
+                self.assertIn("p", ipj._fn_passthru_vars(fn))
+
 
 if __name__ == "__main__":
     unittest.main()

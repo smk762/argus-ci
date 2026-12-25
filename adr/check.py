@@ -215,9 +215,10 @@ def _linked_adr(index_path: str, target: str) -> str | None:
     """The ADR file name a link in the index leads to, or None when it leads anywhere else. A bare name
     (`0001-x.md`, `./0001-x.md`) is one, and so is a path that comes back to the index's own directory
     (`../adr/0001-x.md`, `/docs/adr/0001-x.md` from the repo root). Another repo's ADR, by URL, is not."""
-    bare = re.sub(r"^\.?/?", "", target)
-    if NAME.match(bare):
-        return bare
+    if not target.startswith("/"):
+        bare = re.sub(r"^\./", "", target)
+        if NAME.match(bare):
+            return bare
     here = posixpath.dirname(index_path)
     resolved = posixpath.normpath(target[1:] if target.startswith("/") else posixpath.join(here, target))
     name = posixpath.basename(resolved)

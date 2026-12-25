@@ -253,5 +253,12 @@ class Immutable(unittest.TestCase):
             self.assertEqual(got, {"docs/adr/0001-bin.md": "ok \ufffd\ufffd end\n"})
 
 
+    def test_linked_adr_rejects_root_absolute_bare_name(self):
+        self.assertIsNone(check._linked_adr("docs/adr/README.md", "/0001-x.md"))
+        self.assertEqual(check._linked_adr("docs/adr/README.md", "/docs/adr/0001-x.md"), "0001-x.md")
+        self.assertEqual(check._linked_adr("docs/adr/README.md", "0001-x.md"), "0001-x.md")
+        self.assertEqual(check._linked_adr("docs/adr/README.md", "./0001-x.md"), "0001-x.md")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -207,5 +207,13 @@ updates:
         self.assertIn("pip", found[0])
 
 
+    def test_mid_scalar_dash_does_not_open_quote(self):
+        from check_dependabot import _opens_scalar
+        line = "prefix: fix - 'deps"
+        self.assertFalse(_opens_scalar(line, line.index("'")))
+        self.assertTrue(_opens_scalar("- 'deps", 2))
+        self.assertTrue(_opens_scalar("  - 'deps", 4))
+
+
 if __name__ == "__main__":
     unittest.main()

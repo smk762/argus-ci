@@ -369,8 +369,12 @@ def _without(items: list[int], others: list[int]) -> list[int]:
     return out
 
 
+def _is_schema(path: str) -> bool:
+    return path.endswith(".json") and "schema" in PurePosixPath(path).name
+
+
 def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
-    if not (path.endswith(".json") and "schema" in PurePosixPath(path).name) or old is None or new is None:
+    if not _is_schema(path) or old is None or new is None:
         return []
     before, after = _versions(old), _versions(new)
     bumped = {}
@@ -392,6 +396,19 @@ def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
         return leaf if leaves.count(leaf) == 1 else where.lstrip("/")
 
     return [f"{path}: `{name(w)}` major version {a} -> {b}" for w, (a, b) in sorted(bumped.items())]
+
+
+def wire_schema_renames(changes: list[Change]) -> list[str]:
+    """Compare deleted and added schema files in the same directory so a renamed schema cannot hide a major bump."""
+    deleted = [(p, old) for p, old, new in changes if relevant(p) and _is_schema(p) and old is not None and new is None]
+    added = [(p, new) for p, old, new in changes if relevant(p) and _is_schema(p) and old is None and new is not None]
+    out: list[str] = []
+    for dp, old in deleted:
+        d_dir = PurePosixPath(dp).parent
+        for ap, new in added:
+            if PurePosixPath(ap).parent == d_dir:
+                out.extend(wire_schema(ap, old, new))
+    return out
 
 
 def _module(path: str) -> str | None:
@@ -515,9 +532,9 @@ def _nevers(text: str | None, *, any_heading: bool = False) -> list[str]:
         if re.match(r"^#{1,6}\s", line):
             inside, after_row = any_heading or "must never happen" in line.lower(), False
             continue
-        if not (inside and line.startswith("|")):
+        if not (inside and line.lstrip().startswith("|")):
             after_row = False
-        elif re.match(r"^\|[\s:|-]+\|?\s*$", line):
+        elif re.match(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$", line):
             if after_row:
                 rows.pop()  # the row before each table's `|---|` is its header
             after_row = False
@@ -609,6 +626,7 @@ def relevant(path: str) -> bool:
 def triggers(changes: list[Change], repo: str | None = None) -> list[str]:
     library = is_library(repo)
     out = must_never(changes)
+    out += wire_schema_renames(changes)
     for path, old, new in changes:
         if relevant(path):
             out += [t for d in DETECTORS for t in d(path, old, new)]

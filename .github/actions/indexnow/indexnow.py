@@ -46,9 +46,13 @@ HREF = re.compile(r"href=[\"']([^\"']+)[\"']", re.I)
 ROBOTS = frozenset({"robots", "googlebot", "bingbot", "msnbot", "yandex", "yandexbot", "seznambot", "naverbot", "yeti"})
 
 
+HTML_COMMENT = re.compile(r"<!--.*?-->", re.S)
+
+
 def noindex(html: str) -> bool:
     """A robots meta tag (ROBOTS) says noindex (or `none`), whatever order its attributes come in."""
-    for tag in META.finditer(html):
+    cleaned = HTML_COMMENT.sub("", html)
+    for tag in META.finditer(cleaned):
         attrs = {m.group(1).lower(): htmllib.unescape(next(v for v in m.group(2, 3, 4) if v is not None))
                  for m in ATTR.finditer(tag.group(0))}
         if attrs.get("name", "").strip().lower() not in ROBOTS:

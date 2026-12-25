@@ -305,6 +305,24 @@ class Imports(unittest.TestCase):
         })
         self.assertTrue(any(rel.endswith("core/cli/mod.py") for rel, _detail in hits), hits)
 
+    def test_ghost_entry_problems_keeps_ghosts_when_later_layer_fails_to_parse(self):
+        hits = _repo({
+            "src/widget/__init__.py": "",
+            "src/widget/lib.py": "VALUE = 1\n",
+            ".importlinter": (
+                "[importlinter]\nroot_package = widget\n"
+                "[importlinter:contract:entrypoints-on-top]\n"
+                "type = layers\n"
+                "containers = widget\n"
+                "layers =\n"
+                "    cli\n"
+                "    a | b : c\n"
+            ),
+        })
+        details = [detail for _rel, detail in hits]
+        self.assertTrue(any("widget.cli" in d for d in details), details)
+        self.assertTrue(any("mixes" in d for d in details), details)
+
 
 if __name__ == "__main__":
     unittest.main()

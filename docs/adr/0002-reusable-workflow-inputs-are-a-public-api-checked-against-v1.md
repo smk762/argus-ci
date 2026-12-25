@@ -31,7 +31,8 @@ No other options are recorded.
 
 ## Decision
 
-`scripts/check_workflows.py` compares each `workflow_call` workflow with the same file at `BASE` (`v1`). It fails when
+`scripts/check_workflows.py` compares each `workflow_call` workflow with the same file at `BASE` (`v1` at first, the
+latest release since [ADR-0014](0014-retire-the-moving-v1-tag.md)). It fails when
 a workflow, input, secret or output is removed or renamed, when an input's type changes, or when an input or secret
 becomes required or is added as required without a default. A deliberate break goes to a new major: the PR sets `BASE`
 in `self-check.yml` to that tag, and `v1` is never moved over it (#18; CLAUDE.md "Must never happen" and

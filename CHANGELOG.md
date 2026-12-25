@@ -17,6 +17,27 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-25
+
+### Fixed
+
+- `suite-rules.yml`: a semgrep rule gets 60 seconds per file, up from 5, and a file is no longer dropped after three
+  rules time out on it. Rules were skipped on large files with only a warning, so a caller with such files can see new
+  hits ([#208](https://github.com/smk762/argus-ci/pull/208)).
+- `suite-check.yml`: the non-root image check finds users created inside a shell-form `sh -c`, in a `RUN` that starts
+  with `[ ... ]`, and after flags such as `-euo pipefail -c`, and it no longer reads an `ADD` heredoc as instructions
+  ([#209](https://github.com/smk762/argus-ci/pull/209)).
+- `suite-check.yml`: a link to an ADR above the index table no longer hides a wrong status in that ADR's row
+  ([#211](https://github.com/smk762/argus-ci/pull/211)).
+- `suite-rules.yml`: `entrypoints-on-top` reports missing entry points even when a layer line can't be parsed,
+  `agent-instruction-owners` keeps an escaped trailing space in a CODEOWNERS path, and `unbounded-read`'s message says
+  which cap to use for archive members ([#211](https://github.com/smk762/argus-ci/pull/211)).
+
+### Deprecated
+
+- The moving `v1` tag. It stays at v1.0.0 and gets no fixes: pin a release by commit SHA
+  ([ADR-0014](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0014-retire-the-moving-v1-tag.md)).
+
 ## [1.5.0] - 2026-12-24
 
 ### Added

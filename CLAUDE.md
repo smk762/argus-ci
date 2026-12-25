@@ -7,7 +7,7 @@ in [README.md](README.md).
 
 **Not a package.** No `src/` and no `pyproject.toml`. Reusable GitHub Actions workflows, the suite-rules
 catalogue, and the shared import-linter run. A change here reaches **every consumer at once**. Inputs and secrets
-are a public API; consumers pin `@v1`.
+are a public API; consumers pin a release by commit SHA.
 
 ## Argus suite
 <!-- argus-suite: keep this block; argus-ci checks for it -->
@@ -79,8 +79,8 @@ Every user-facing PR adds a line under `[Unreleased]` in [CHANGELOG.md](CHANGELO
 `[1.MINOR.PATCH] - YYYY-MM-DD` on `dev`: the tag's GitHub Release takes its notes from it, and a tag can't be fixed afterwards.
 
 A backward-compatible release tags `v1.MINOR.PATCH` with `git bolt tag` (signed, [ADR-0013](docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md);
-immutable, what Dependabot bumps consumers' SHA pins to) and fast-forwards `v1` to it ([ADR-0011](docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)). Dry-run
-it from one consumer's branch first. A breaking change cuts `v2.0.0` and leaves `v1` where it is. `dev` stays `v1`-compatible, so a deliberate break changes `BASE` in `self-check.yml` to the new major in the same PR.
+immutable, what Dependabot bumps consumers' SHA pins to). The old moving `v1` tag is retired: never move or delete it ([ADR-0014](docs/adr/0014-retire-the-moving-v1-tag.md)). Dry-run
+it from one consumer's branch first. A breaking change cuts `v2.0.0`. `dev` stays compatible with the latest release, `BASE` in `self-check.yml`: raise it to the new tag in the first PR after each release, or an input that release added can be removed unnoticed. A deliberate break changes `BASE` to the new major in the same PR.
 
 ## Gotchas
 

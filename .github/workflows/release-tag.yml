@@ -5,8 +5,8 @@ name: release-tag
 # This catches a release tagged with plain `git tag`. It reads the signers file from the tagged commit, so it proves
 # the tag is well formed, not who pushed it: a consumer's own `git bolt verify pins`, with its own copy of the
 # signers file, is the check a swapped commit cannot pass.
-# A tag that verifies then gets a GitHub Release, with its CHANGELOG.md section as the notes. The moving `v1` tag does
-# not match the trigger, so it never gets one.
+# A tag that verifies then gets a GitHub Release, with its CHANGELOG.md section as the notes. The retired `v1` tag
+# (ADR-0014) does not match the trigger.
 
 on:
   push:

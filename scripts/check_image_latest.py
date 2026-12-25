@@ -68,11 +68,18 @@ def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
             continue
         if before[-1] == "-" and i > len(before):
             prefix = before[:-1].rstrip()
-            if not prefix or (prefix[-1] == "-" and len(before) - 1 > len(prefix)):
+            if not prefix or (prefix.endswith("---") and (len(prefix) == 3 or prefix[-4].isspace())):
+                return True
+            if prefix[-1] == "-" and len(before) - 1 > len(prefix):
+                i = len(before) - 1
+                continue
+            if prefix[-1] in ":,[{":
+                if prefix[-1] == "," and not in_flow:
+                    return False
                 i = len(before) - 1
                 continue
             return False
-        return (before[-1] == "," and in_flow) or (before[-1] == ":" and i > len(before))
+        return (before[-1] == "," and in_flow) or (before[-1] == ":" and (in_flow or i > len(before)))
 
 
 def _strip_comment(line: str) -> str:

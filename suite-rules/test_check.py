@@ -149,6 +149,21 @@ class Baseline(unittest.TestCase):
             self.assertEqual(json.loads(p.read_text())["tools"], {"ruff": "1"})
         self.assertEqual(check.read_baseline(Path("/nonexistent")), Counter())
 
+    def test_read_baseline_accumulates_duplicates_and_avoids_pipe_aliasing(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "b.json"
+            entries = [
+                {"rule": "a", "path": "b|c", "text": "d", "count": 2},
+                {"rule": "a", "path": "b", "text": "c|d", "count": 3},
+                {"rule": "a", "path": "b", "text": "c|d", "count": 4},
+            ]
+            p.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+            got = check.read_baseline(p)
+            self.assertEqual(len(got), 2)
+            self.assertEqual(sum(got.values()), 9)
+            self.assertEqual(got[hit(rule="a", path="b|c", text="d").key], 2)
+            self.assertEqual(got[hit(rule="a", path="b", text="c|d").key], 7)
+
     def test_a_count_below_one_is_refused(self):
         # Totals are compared per rule: a -3 entry would make room for 3 new hits under another key.
         entry = {"rule": "r", "path": "a.py", "text": "x"}

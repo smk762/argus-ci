@@ -480,6 +480,11 @@ class Git(unittest.TestCase):
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0][0], "blob.bin")
 
+    def test_show_stringifies_non_string_leaves(self):
+        self.assertEqual(decisions._show(42), "42")
+        self.assertEqual(decisions._show([1, True, 3.5, None, "x"]), "[1, True, 3.5, None, x]")
+        self.assertEqual(decisions._show({"b": [2, None], "a": 1}), "{a: 1, b: [2, None]}")
+
 
 if __name__ == "__main__":
     unittest.main()

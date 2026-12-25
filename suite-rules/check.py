@@ -65,6 +65,10 @@ class Rule:
         return HERE / "semgrep" / f"{self.id}.yml"
 
 
+def _hit_key(rule: str, path: str, text: str) -> str:
+    return json.dumps([rule, path, text])
+
+
 @dataclass
 class Hit:
     rule: str
@@ -75,7 +79,7 @@ class Hit:
 
     @property
     def key(self) -> str:
-        return f"{self.rule}|{self.path}|{self.text}"
+        return _hit_key(self.rule, self.path, self.text)
 
 
 def load_rules(path: Path = CATALOGUE) -> tuple[list[Rule], dict[str, str]]:
@@ -310,11 +314,11 @@ def read_baseline(path: Path) -> Counter[str]:
         raise ValueError(f"{path}: baseline JSON root must be an object")
     out: Counter[str] = Counter()
     for e in data.get("entries") or []:
-        key = f"{e['rule']}|{e['path']}|{e['text']}"
+        key = _hit_key(e["rule"], e["path"], e["text"])
         n = e.get("count", 1)
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             raise ValueError(f"{path}: entry {key!r} has count {n!r}; a count is a whole number of at least 1")
-        out[key] = n
+        out[key] += n
     return out
 
 
@@ -340,7 +344,7 @@ def write_baseline(path: Path, hits: list[Hit], tools: dict[str, str], rules: li
     c = counts(hits)
     entries = []
     for key, n in sorted(c.items()):
-        rule, rel, text = key.split("|", 2)
+        rule, rel, text = json.loads(key)
         entries.append({"rule": rule, "path": rel, "text": text, "count": n})
     data: dict = {"version": 1, "tools": tools}
     if rules is not None:
@@ -353,7 +357,7 @@ def write_baseline(path: Path, hits: list[Hit], tools: dict[str, str], rules: li
 def _per_rule(c: Counter[str]) -> Counter[str]:
     out: Counter[str] = Counter()
     for key, n in c.items():
-        out[key.split("|", 1)[0]] += n
+        out[json.loads(key)[0]] += n
     return out
 
 

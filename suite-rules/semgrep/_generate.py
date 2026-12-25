@@ -366,18 +366,44 @@ _CORTEX_VALIDATORS = f"""      # argus_cortex.fs's own functions, import-aware; 
           - focus-metavariable: $X"""
 
 
+def _try_swallows(rejects: tuple[str, ...]) -> str:
+    """Exclude a side-effect sanitizer inside a try/except that catches and does not leave."""
+    lines = [
+        "          - pattern-not-inside:",
+        "              patterns:",
+        "                - pattern: |",
+        "                    try:",
+        "                      ...",
+        "                    except ...:",
+        "                      ...",
+    ]
+    for r in rejects:
+        lines += [
+            "                - pattern-not: |",
+            "                    try:",
+            "                      ...",
+            "                    except ...:",
+            "                      ...",
+            f"                      {r}",
+        ]
+    return "\n".join(lines)
+
+
 def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] = REJECTS,
                 extra: tuple[str, ...] = ()) -> str:
+    no_swallow = _try_swallows(rejects)
     return "\n".join([
     """    pattern-sanitizers:
       - pattern: int(...)
       - pattern: float(...)
       # basename('..') and Path('..').name are '..', so neither confines a path.
-""" + validators + """
-      # relative_to raises ValueError when the resolved path is outside the root.
+""" + validators + f"""
+      # relative_to raises ValueError when the resolved path is outside the root;
+      # a try/except that swallows the error without leaving does not confine the path.
       - by-side-effect: true
         patterns:
           - pattern: $X.resolve(...).relative_to(...)
+{no_swallow}
           - focus-metavariable: $X
       # The same on a path that was resolved when it was assigned: `p = (root / X).resolve()`, `p.relative_to(root)`.
       - by-side-effect: true
@@ -386,6 +412,7 @@ def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] 
               $X = $R.resolve(...)
               ...
           - pattern: $X.relative_to(...)
+{no_swallow}
           - focus-metavariable: $X""",
     *extra,
     _guard(["not $X.resolve(...).is_relative_to(...)", "$X.resolve(...).parent != $B", "$B != $X.resolve(...).parent",

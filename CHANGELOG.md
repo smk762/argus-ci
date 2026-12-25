@@ -17,6 +17,13 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Fixed
+
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer treat `relative_to()` as a sanitizer when a
+  `try`/`except` swallows its error without leaving; `urllib-scheme-allowlist` requires a same-file validator to raise
+  or exit and no longer exempts a literal URL that is later reassigned; `unbounded-read` narrows stream-loop `if`
+  exemptions to size checks and catches `extractfile().read(None)` and negative sizes.
+
 ## [1.5.1] - 2026-12-25
 
 ### Fixed

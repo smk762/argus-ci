@@ -55,12 +55,32 @@ rules:
                           async for $C in $REQ.stream():
                             ...
                             $B.append($C)
-                  - pattern-not-inside: |
-                      async for $C in $REQ.stream():
-                        ...
-                        if $COND:
-                          ...
-                        ...
+                  - pattern-not-inside:
+                      pattern-either:
+                        - pattern: |
+                            async for $C in $REQ.stream():
+                              ...
+                              if <... len($B) ...>:
+                                ...
+                              ...
+                        - pattern: |
+                            async for $C in $REQ.stream():
+                              ...
+                              if <... $B.__len__() ...>:
+                                ...
+                              ...
+                        - pattern: |
+                            async for $C in $REQ.stream():
+                              ...
+                              if <... $N > $LIMIT ...>:
+                                ...
+                              ...
+                        - pattern: |
+                            async for $C in $REQ.stream():
+                              ...
+                              if <... $N >= $LIMIT ...>:
+                                ...
+                              ...
           - pattern-either:
               - patterns:
                   - pattern-inside: |
@@ -141,14 +161,35 @@ rules:
               $ZF = zipfile.ZipFile(...)
               ...
           - pattern: $ZF.read(...)
-      - pattern: $TF.extractfile(...).read()
+      - pattern-either:
+          - pattern: $TF.extractfile(...).read()
+          - pattern: $TF.extractfile(...).read(None)
+          - patterns:
+              - pattern: $TF.extractfile(...).read($N)
+              - metavariable-comparison:
+                  metavariable: $N
+                  comparison: $N < 0
       - patterns:
           - pattern-inside: |
               $FH = $TF.extractfile(...)
               ...
-          - pattern: $FH.read()
+          - pattern-either:
+              - pattern: $FH.read()
+              - pattern: $FH.read(None)
+              - patterns:
+                  - pattern: $FH.read($N)
+                  - metavariable-comparison:
+                      metavariable: $N
+                      comparison: $N < 0
       - patterns:
           - pattern-inside: |
               with $TF.extractfile(...) as $FH:
                 ...
-          - pattern: $FH.read()
+          - pattern-either:
+              - pattern: $FH.read()
+              - pattern: $FH.read(None)
+              - patterns:
+                  - pattern: $FH.read($N)
+                  - metavariable-comparison:
+                      metavariable: $N
+                      comparison: $N < 0

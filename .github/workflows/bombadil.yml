@@ -176,9 +176,17 @@ jobs:
           # The replay serves the build with the same resolver CI used, so the trace reproduces.
           cp "$RUNNER_TEMP/static-server.mjs" "$GITHUB_WORKSPACE/bombadil-output/" || true
           trace="$GITHUB_WORKSPACE/bombadil-output/trace.jsonl"
+          if [ ! -s "$trace" ]; then
+            echo "::error::Bombadil failed without writing $trace (tool error, bad version, or spec load failure)"
+            exit 1
+          fi
           names="$(jq -r '.violations[]?.name' "$trace" 2>/dev/null | sort -u | tr '\n' ' ' | sed 's/ *$//')"
+          if [ -z "$names" ]; then
+            echo "::error::Bombadil failed with no violations recorded in $trace (likely a crash or spec load failure)"
+            exit 1
+          fi
           echo "names=$names" >> "$GITHUB_OUTPUT"
-          echo "Violated: ${names:-none found in the trace}"
+          echo "Violated: $names"
 
       - name: Upload the trace
         if: ${{ !cancelled() && steps.bombadil.outcome == 'failure' }}

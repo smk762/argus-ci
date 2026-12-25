@@ -190,6 +190,22 @@ updates:
         self.assertEqual(len(found), 1, found)
         self.assertIn("npm", found[0])
 
+    def test_nested_updates_key_does_not_shadow_top_level_updates(self):
+        text = (
+            "version: 2\n"
+            "registries:\n"
+            "  my-reg:\n"
+            "    updates: ignored\n"
+            "updates:\n"
+            "  - package-ecosystem: pip\n"
+            "    directory: /\n"
+            "    schedule:\n"
+            "      interval: weekly\n"
+        )
+        found = problems(text)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("pip", found[0])
+
 
 if __name__ == "__main__":
     unittest.main()

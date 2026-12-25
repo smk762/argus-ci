@@ -131,7 +131,7 @@ def _entries(text: str) -> list[tuple[int, list[tuple[int, int, str]]]]:
         if prev_quote is not None or prev_depth > 0 or not code.strip():
             continue
         indent = len(code) - len(code.lstrip(" "))
-        if code.strip() == "updates:" or code.strip().startswith("updates:"):
+        if indent == 0 and (code.strip() == "updates:" or code.strip().startswith("updates:")):
             start, base = i, indent
             break
     if start is None:

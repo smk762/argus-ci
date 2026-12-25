@@ -291,6 +291,7 @@ class OracleAvailability(unittest.TestCase):
         combined = (proc.stdout + proc.stderr).lower()
         self.assertNotEqual(proc.returncode, 0, combined)
         self.assertNotIn("skipped", combined)
+        self.assertIn("semgrep", combined)
 
 
 if __name__ == "__main__":

@@ -1336,6 +1336,22 @@ class Batch5Rules(unittest.TestCase):
         others = set(re.findall(r"\$[A-Z]+", " ".join(_generate._ASSIGNED + _generate._EXTRA_REBIND_STMTS)))
         self.assertEqual(used & others, set())
 
+    def test_baseline_rules_and_read_baseline_reject_non_object_json(self):
+        with tempfile.TemporaryDirectory() as d:
+            for raw in ("[]", '"hello"', "42"):
+                p = Path(d) / "base.json"
+                p.write_text(raw, encoding="utf-8")
+                with self.subTest(raw=raw):
+                    with self.assertRaisesRegex(ValueError, "must be an object"):
+                        check.baseline_rules(p)
+                    with self.assertRaisesRegex(ValueError, "must be an object"):
+                        check.read_baseline(p)
+
+    def test_path_sinks_exclude_two_arg_str_replace(self):
+        self.assertNotIn("replace", _generate._PATH_METHODS)
+        self.assertIn("- pattern: $P.replace($DST)", _generate.PATH_SINKS)
+        self.assertIn("- pattern: $P.replace($DST)", _generate.DATA_SINKS)
+
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
 class Batch5Scan(unittest.TestCase):

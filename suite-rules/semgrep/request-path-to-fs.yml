@@ -6125,7 +6125,9 @@ rules:
                   - pattern: $P.$M(...)
                   - metavariable-regex:
                       metavariable: $M
-                      regex: ^(open|read_text|read_bytes|write_text|write_bytes|unlink|rmdir|mkdir|rename|replace|touch|symlink_to|hardlink_to|iterdir|glob|rglob|exists|is_file|is_dir|stat|lstat)$
+                      regex: ^(open|read_text|read_bytes|write_text|write_bytes|unlink|rmdir|mkdir|rename|touch|symlink_to|hardlink_to|iterdir|glob|rglob|exists|is_file|is_dir|stat|lstat)$
+              # Path.replace(dst) takes one argument; excluding 2-arg s.replace(old, new) avoids false positives on strings.
+              - pattern: $P.replace($DST)
               # Receiver-side link creation (symlink_to / hardlink_to) is in _PATH_METHODS above. Here $P is the
               # destination of a move (src.rename(dst) / replace) or the target of a link (link.symlink_to(target) /
               # hardlink_to), which exposes whatever file $P names. One argument for rename/replace/hardlink_to so

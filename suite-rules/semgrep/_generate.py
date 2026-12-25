@@ -561,7 +561,7 @@ PROPAGATORS = r"""    pattern-propagators:
 
 # Path methods that touch the filesystem.
 _PATH_METHODS = ("open", "read_text", "read_bytes", "write_text", "write_bytes", "unlink", "rmdir", "mkdir", "rename",
-                 "replace", "touch", "symlink_to", "hardlink_to", "iterdir", "glob", "rglob")
+                 "touch", "symlink_to", "hardlink_to", "iterdir", "glob", "rglob")
 
 
 def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, extra: tuple[str, ...] = (),
@@ -610,6 +610,8 @@ def _path_sinks(requires: str = "", methods: tuple[str, ...] = _PATH_METHODS, ex
                   - metavariable-regex:
                       metavariable: $M
                       regex: ^(""" + "|".join(methods) + """)$
+              # Path.replace(dst) takes one argument; excluding 2-arg s.replace(old, new) avoids false positives on strings.
+              - pattern: $P.replace($DST)
               # Receiver-side link creation (symlink_to / hardlink_to) is in _PATH_METHODS above. Here $P is the
               # destination of a move (src.rename(dst) / replace) or the target of a link (link.symlink_to(target) /
               # hardlink_to), which exposes whatever file $P names. One argument for rename/replace/hardlink_to so

@@ -1409,7 +1409,17 @@ class _FnAnalyzer:
                 self.contained.add(var)
 
     def _handle_assign(self, targets: list[ast.AST], val: ast.AST) -> None:
-        names = [t.id for t in targets if isinstance(t, ast.Name)]
+        if (
+            len(targets) == 1
+            and isinstance(targets[0], (ast.Tuple, ast.List))
+            and isinstance(val, (ast.Tuple, ast.List))
+            and len(targets[0].elts) == len(val.elts)
+            and not any(isinstance(e, ast.Starred) for e in (*targets[0].elts, *val.elts))
+        ):
+            for t_el, v_el in zip(targets[0].elts, val.elts):
+                self._handle_assign([t_el], v_el)
+            return
+        names = [n.id for t in targets for n in _walk_no_nested_defs(t) if isinstance(n, ast.Name)]
         if not names:
             return
         if isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute) and val.func.attr == "resolve":

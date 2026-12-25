@@ -1051,5 +1051,18 @@ class OracleTest(unittest.TestCase):
         self.assertEqual(len(found), 2, found)
 
 
+    def test_tuple_unpacking_assignment_propagates_taint(self):
+        src = (
+            "import json\n"
+            "from pathlib import Path\n"
+            "def f(root, raw):\n"
+            "    data = json.loads(raw)\n"
+            "    dst, _ = (Path(root) / data['name'], 'ok')\n"
+            "    return dst.read_text()\n"
+        )
+        found = ipj.analyze_source(src)
+        self.assertTrue(found, "expected tuple-unpacked join taint to be detected")
+
+
 if __name__ == "__main__":
     unittest.main()

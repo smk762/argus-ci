@@ -21,8 +21,8 @@ Rows a check enforces, except where a row says it only warns. The root CLAUDE.md
 | A `v1.MINOR.PATCH` release tag not made by `git bolt tag` with the key in `.bolt/release-signers` | `release-tag.yml` on the tag push (ADR-0013); a consumer's own `git bolt verify pins` refuses the pin |
 | A GitHub Release for a tag that does not verify, or for a version with no CHANGELOG.md section | `release-tag.yml` `github-release` job, which needs `signed` (`scripts/test_workflow_scripts.py::ReleaseNotes`) |
 | A third-party action in `.github/workflows/` or `.github/actions/*/action.yml` pinned to a SHA with no digest in `.bolt/pins.lock`, or a different one | `self-check.yml` `pins` job → `git bolt verify pins` (ADR-0013) |
-| A reusable workflow loses an input or a secret, changes an input's type, or gains a required one | `self-check.yml` → `scripts/check_workflows.py`, compared with `v1` (`scripts/test_check_workflows.py`) |
-| `v1` moved over a breaking change | The same check. `dev` stays `v1`-compatible, and a deliberate break must change `BASE` in `self-check.yml` to the new major in the same PR |
+| A reusable workflow loses an input or a secret, changes an input's type, or gains a required one | `self-check.yml` → `scripts/check_workflows.py`, compared with the latest release, `BASE` (`scripts/test_check_workflows.py`) |
+| `v1` moved over a breaking change | The same check. `dev` stays compatible with the latest `v1.x.y`, and a deliberate break must change `BASE` in `self-check.yml` to the new major in the same PR |
 | A workflow with no top-level `permissions:`, or a `pull_request_target` trigger | `scripts/check_workflows.py` (hygiene) |
 | A workflow that fails syntax, expression or shellcheck checks | `self-check.yml` → actionlint |
 | A suite rule without a positive and a negative fixture, or one that fires on its negative | `suite-rules-self-test.yml` (`check.py fixtures`, `test_check.py`) |

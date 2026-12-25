@@ -1138,6 +1138,22 @@ class PathAndTimeout(unittest.TestCase):
         self.assertIsInstance(timeout, (int, float))
         self.assertGreater(timeout, 0)
 
+    def test_semgrep_gets_a_longer_rule_timeout_and_never_gives_up_on_a_file(self):
+        # At semgrep's defaults (5 s, then the file is dropped after 3 rules) large files went unchecked.
+        import subprocess
+        from unittest import mock
+
+        rule = next(r for r in check.load_rules()[0] if r.tool == "semgrep")
+        fake = subprocess.CompletedProcess([], 0, '{"results": []}', "")
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, "run", return_value=fake) as run_mock:
+                check.run_semgrep([rule], Path(tmp), [])
+        cmd = run_mock.call_args.args[0]
+        self.assertEqual(cmd[cmd.index("--timeout") + 1], str(check.SEMGREP_RULE_TIMEOUT))
+        self.assertGreater(check.SEMGREP_RULE_TIMEOUT, 5)
+        self.assertLess(check.SEMGREP_RULE_TIMEOUT, check.TOOL_TIMEOUT)
+        self.assertEqual(cmd[cmd.index("--timeout-threshold") + 1], "0")
+
     def test_fixtures_refuses_rule_id_escaping_fixtures_root(self):
         for bad_id in ("../escape", "/tmp/evil"):
             rule = check.Rule(

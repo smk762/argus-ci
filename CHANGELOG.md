@@ -17,11 +17,13 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+## [1.5.1] - 2026-12-25
+
 ### Fixed
 
 - `suite-rules.yml`: a semgrep rule gets 60 seconds per file, up from 5, and a file is no longer dropped after three
   rules time out on it. Rules were skipped on large files with only a warning, so a caller with such files can see new
-  hits.
+  hits ([#208](https://github.com/smk762/argus-ci/pull/208)).
 
 ### Deprecated
 

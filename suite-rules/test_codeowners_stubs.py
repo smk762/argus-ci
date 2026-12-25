@@ -134,6 +134,10 @@ class Scan(unittest.TestCase):
         self.assertEqual(codeowners_stubs._strip_inline_comment(r"docs/special\\   "), r"docs/special\\")
         self.assertEqual(codeowners_stubs._tokens(r"docs/special\  @team"), ["docs/special ", "@team"])
 
+    def test_strip_inline_comment_preserves_hash_after_escaped_space(self):
+        self.assertEqual(codeowners_stubs._strip_inline_comment(r"docs/a\ #b @owner"), r"docs/a\ #b @owner")
+        self.assertEqual(codeowners_stubs._tokens(r"docs/a\ #b @owner"), ["docs/a #b", "@owner"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -93,7 +93,7 @@ rules:
       - by-side-effect: true
         patterns:
           - pattern-either:
-              - pattern: argus_cortex.fs.safe_join(..., $X, ...)
+              - pattern: argus_cortex.fs.safe_join($R, ..., $X, ...)
               - pattern: argus_cortex.fs.safe_name($X, ...)
               - pattern: argus_cortex.fs.safe_basename($X, ...)
           - focus-metavariable: $X

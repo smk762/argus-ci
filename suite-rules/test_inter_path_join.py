@@ -1025,6 +1025,31 @@ class OracleTest(unittest.TestCase):
             with self.subTest(expr=expr):
                 self.assertTrue(ipj._is_allowlist_expr(ipj.ast.parse(expr, mode="eval").body))
 
+    def test_constant_json_loads_is_not_tainted(self):
+        self.assertEqual(
+            ipj._expr_tainted(ipj.ast.parse("json.loads('{}')", mode="eval").body, set(), set(), {}, set()),
+            set(),
+        )
+        self.assertTrue(
+            ipj._expr_tainted(ipj.ast.parse("json.loads(raw)", mode="eval").body, set(), set(), {}, set())
+        )
+        src = (
+            "import json\n"
+            "from pathlib import Path\n"
+            "def f(root):\n"
+            "    cfg = json.loads('{\"k\": \"ok.txt\"}')\n"
+            "    return (Path(root) / cfg['k']).read_text()\n"
+        )
+        self.assertEqual(ipj.analyze_source(src), [])
+
+    def test_record_deduplicates_by_line_function_and_detail_not_line_only(self):
+        src = (
+            "from pathlib import Path\n"
+            "def f(root, name, rel): return (Path(root) / name).read_text() + (Path(root) / rel).read_text()\n"
+        )
+        found = ipj.analyze_source(src)
+        self.assertEqual(len(found), 2, found)
+
 
 if __name__ == "__main__":
     unittest.main()

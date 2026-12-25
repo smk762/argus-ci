@@ -684,6 +684,8 @@ def _expr_tainted(
             if node.args[0].value.lower() in DATA_KEYS:
                 return {ast.unparse(node)}
         if cname in {"loads", "load", "safe_load"}:
+            if node.args and all(isinstance(a, ast.Constant) for a in node.args) and not node.keywords:
+                return set()
             return {f"{cname}(...)"}
     return set()
 
@@ -1602,12 +1604,13 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
 
     # Pass 3: collect all direct sink findings and all path-builder usages across the whole module
     findings: list[Finding] = []
-    reported: set[int] = set()
+    reported: set[tuple[int, str, str]] = set()
     builders_used_in_sink: set[tuple[str | None, str]] = set()
 
     def record(lineno: int, fn_name: str, detail: str) -> None:
-        if lineno not in reported and not _silenced(lines, rule_id, lineno):
-            reported.add(lineno)
+        key = (lineno, fn_name, detail)
+        if key not in reported and not _silenced(lines, rule_id, lineno):
+            reported.add(key)
             findings.append(Finding(lineno, fn_name, detail))
 
     for fn in funcs:

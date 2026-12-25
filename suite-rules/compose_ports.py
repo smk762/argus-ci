@@ -461,7 +461,7 @@ def _problems(service: dict) -> list[tuple[int, str, int]]:
 
 
 def _silence(rule_id: str) -> re.Pattern[str]:
-    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}\b")
+    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}(?![\w.-])")
 
 
 def _silenced(lines: list[str], rule_id: str, *numbers: int) -> bool:

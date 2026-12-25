@@ -1352,6 +1352,23 @@ class Batch5Rules(unittest.TestCase):
         self.assertIn("- pattern: $P.replace($DST)", _generate.PATH_SINKS)
         self.assertIn("- pattern: $P.replace($DST)", _generate.DATA_SINKS)
 
+    def test_load_rules_rejects_string_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            cat = Path(d) / "catalogue.toml"
+            cat.write_text(
+                '[[rules]]\nid = "r"\nclass = "c"\ntool = "ruff"\nmessage = "m"\ncodes = "S603"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "list of strings"):
+                check.load_rules(cat)
+
+    def test_admin_fail_open_matches_additional_credential_names(self):
+        text = (check.HERE / "semgrep" / "admin-fail-open.yml").read_text(encoding="utf-8")
+        rx = re.compile(r"(?i)^[\w.]*(token|secret|api_?key|password|passwd|credential|expected|admin_?key)\w*$")
+        self.assertIn("password|passwd|credential|expected|admin_?key", text)
+        for name in ("password", "passwd", "credential", "expected", "admin_key", "api_token"):
+            self.assertIsNotNone(rx.match(name), name)
+
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
 class Batch5Scan(unittest.TestCase):

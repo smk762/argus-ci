@@ -112,6 +112,9 @@ def _cmd(env: str, default: str) -> list[str]:
 
 
 TOOL_TIMEOUT = 600
+# Seconds one semgrep rule may spend on one file. semgrep's default, 5, is too short for the suite's largest files
+# (4,000 lines and up), and a rule that runs out reports nothing for that file.
+SEMGREP_RULE_TIMEOUT = 60
 
 
 def _line(root: Path, rel: str, n: int) -> str:
@@ -176,7 +179,8 @@ def run_semgrep(rules: list[Rule], root: Path, paths: list[str], *, exclude: tup
     if not sem:
         return []
     cmd = [*_cmd("SEMGREP", "semgrep"), "scan", "--json", "--metrics", "off", "--quiet", "--disable-version-check",
-           "--no-git-ignore"]
+           # Threshold 0: by default, three rules timing out on a file make semgrep skip the rest of the rules on it.
+           "--timeout", str(SEMGREP_RULE_TIMEOUT), "--timeout-threshold", "0", "--no-git-ignore"]
     for r in sem:
         cmd += ["--config", str(r.semgrep_config)]
     for e in exclude:

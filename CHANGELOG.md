@@ -17,6 +17,12 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Fixed
+
+- `suite-rules.yml`: a semgrep rule gets 60 seconds per file, up from 5, and a file is no longer dropped after three
+  rules time out on it. Rules were skipped on large files with only a warning, so a caller with such files can see new
+  hits.
+
 ### Deprecated
 
 - The moving `v1` tag. It stays at v1.0.0 and gets no fixes: pin a release by commit SHA

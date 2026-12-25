@@ -237,7 +237,10 @@ def check_index(index_path: str, index: str | None, adrs: list[Adr]) -> list[str
         linked.update(targets)
         if targets:
             # A row may cite other ADRs ("superseded by [0007](...)"); it is the row of the first one it links.
-            rows.setdefault(targets[0], line)
+            # Prefer table rows (`| ...`) over prose links so an intro link before the table never shadows the status check.
+            first = targets[0]
+            if first not in rows or (line.lstrip().startswith("|") and not rows[first].lstrip().startswith("|")):
+                rows[first] = line
     for name, a in sorted(names.items()):
         row = rows.get(name)
         if row is None:

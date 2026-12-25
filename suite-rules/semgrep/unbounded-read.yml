@@ -5,9 +5,10 @@ rules:
     message: >-
       Outside data (a request body, upload, HTTP response, or archive member) is read into memory
       with no byte cap. Use argus_cortex.limits (read_body / BodyCap, read_upload, read_response,
-      read_member) or argus_cortex.net.fetch, or pass an explicit size cap to .read(n). If a route
-      is already wrapped in argus_cortex.server.BodyCap or bounded by design, mark the line with a
-      reasoned `# nosemgrep: unbounded-read`.
+      read_member) or argus_cortex.net.fetch; for streams and UploadFile you may alternatively pass
+      an explicit size cap to .read(n) (for ZipFile/TarFile archive members, use
+      argus_cortex.limits.read_member). If a route is already wrapped in argus_cortex.server.BodyCap
+      or bounded by design, mark the line with a reasoned `# nosemgrep: unbounded-read`.
     metadata:
       class: unbounded_resource
       catalogue: argus-ci/suite-rules

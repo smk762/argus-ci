@@ -128,6 +128,12 @@ class Scan(unittest.TestCase):
             self.assertEqual(len(hits), 1, hits)
             self.assertEqual(hits[0][0], "AGENTS.md")
 
+    def test_strip_inline_comment_preserves_trailing_escaped_space(self):
+        self.assertEqual(codeowners_stubs._strip_inline_comment(r"docs/special\ "), r"docs/special\ ")
+        self.assertEqual(codeowners_stubs._strip_inline_comment(r"docs/special\   # comment"), r"docs/special\ ")
+        self.assertEqual(codeowners_stubs._strip_inline_comment(r"docs/special\\   "), r"docs/special\\")
+        self.assertEqual(codeowners_stubs._tokens(r"docs/special\  @team"), ["docs/special ", "@team"])
+
 
 if __name__ == "__main__":
     unittest.main()

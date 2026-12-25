@@ -103,7 +103,8 @@ runs:
               newest=$(gh api "repos/$REPO/commits/${head#branch:}" -q .sha)
               [ "$newest" = "$SHA" ] || reason="${head#branch:} has moved past ${SHA::7}; its own run deploys" ;;
             tag)
-              newest=$(gh api --paginate "repos/$REPO/tags" -q '.[].name' | grep -E '^v[0-9]' | sort -V | tail -1 || true)
+              tags=$(gh api --paginate "repos/$REPO/tags" -q '.[].name')
+              newest=$(grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$tags" | sort -V | tail -1 || true)
               [ "$newest" = "${REF#refs/tags/}" ] || reason="${REF#refs/tags/} is not the newest release ($newest)" ;;
           esac
           [ -z "${reason:-}" ] || plan=$(sed -e 's/^go=.*/go=false/' -e "s|^reason=.*|reason=$reason|" <<<"$plan")

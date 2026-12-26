@@ -82,8 +82,15 @@ def load_rules(path: Path = CATALOGUE) -> tuple[list[Rule], dict[str, str]]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     rules = []
     for r in data["rules"]:
+        raw_codes = r.get("codes")
+        if raw_codes is None:
+            codes: tuple[str, ...] = ()
+        elif isinstance(raw_codes, list) and all(isinstance(c, str) for c in raw_codes):
+            codes = tuple(raw_codes)
+        else:
+            raise ValueError(f"{r['id']}: codes must be a list of strings")
         rule = Rule(id=r["id"], cls=r["class"], tool=r["tool"], severity=r.get("severity", "MEDIUM"),
-                    message=r["message"], codes=tuple(r.get("codes") or ()), kind=r.get("kind", "guard"))
+                    message=r["message"], codes=codes, kind=r.get("kind", "guard"))
         if rule.kind not in ("guard", "convention"):
             raise ValueError(f"{rule.id}: kind must be guard or convention")
         if rule.tool == "ruff" and not rule.codes:

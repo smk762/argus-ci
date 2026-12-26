@@ -97,6 +97,13 @@ class Scan(unittest.TestCase):
         hits = _repo({"AGENTS.md": "stub\n", MDC: "rule\n", ".github/CODEOWNERS": "/AGENTS.md @smk762\n"})
         self.assertEqual([hit[0] for hit in hits], [MDC])
 
+    def test_an_ownerless_pattern_two_stubs_share_is_reported_once(self):
+        hits = _repo({"AGENTS.md": "stub\n", MDC: "rule\n", ".github/CODEOWNERS": "# owners\n*\n"})
+        self.assertEqual([(rel, line) for rel, line, _detail in hits], [(".github/CODEOWNERS", 2)])
+        hits = _repo({"AGENTS.md": "stub\n", MDC: "rule\n", ".github/CODEOWNERS": "/AGENTS.md\n/.cursor/\n"})
+        self.assertEqual([(rel, line) for rel, line, _detail in hits],
+                         [(".github/CODEOWNERS", 1), (".github/CODEOWNERS", 2)])
+
     def test_a_team_and_an_email_count(self):
         self.assertEqual(_repo({
             "AGENTS.md": "stub\n",

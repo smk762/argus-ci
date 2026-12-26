@@ -4,6 +4,8 @@ import io
 import json
 import os
 import re
+import shlex
+import shutil
 import sys
 import tempfile
 import unittest
@@ -452,7 +454,10 @@ class Generate(unittest.TestCase):
         # Every guard that is not a raising call has to reject: no `if X in C: pass`-style sanitizer.
         # The three by side effect are the raising validator and relative_to() on a resolved path, twice.
         self.assertEqual(san.count("by-side-effect: true"), 3)
-        self.assertEqual(san.count(".relative_to(...)\n"), 2)
+        self.assertEqual(len(re.findall(r"- pattern: \$X(?:\.resolve\(\.\.\.\))?\.relative_to\(\.\.\.\)\n", san)), 2)
+        # The one other use clears only the statements after the call, in the call's own block.
+        for region in re.findall(r"- pattern-inside: \|\n +(\S*(?: = \S*)?\.relative_to\(\.\.\.\)\n +\S+)", san):
+            self.assertRegex(region, r"\n +\.\.\.$")
 
     def test_containment_checks_need_a_resolved_path(self):
         # Neither is_relative_to() nor commonpath() collapses `..`: on an unresolved path they confine nothing.
@@ -788,12 +793,21 @@ class RuleExclusions(unittest.TestCase):
 
 
 def _semgrep_available() -> bool:
-    import shutil
-    return bool(os.environ.get("SEMGREP")) or shutil.which("semgrep") is not None
+    """Whether the command the tests would run exists: $SEMGREP's first word (`uvx --from semgrep semgrep`), else semgrep."""
+    cmd = check._cmd("SEMGREP", "semgrep")
+    return bool(cmd) and shutil.which(cmd[0]) is not None
 
 
 def _in_ci() -> bool:
     return os.environ.get("CI", "").lower() in {"1", "true", "yes"} or bool(os.environ.get("GITHUB_ACTIONS"))
+
+
+class SemgrepProbe(unittest.TestCase):
+    def test_semgrep_env_must_name_a_command_that_exists(self):
+        for value, there in ((f"{shlex.quote(sys.executable)} -m semgrep", True), ("/nonexistent/semgrep-old", False),
+                             ("no-such-command --from semgrep semgrep", False), (" ", False)):
+            with self.subTest(value), mock.patch.dict(os.environ, {"SEMGREP": value}):
+                self.assertIs(_semgrep_available(), there)
 
 
 @unittest.skipUnless(_semgrep_available() or _in_ci(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
@@ -809,6 +823,7 @@ class ExclusionScan(unittest.TestCase):
     def test_every_function_in_the_new_positive_fixtures_is_a_hit(self):
         self.assertEqual(self.hits("token-compare", "positive_type_and_token_fields.py"), 4)
         self.assertEqual(self.hits("token-compare", "positive_token_constants.py"), 4)
+        self.assertEqual(self.hits("token-compare", "positive_hmac_constructors.py"), 4)
         self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_scheme_denylist.py"), 3)
         self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_check_not_before.py"), 4)
         self.assertEqual(self.hits("urllib-scheme-allowlist", "negative_check_before.py"), 0)
@@ -1354,13 +1369,12 @@ class Batch5Rules(unittest.TestCase):
 
     def test_relative_to_sanitizer_rejects_swallowed_try_except(self):
         text = (check.HERE / "semgrep" / "request-path-to-fs.yml").read_text()
-        self.assertIn("except ...:", text)
         self.assertIn("- pattern: $X.resolve(...).relative_to(...)", text)
         self.assertIn("- pattern: $X.relative_to(...)", text)
         for pat in ("- pattern: $X.resolve(...).relative_to(...)", "- pattern: $X.relative_to(...)"):
             after = text.split(pat, 1)[1].split("- focus-metavariable: $X", 1)[0]
             self.assertIn("pattern-not-inside:", after, pat)
-            self.assertIn("except ...:", after, pat)
+            self.assertIn("except $E as $N:", after, pat)
 
     def test_urllib_validator_requires_leaving_and_literal_checks_reassignment(self):
         text = (check.HERE / "semgrep" / "urllib-scheme-allowlist.yml").read_text()
@@ -1378,6 +1392,23 @@ class Batch5Rules(unittest.TestCase):
         self.assertIn("if <... len($B) ...>:", text)
         self.assertIn(".read(None)", text)
         self.assertIn("comparison: $N < 0", text)
+
+    def test_load_rules_rejects_string_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            cat = Path(d) / "catalogue.toml"
+            cat.write_text(
+                '[[rules]]\nid = "r"\nclass = "c"\ntool = "ruff"\nmessage = "m"\ncodes = "S603"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "list of strings"):
+                check.load_rules(cat)
+
+    def test_admin_fail_open_matches_additional_credential_names(self):
+        text = (check.HERE / "semgrep" / "admin-fail-open.yml").read_text(encoding="utf-8")
+        rx = re.compile(r"(?i)^[\w.]*(token|secret|api_?key|password|passwd|credential|expected|admin_?key)\w*$")
+        self.assertIn("password|passwd|credential|expected|admin_?key", text)
+        for name in ("password", "passwd", "credential", "expected", "admin_key", "api_token"):
+            self.assertIsNotNone(rx.match(name), name)
 
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
@@ -1432,7 +1463,9 @@ class Batch5Scan(unittest.TestCase):
 
     def test_relative_to_swallowed_in_try_except_is_reported(self):
         self.assert_every_function_hit("request-path-to-fs", "positive_relative_to_swallowed.py")
-        self.assertEqual(self.lines("request-path-to-fs", "negative_relative_to_reraised.py")[1], set())
+        self.assert_every_function_hit("request-path-to-fs", "positive_relative_to_handlers.py")
+        for fixture in ("negative_relative_to_reraised.py", "negative_relative_to_handlers.py"):
+            self.assertEqual(self.lines("request-path-to-fs", fixture)[1], set(), fixture)
 
     def test_urllib_validator_that_only_logs_and_reassigned_literal_are_reported(self):
         self.assert_every_function_hit("urllib-scheme-allowlist", "positive_validator_logs_only.py",
@@ -1440,10 +1473,13 @@ class Batch5Scan(unittest.TestCase):
         self.assert_every_function_hit("urllib-scheme-allowlist", "positive_literal_reassigned.py")
         self.assertEqual(self.lines("urllib-scheme-allowlist", "negative_validator.py")[1], set())
         self.assertEqual(self.lines("urllib-scheme-allowlist", "negative_literal.py")[1], set())
+        self.assertEqual(self.lines("urllib-scheme-allowlist", "negative_literal_order.py")[1], set())
 
     def test_unbounded_read_stream_non_cap_if_and_tar_none_or_negative_are_reported(self):
         self.assert_every_function_hit("unbounded-read", "positive_stream_if_and_tar_args.py")
+        self.assert_every_function_hit("unbounded-read", "positive_stream_if_no_cap.py")
         self.assertEqual(self.lines("unbounded-read", "negative.py")[1], set())
+        self.assertEqual(self.lines("unbounded-read", "negative_stream_caps.py")[1], set())
 
 
 if __name__ == "__main__":

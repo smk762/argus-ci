@@ -225,6 +225,7 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
             except ValueError:
                 unreadable = True
     hits: list[tuple[str, int, str]] = []
+    reported_patterns: set[int] = set()  # CODEOWNERS lines already reported: several stubs can share one
     resolved_root = root.resolve()
     for rel, match in present:
         target = (resolved_root / rel).resolve()
@@ -254,7 +255,8 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
         detail = f"{winner.pattern!r} matches /{match} but names no owner (@user, @org/team, or an email)"
         if _selected(CODEOWNERS, paths):
             # Silencing the pattern line settles it. Don't also report the stub.
-            if not _silenced(owner_lines, rule_id, winner.line):
+            if winner.line not in reported_patterns and not _silenced(owner_lines, rule_id, winner.line):
+                reported_patterns.add(winner.line)
                 hits.append((CODEOWNERS, winner.line, detail))
         elif _selected(rel, paths) and not _silenced(stub_lines, rule_id, 1):
             hits.append((rel, 1, detail))

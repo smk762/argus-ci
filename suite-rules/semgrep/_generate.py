@@ -366,32 +366,46 @@ _CORTEX_VALIDATORS = f"""      # argus_cortex.fs's own functions, import-aware; 
           - focus-metavariable: $X"""
 
 
-def _try_swallows(rejects: tuple[str, ...]) -> str:
-    """Exclude a side-effect sanitizer inside a try/except that catches and does not leave."""
-    lines = [
-        "          - pattern-not-inside:",
-        "              patterns:",
-        "                - pattern: |",
-        "                    try:",
-        "                      ...",
-        "                    except ...:",
-        "                      ...",
-    ]
-    for r in rejects:
-        lines += [
-            "                - pattern-not: |",
-            "                    try:",
-            "                      ...",
-            "                    except ...:",
-            "                      ...",
-            f"                      {r}",
-        ]
-    return "\n".join(lines)
+# Ways an except handler leaves, so the code after the try runs only when nothing was caught.
+_LEAVES = ("raise", "raise ...", "raise $EXC from $CAUSE", "abort(...)", "flask.abort(...)", "return ...", "continue", "break",
+           "sys.exit(...)")
+
+
+def _not_swallowed() -> str:
+    """Keeps a raising call from counting as a check for the code after a `try` that catches its ValueError and goes on.
+
+    A handler that leaves is fine, and so is a try with an `else`: that runs only when nothing was raised. One block per
+    way to write the handler, so a second handler that leaves (`except KeyError: raise`) does not excuse this one.
+    """
+    catches = "^(ValueError|Exception|BaseException)$"
+    named = ("              - metavariable-regex:\n                  metavariable: $E\n"
+             f"                  regex: {catches}")
+    heads = [("except $E:", named), ("except $E as $N:", named), ("except:", "")]
+    for e in ("ValueError", "Exception"):
+        heads += [(f"except (..., {e}, ...):", ""), (f"except (..., {e}, ...) as $N:", "")]
+    out = []
+    for head, where in heads:
+        body = f"try:\n    ...\n{head}\n    ..."
+        out.append("          - pattern-not-inside:\n              patterns:\n                - pattern: |\n" + _indent(body, 24))
+        out += ["                - pattern-not: |\n" + _indent(f"{body}{tail}", 24)
+                for tail in (*(f"\n    {leave}" for leave in _LEAVES), "\nelse:\n    ...")]
+        if where:
+            out.append(_indent(where, 2))
+    return "\n".join(out)
+
+
+def _checked_in_try(call: str, where: str = "") -> str:
+    """The rest of the block after a raising *call*: reached only when it did not raise, whatever a handler does."""
+    anchors = [call, f"$OUT = {call}"]
+    return ("      - patterns:\n          - pattern-either:\n"
+            + "\n".join(f"              - pattern-inside: |\n                  {a}\n                  ..." for a in anchors)
+            + "\n" + _not_after_assignment([f"{a}\n...\n$X = $V\n..." for a in anchors]) + where
+            + "\n          - pattern: $X")
 
 
 def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] = REJECTS,
                 extra: tuple[str, ...] = ()) -> str:
-    no_swallow = _try_swallows(rejects)
+    no_swallow = _not_swallowed()
     return "\n".join([
     """    pattern-sanitizers:
       - pattern: int(...)
@@ -414,6 +428,9 @@ def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] 
           - pattern: $X.relative_to(...)
 {no_swallow}
           - focus-metavariable: $X""",
+    "      # The rest of the try body after either call: it runs only when nothing was raised.",
+    _checked_in_try("$X.resolve(...).relative_to(...)"),
+    _checked_in_try("$X.relative_to(...)", _RESOLVED),
     *extra,
     _guard(["not $X.resolve(...).is_relative_to(...)", "$X.resolve(...).parent != $B", "$B != $X.resolve(...).parent",
             *_commonpath("$X.resolve(...)"), *_commonpath("str($X.resolve(...))")],

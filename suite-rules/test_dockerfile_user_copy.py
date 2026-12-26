@@ -44,6 +44,21 @@ class Fixtures(unittest.TestCase):
 
 
 class Walk(unittest.TestCase):
+    def test_a_named_path_outside_the_repo_is_not_read(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "repo"
+            (root / "tests").mkdir(parents=True)
+            (root / "tests" / "test_in.py").write_text(_keyword_source())
+            (Path(d) / "out").mkdir()
+            (Path(d) / "out" / "test_out.py").write_text(_keyword_source())
+            (root / "tests" / "test_link.py").symlink_to(Path(d) / "out" / "test_out.py")
+            for paths in (["../out/test_out.py"], ["../out"], [str(Path(d) / "out")], ["tests/test_link.py"]):
+                with self.subTest(paths):
+                    self.assertEqual(dockerfile_user_copy._files(root, paths, ()), [])
+            for paths in (["tests/test_in.py"], ["tests/../tests/test_in.py"], ["tests"]):
+                with self.subTest(paths):
+                    self.assertTrue(dockerfile_user_copy.scan(root, paths, (), "dockerfile-user-copy"))
+
     def test_only_test_files_are_scanned_and_a_bare_mark_does_not_silence(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)

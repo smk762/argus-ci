@@ -79,6 +79,16 @@ rules:
                   - metavariable-regex:
                       metavariable: $OTHER
                       regex: '^(?![rRbBuUfF]{0,2}(?:"""|''''''|"|'')https?://(?![\s\S]*\b(?:if|else|or|and)\b))'
+      # A call between the two still opens the literal.
+      - pattern-not-inside:
+          patterns:
+            - pattern: |
+                $URL = $LITERAL
+                ...
+                $URL = $OTHER
+            - metavariable-regex:
+                metavariable: $LITERAL
+                regex: '^[rRbBuUfF]{0,2}(?:"""|''''''|"|'')https?://(?![\s\S]*\b(?:if|else|or|and)\b)'
       # urlopen(Request(...)): the Request call is the one checked and reported.
       - pattern-not: urllib.request.urlopen(urllib.request.Request(...), ...)
       - pattern-not: urllib.request.urlopen(urllib.request.Request(...))

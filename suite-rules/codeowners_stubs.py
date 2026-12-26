@@ -86,6 +86,8 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
     still means "this directory". A pattern with no slash matches that name in any directory.
     ``*`` does not cross ``/``. ``**`` between slashes does. A trailing ``/*`` does not match
     another directory level. A trailing ``/`` matches the directory and everything under it.
+    In ``[...]``, ``-`` between two characters is a range, a leading ``!`` or ``^`` negates, and
+    ``*`` and ``?`` are plain characters. A class never matches ``/``.
     """
     if not pattern:
         raise ValueError("empty CODEOWNERS pattern")
@@ -96,6 +98,7 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
     one_level = pattern.endswith("/*")
     body = pattern.strip("/")
     in_class = False
+    class_start = 0  # index of the class's first member: a `]` there is a plain character
     escaped = False
     chars = enumerate(body)
     for i, ch in chars:
@@ -105,6 +108,13 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
             continue
         if ch == "\\":
             escaped = True
+            continue
+        if in_class:
+            if ch == "]" and i > class_start:
+                in_class = False
+                regex += "]"
+            else:
+                regex += ch if ch == "-" else re.escape(ch)
             continue
         if ch == "*":
             doubled = i + 1 < len(body) and body[i + 1] == "*"
@@ -121,10 +131,11 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
             regex += "[^/]"
         elif ch == "[":
             in_class = True
-            regex += "["
-        elif ch == "]" and in_class:
-            in_class = False
-            regex += "]"
+            negated = body[i + 1 : i + 2] in ("!", "^")
+            if negated:
+                next(chars, None)
+            class_start = i + 2 if negated else i + 1
+            regex += "(?!/)[^" if negated else "(?!/)["
         else:
             regex += re.escape(ch)
     if escaped or in_class:
@@ -135,7 +146,10 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
         regex += r"\Z"
     else:
         regex += r"(?:\Z|/)"
-    return re.compile(regex)
+    try:
+        return re.compile(regex)
+    except re.error as exc:  # a range that runs backwards, `[z-a]`
+        raise ValueError(f"CODEOWNERS pattern cannot be read: {pattern}") from exc
 
 
 class _Rule:

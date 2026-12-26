@@ -35,6 +35,11 @@ the Release page does not resolve relative ones.
   once, not once per file it matches, and `dockerfile-user-copy` ignores a path that leads outside the repository.
 - `suite-check.yml`: the ADR check reads front matter such as `[WIP] Rework [v2]` as text, not a list, and the
   decision check sees a name added to `__all__` inside an `if`, `try`, `with` or loop, so removing it later is flagged.
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer clear the `else` or `elif` of
+  `if is_within(root, p) and ...:`, where the containment check may have failed, so a caller with one can see new hits.
+  `agent-instruction-owners` reads a character class in a CODEOWNERS pattern (`[0-9]`, `[!a]`) as a range or a negation.
+- `suite-check.yml`: the Dockerfile user check expands `${VAR-x}`, `${VAR+x}` and `${VAR:?message}` as Docker does, and
+  fails a `USER` or a final `FROM` whose expansion Docker does not have, such as `${VAR:=x}`. It used to let these pass.
 - `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
   mypy now shows mypy's own error.
 

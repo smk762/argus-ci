@@ -234,6 +234,7 @@ updates:
         self.assertFalse(_opens_scalar(line, line.index("'")))
         self.assertTrue(_opens_scalar("- 'deps", 2))
         self.assertTrue(_opens_scalar("  - 'deps", 4))
+        self.assertTrue(_opens_scalar("- - 'deps", 4))
 
 
 if __name__ == "__main__":

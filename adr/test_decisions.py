@@ -511,6 +511,7 @@ class Git(unittest.TestCase):
             "  | --- | x |\n"
         )
         self.assertEqual(decisions._nevers(text), ["keep first", "---"])
+        self.assertEqual(decisions._nevers("## Must never happen\n| Never | By |\n|-|:-:|\n| a | b |\n"), ["a"])
 
     def test_wire_schema_rename_detects_major_bump(self):
         old = '{"properties": {"schema_version": {"const": "1.0"}}}'

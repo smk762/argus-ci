@@ -550,7 +550,7 @@ def _nevers(text: str | None, *, any_heading: bool = False) -> list[str]:
             continue
         if not (inside and line.lstrip().startswith("|")):
             after_row = False
-        elif re.match(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$", line):
+        elif re.match(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$", line):
             if after_row:
                 rows.pop()  # the row before each table's `|---|` is its header
             after_row = False

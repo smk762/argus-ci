@@ -27,6 +27,8 @@ the Release page does not resolve relative ones.
 - `suite-rules.yml`: `data-path-join` and `request-path-to-fs` no longer take a two-argument `text.replace(old, new)`
   for a file move, and a baseline file that is not a JSON object fails with a message that says so
   ([#216](https://github.com/smk762/argus-ci/pull/216)).
+- `suite-rules.yml`: `token-compare` also reports a digest from `hmac.HMAC(...)` or `hmac.digest(...)` compared with `==`
+  or `!=`, so a caller that does this can see new hits.
 
 ## [1.5.1] - 2026-12-25
 
@@ -149,7 +151,7 @@ the Release page does not resolve relative ones.
 
 - `python-ci.yml`: the default `python-versions` is `["3.12", "3.13"]`; it was `["3.11", "3.12"]`. A caller that still
   supports 3.11 and uses the default must now list it (#129, #131).
-- `docs-check.yml`: the default `python-version` is 3.13; it was 3.12 (#131).
+- `docs-check.yml`: the default `python-version` is 3.13; it was 3.12. A caller that still needs 3.12 must set `python-version: "3.12"` (#131).
 
 ### Fixed
 
@@ -235,7 +237,8 @@ The first immutable release tag. Before it, callers could only follow the moving
 - A reusable workflow reads its scripts from the commit it was called at, so a caller can pin argus-ci by SHA
   ([ADR-0011](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
 
-[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.5.0...dev
+[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.5.1...dev
+[1.5.1]: https://github.com/smk762/argus-ci/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/smk762/argus-ci/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/smk762/argus-ci/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/smk762/argus-ci/compare/v1.2.0...v1.3.0

@@ -424,5 +424,39 @@ class ReleaseNotes(unittest.TestCase):
         self.assertEqual((co.get("with") or {}).get("fetch-depth"), 0)
 
 
+class AgentStub(unittest.TestCase):
+    """The command that fetches an agent's instructions refuses a base that isn't https itself, not only in prose."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def fetch(self, stub: str, base: str) -> tuple[int, str]:
+        """(exit code, the arguments curl got) from running *stub*'s fetch command with *base*. curl is a fake."""
+        command = re.search(r"^`(.*/audit/agent-flow\?repo=argus-ci\")`", (self.ROOT / stub).read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(command, stub)
+        with tempfile.TemporaryDirectory() as tmp:
+            curl = Path(tmp) / "curl"
+            curl.write_text(f'#!/bin/sh\necho "$@" > "{tmp}/args"\n', encoding="utf-8")
+            curl.chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "AI_AUDIT_PUBLIC_BASE_URL": base}
+            code = subprocess.run(["bash", "-c", command.group(1)], env=env, capture_output=True, timeout=30).returncode
+            args = Path(tmp) / "args"
+            return code, args.read_text(encoding="utf-8") if args.exists() else ""
+
+    def test_only_an_https_host_is_fetched_and_redirects_stay_on_https(self):
+        for stub in ("AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"):
+            for base in ("https://audit.example.com", "https://audit.example.com:8443"):
+                with self.subTest(stub=stub, base=base):
+                    code, args = self.fetch(stub, base)
+                    self.assertEqual(code, 0)
+                    self.assertIn("--proto =https --proto-redir =https", args)
+                    self.assertIn(f"{base}/audit/agent-flow?repo=argus-ci", args)
+            for base in ("", "http://audit.example.com", "file:///etc", "https://audit.example.com@evil.example",
+                         "https://evil.example/x?y="):
+                with self.subTest(stub=stub, base=base):
+                    code, args = self.fetch(stub, base)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(args, "", "curl ran")
+
+
 if __name__ == "__main__":
     unittest.main()

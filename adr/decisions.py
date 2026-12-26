@@ -39,7 +39,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
 
 ADR_FILE = re.compile(r"^docs/adr/\d{4}-[a-z0-9-]+\.md$")
@@ -455,16 +455,32 @@ def _all(text: str | None) -> set[str] | None:
                                  else names(ast.List([e], ast.Load())) or set() for e in node.elts))
         return names(node) or set()
 
+    def statements(body: list[ast.stmt], nested: bool = False) -> Iterator[tuple[ast.stmt, bool]]:
+        """Each module-level statement in source order, with whether it sits in an `if`, `try`, `with`, loop or
+        `match`. A function's or class's own `__all__` is not the module's."""
+        for stmt in body:
+            yield stmt, nested
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            blocks = [getattr(stmt, "body", []), *(h.body for h in getattr(stmt, "handlers", [])),
+                      getattr(stmt, "orelse", []), getattr(stmt, "finalbody", []),
+                      *(c.body for c in getattr(stmt, "cases", []))]
+            for block in blocks:
+                if isinstance(block, list):  # an `ast.IfExp`'s body is an expression, but that is no statement
+                    yield from statements(block, True)
+
     exports: set[str] | None = None
-    # Every top-level assignment, `+=`, `.extend()`, `.append()`, `.insert()` and `.remove()`, in order. A mutation
+    # Every module-level assignment, `+=`, `.extend()`, `.append()`, `.insert()` and `.remove()`, in order. A mutation
     # that can't be followed (`+= sub.__all__`, `.clear()`) keeps the names read so far: names dropped from the
-    # literal assignment are still removals.
-    for node in tree.body:
+    # literal assignment are still removals. One in a block (`if sys.platform == ...: __all__ += [...]`,
+    # `try: ... except ImportError: __all__ = [...]`) may or may not run, so it only adds: a name some branch exports
+    # is exported, and a later change that drops it is a removal.
+    for node, nested in statements(tree.body):
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if any(is_all(t) for t in targets) and node.value is not None:  # `__all__: list[str]` declares only
                 if (value := names(node.value)) is not None:
-                    exports = value
+                    exports = value | exports if nested and exports is not None else value
                 elif exports is None or not any(is_all(n) for n in ast.walk(node.value)):
                     return None  # a non-literal replacement makes the export set unknown
                 else:
@@ -484,7 +500,7 @@ def _all(text: str | None) -> set[str] | None:
                 exports |= added
             elif text is not None and (call.func.attr, len(call.args)) in (("append", 1), ("insert", 2)):
                 exports.add(text)
-            elif text is not None and (call.func.attr, len(call.args)) == ("remove", 1):
+            elif text is not None and (call.func.attr, len(call.args)) == ("remove", 1) and not nested:
                 exports.discard(text)
     return exports
 

@@ -770,6 +770,26 @@ class OracleTest(unittest.TestCase):
         self.assertEqual([h.line for h in ipj.analyze_source(src_kwonly)], [4])
         self.assertEqual(ipj.analyze_source(src_posonly), [])
 
+    def test_a_helper_that_returns_another_passthrough_is_one(self):
+        chained = (
+            "def outer(name):\n"
+            "    return middle(0, value=name)\n"
+            "def middle(n, value):\n"
+            "    return inner(value)\n"
+            "def inner(v):\n"
+            "    return v\n"
+            "def f(root, filename):\n"
+            "    open(root / outer(filename))\n"
+        )
+        guarded = chained.replace("    return middle(0, value=name)\n",
+                                  "    name = safe_name(name)\n    return middle(0, value=name)\n")
+        other_arg = chained.replace("middle(0, value=name)", "middle(name, value='fixed')")
+        recursive = "def loop(v):\n    return loop(v)\ndef f(root, filename):\n    open(root / loop(filename))\n"
+        self.assertEqual([h.line for h in ipj.analyze_source(chained)], [8])
+        self.assertEqual(ipj.analyze_source(guarded), [])
+        self.assertEqual(ipj.analyze_source(other_arg), [])
+        self.assertEqual(ipj.analyze_source(recursive), [])
+
     def test_taint_propagates_through_pathlib_div_operator(self):
         src_div = (
             "from pathlib import Path\n"
@@ -920,6 +940,15 @@ class OracleTest(unittest.TestCase):
             "x not in DENY_LIST",
             "x not in BLOCK_LIST",
             "x not in UNSAFE_PATHS",
+            "x not in DENYLIST_NAMES",
+            "x not in DENYLIST",
+            "x not in BLOCKLIST_PATHS",
+            "x not in BLACKLIST_NAMES",
+            "x not in BANLIST",
+            "x not in EXCLUDED_DIRS",
+            "x not in EXCLUDES",
+            "x not in NOT_ALLOWED",
+            "x not in settings.DENYLIST_PATHS",
         ):
             with self.subTest(expr=expr):
                 test = ipj.ast.parse(expr, mode="eval").body
@@ -930,6 +959,10 @@ class OracleTest(unittest.TestCase):
             "x not in {settings.ALLOWED_DIR}",
             "x not in UNIT_TEST_ROOTS",
             "x not in BANNER_DIRS",
+            "x not in DENYLISTED_BY",
+            "x not in BLACK_THEMES",
+            "x not in EXCLUDER_ROOTS",
+            "x not in NOTES_DIRS",
             "x not in DISTRO_PATHS",
             "x not in {'a', 'b'}",
             "x not in os.listdir(root)",
@@ -1049,6 +1082,19 @@ class OracleTest(unittest.TestCase):
         )
         found = ipj.analyze_source(src)
         self.assertEqual(len(found), 2, found)
+
+
+    def test_tuple_unpacking_assignment_propagates_taint(self):
+        src = (
+            "import json\n"
+            "from pathlib import Path\n"
+            "def f(root, raw):\n"
+            "    data = json.loads(raw)\n"
+            "    dst, _ = (Path(root) / data['name'], 'ok')\n"
+            "    return dst.read_text()\n"
+        )
+        found = ipj.analyze_source(src)
+        self.assertTrue(found, "expected tuple-unpacked join taint to be detected")
 
 
 if __name__ == "__main__":

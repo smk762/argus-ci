@@ -15,11 +15,20 @@ rules:
         - "conftest.py"
     patterns:
       - pattern-either:
-          # An HMAC computed here and compared with ==
+          # An HMAC computed here and compared with ==. The other side needs no secret-like name: whatever it is called,
+          # it is the caller's guess at the digest, and timing leaks the right one.
           - pattern: $A == hmac.new(...).$D()
           - pattern: hmac.new(...).$D() == $A
           - pattern: $A != hmac.new(...).$D()
           - pattern: hmac.new(...).$D() != $A
+          - pattern: $A == hmac.HMAC(...).$D()
+          - pattern: hmac.HMAC(...).$D() == $A
+          - pattern: $A != hmac.HMAC(...).$D()
+          - pattern: hmac.HMAC(...).$D() != $A
+          - pattern: $A == hmac.digest(...)
+          - pattern: hmac.digest(...) == $A
+          - pattern: $A != hmac.digest(...)
+          - pattern: hmac.digest(...) != $A
           # A secret-named value. The words that mark a count, a limit, a hash or a name only count as a whole
           # part of the identifier (split at `_`, `.` or a camelCase hump): `min` in `admin_token` and `sha` in
           # `shared_secret` are not words of their own. `token` at the start of `tokenize` / `tokenizer` is the

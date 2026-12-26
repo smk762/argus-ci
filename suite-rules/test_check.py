@@ -4,6 +4,8 @@ import io
 import json
 import os
 import re
+import shlex
+import shutil
 import sys
 import tempfile
 import unittest
@@ -788,12 +790,21 @@ class RuleExclusions(unittest.TestCase):
 
 
 def _semgrep_available() -> bool:
-    import shutil
-    return bool(os.environ.get("SEMGREP")) or shutil.which("semgrep") is not None
+    """Whether the command the tests would run exists: $SEMGREP's first word (`uvx --from semgrep semgrep`), else semgrep."""
+    cmd = check._cmd("SEMGREP", "semgrep")
+    return bool(cmd) and shutil.which(cmd[0]) is not None
 
 
 def _in_ci() -> bool:
     return os.environ.get("CI", "").lower() in {"1", "true", "yes"} or bool(os.environ.get("GITHUB_ACTIONS"))
+
+
+class SemgrepProbe(unittest.TestCase):
+    def test_semgrep_env_must_name_a_command_that_exists(self):
+        for value, there in ((f"{shlex.quote(sys.executable)} -m semgrep", True), ("/nonexistent/semgrep-old", False),
+                             ("no-such-command --from semgrep semgrep", False), (" ", False)):
+            with self.subTest(value), mock.patch.dict(os.environ, {"SEMGREP": value}):
+                self.assertIs(_semgrep_available(), there)
 
 
 @unittest.skipUnless(_semgrep_available() or _in_ci(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
@@ -809,6 +820,7 @@ class ExclusionScan(unittest.TestCase):
     def test_every_function_in_the_new_positive_fixtures_is_a_hit(self):
         self.assertEqual(self.hits("token-compare", "positive_type_and_token_fields.py"), 4)
         self.assertEqual(self.hits("token-compare", "positive_token_constants.py"), 4)
+        self.assertEqual(self.hits("token-compare", "positive_hmac_constructors.py"), 4)
         self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_scheme_denylist.py"), 3)
         self.assertEqual(self.hits("urllib-scheme-allowlist", "positive_check_not_before.py"), 4)
         self.assertEqual(self.hits("urllib-scheme-allowlist", "negative_check_before.py"), 0)
@@ -1351,6 +1363,23 @@ class Batch5Rules(unittest.TestCase):
         self.assertNotIn("replace", _generate._PATH_METHODS)
         self.assertIn("- pattern: $P.replace($DST)", _generate.PATH_SINKS)
         self.assertIn("- pattern: $P.replace($DST)", _generate.DATA_SINKS)
+
+    def test_load_rules_rejects_string_codes(self):
+        with tempfile.TemporaryDirectory() as d:
+            cat = Path(d) / "catalogue.toml"
+            cat.write_text(
+                '[[rules]]\nid = "r"\nclass = "c"\ntool = "ruff"\nmessage = "m"\ncodes = "S603"\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "list of strings"):
+                check.load_rules(cat)
+
+    def test_admin_fail_open_matches_additional_credential_names(self):
+        text = (check.HERE / "semgrep" / "admin-fail-open.yml").read_text(encoding="utf-8")
+        rx = re.compile(r"(?i)^[\w.]*(token|secret|api_?key|password|passwd|credential|expected|admin_?key)\w*$")
+        self.assertIn("password|passwd|credential|expected|admin_?key", text)
+        for name in ("password", "passwd", "credential", "expected", "admin_key", "api_token"):
+            self.assertIsNotNone(rx.match(name), name)
 
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")

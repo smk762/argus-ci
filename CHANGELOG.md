@@ -27,6 +27,16 @@ the Release page does not resolve relative ones.
 - `suite-rules.yml`: `data-path-join` and `request-path-to-fs` no longer take a two-argument `text.replace(old, new)`
   for a file move, and a baseline file that is not a JSON object fails with a message that says so
   ([#216](https://github.com/smk762/argus-ci/pull/216)).
+- `suite-rules.yml`: `token-compare` also reports a digest from `hmac.HMAC(...)` or `hmac.digest(...)` compared with `==`
+  or `!=`, so a caller that does this can see new hits.
+- `suite-rules.yml`: `inter-path-join` no longer takes a membership check against a deny list (`DENYLIST_NAMES`,
+  `BLACKLIST`, `EXCLUDED_DIRS`, `NOT_ALLOWED`) for an allow list, and it follows a helper that returns another helper's
+  result, so a caller with either can see new hits. `agent-instruction-owners` reports an ownerless CODEOWNERS pattern
+  once, not once per file it matches, and `dockerfile-user-copy` ignores a path that leads outside the repository.
+- `suite-check.yml`: the ADR check reads front matter such as `[WIP] Rework [v2]` as text, not a list, and the
+  decision check sees a name added to `__all__` inside an `if`, `try`, `with` or loop, so removing it later is flagged.
+- `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
+  mypy now shows mypy's own error.
 
 ## [1.5.1] - 2026-12-25
 
@@ -235,7 +245,8 @@ The first immutable release tag. Before it, callers could only follow the moving
 - A reusable workflow reads its scripts from the commit it was called at, so a caller can pin argus-ci by SHA
   ([ADR-0011](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
 
-[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.5.0...dev
+[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.5.1...dev
+[1.5.1]: https://github.com/smk762/argus-ci/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/smk762/argus-ci/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/smk762/argus-ci/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/smk762/argus-ci/compare/v1.2.0...v1.3.0

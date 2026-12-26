@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -362,7 +363,24 @@ class ReleaseNotes(unittest.TestCase):
             (Path(d) / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
             run = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, capture_output=True, text=True, timeout=30,
                                  env={"PATH": os.environ["PATH"], "GITHUB_REF_NAME": tag, "RUNNER_TEMP": d})
-            return run.returncode, (Path(d) / "notes.md").read_text(encoding="utf-8")
+            notes_text = (Path(d) / "notes.md").read_text(encoding="utf-8") if run.returncode == 0 else ""
+            return run.returncode, notes_text
+
+    def test_notes_returns_empty_string_when_step_fails_before_writing_notes(self):
+        failed = subprocess.CompletedProcess(args=["bash"], returncode=1, stdout="", stderr="err")
+        with mock.patch.object(subprocess, "run", return_value=failed):
+            self.assertEqual(self.notes("", "v1.4.0"), (1, ""))
+
+    def test_readme_pages_deploy_example_pins_checkout_by_sha(self):
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme.split("## `actions/pages-deploy`", 1)[1].split("## `actions/indexnow`", 1)[0]
+        self.assertRegex(section, r"uses:\s+actions/checkout@[0-9a-f]{40}\b")
+        self.assertNotRegex(section, r"uses:\s+actions/checkout@v\d+\b")
+
+    def test_claude_md_branches_does_not_prescribe_direct_push_to_main(self):
+        claude = (self.ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        branches = claude.split("## Branches", 1)[1]
+        self.assertNotIn("origin/dev:main", branches)
 
     def test_only_a_verified_tag_is_released_and_only_that_job_writes(self):
         self.assertEqual(self.JOBS["github-release"]["needs"], "signed")
@@ -395,6 +413,49 @@ class ReleaseNotes(unittest.TestCase):
         log = (self.ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         for version in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"):
             self.assertEqual(self.notes(log, f"v{version}")[0], 0, version)
+
+
+    def test_suite_rules_disables_globbing_for_paths_and_branch_rules_fetches_full_history(self):
+        sr = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules.yml").read_text(encoding="utf-8"))
+        check_step = next(s for s in sr["jobs"]["suite-rules"]["steps"] if s.get("name") == "Check")
+        self.assertIn("set -f", check_step["run"])
+        br = yaml.safe_load((self.ROOT / ".github/workflows/branch-rules.yml").read_text(encoding="utf-8"))
+        co = br["jobs"]["pr-base"]["steps"][0]
+        self.assertEqual((co.get("with") or {}).get("fetch-depth"), 0)
+
+
+class AgentStub(unittest.TestCase):
+    """The command that fetches an agent's instructions refuses a base that isn't https itself, not only in prose."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def fetch(self, stub: str, base: str) -> tuple[int, str]:
+        """(exit code, the arguments curl got) from running *stub*'s fetch command with *base*. curl is a fake."""
+        command = re.search(r"^`(.*/audit/agent-flow\?repo=argus-ci\")`", (self.ROOT / stub).read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(command, stub)
+        with tempfile.TemporaryDirectory() as tmp:
+            curl = Path(tmp) / "curl"
+            curl.write_text(f'#!/bin/sh\necho "$@" > "{tmp}/args"\n', encoding="utf-8")
+            curl.chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "AI_AUDIT_PUBLIC_BASE_URL": base}
+            code = subprocess.run(["bash", "-c", command.group(1)], env=env, capture_output=True, timeout=30).returncode
+            args = Path(tmp) / "args"
+            return code, args.read_text(encoding="utf-8") if args.exists() else ""
+
+    def test_only_an_https_host_is_fetched_and_redirects_stay_on_https(self):
+        for stub in ("AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"):
+            for base in ("https://audit.example.com", "https://audit.example.com:8443"):
+                with self.subTest(stub=stub, base=base):
+                    code, args = self.fetch(stub, base)
+                    self.assertEqual(code, 0)
+                    self.assertIn("--proto =https --proto-redir =https", args)
+                    self.assertIn(f"{base}/audit/agent-flow?repo=argus-ci", args)
+            for base in ("", "http://audit.example.com", "file:///etc", "https://audit.example.com@evil.example",
+                         "https://evil.example/x?y="):
+                with self.subTest(stub=stub, base=base):
+                    code, args = self.fetch(stub, base)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(args, "", "curl ran")
 
 
 if __name__ == "__main__":

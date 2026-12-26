@@ -105,9 +105,37 @@ def _scalar(raw: str) -> str:
     return raw  # a plain scalar's quotes (`owners'`) are part of it
 
 
+def _is_flow_list(raw: str) -> bool:
+    """Whether *raw* is one flow sequence: its first `[` closes at its last character, brackets in quotes aside.
+    `[WIP] Rework [v2]` is a plain scalar."""
+    if len(raw) < 2 or raw[0] != "[" or raw[-1] != "]":
+        return False
+    depth, quote, escaped, item_start = 0, "", False, True
+    for i, ch in enumerate(raw):
+        if quote:
+            if escaped:
+                escaped = False
+            elif (quote == '"' and ch == "\\") or (quote == "'" and raw[i:i + 2] == "''"):
+                escaped = True
+            elif ch == quote:
+                quote = ""
+            continue
+        if ch in "'\"" and item_start:  # as in _flow_split: a quote opens only at the start of an item
+            quote = ch
+        elif ch == "[":
+            depth += 1
+        elif ch == "]":
+            depth -= 1
+            if depth == 0:
+                return i == len(raw) - 1
+        if not ch.isspace():
+            item_start = ch in "[,"
+    return False
+
+
 def _value(raw: str) -> object:
     raw = _strip_comment(raw).strip()
-    if raw.startswith("[") and raw.endswith("]"):
+    if _is_flow_list(raw):
         return [_scalar(x) for x in _flow_split(raw[1:-1])]
     return _scalar(raw)
 

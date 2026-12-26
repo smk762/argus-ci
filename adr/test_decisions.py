@@ -290,6 +290,27 @@ class All(unittest.TestCase):
                 self.assertEqual(decisions._all(f'__all__ = ["a", "b"]\n{tail}'), {"a", "b"})
         self.assertEqual(decisions._all('__all__: list[str]\n__all__ = ["a"]\n__all__.insert(0, "b")\n'), {"a", "b"})
 
+    def test_a_mutation_in_a_block_is_read_and_only_adds(self):
+        head = '__all__ = ["a"]\n'
+        for block in ('if sys.version_info >= (3, 13):\n    __all__ += ["b"]\n',
+                      'try:\n    import fast\nexcept ImportError:\n    pass\nelse:\n    __all__.append("b")\n',
+                      'with suppress(ImportError):\n    __all__.extend(["b"])\n',
+                      'for _n in ():\n    pass\nelse:\n    __all__ = [*__all__, "b"]\n',
+                      'if X:\n    if Y:\n        __all__ = ["b"]\n'):
+            with self.subTest(block):
+                self.assertEqual(decisions._all(head + block), {"a", "b"})
+        # A branch that drops a name still exports it elsewhere; a function's `__all__` is its own.
+        self.assertEqual(decisions._all(head + 'if WIN:\n    __all__.remove("a")\n'), {"a"})
+        self.assertEqual(decisions._all(head + 'def f():\n    __all__ = ["z"]\n    __all__.append("y")\n'), {"a"})
+        self.assertEqual(decisions._all('try:\n    __all__ = ["a", "b"]\nexcept ImportError:\n    __all__ = ["a"]\n'),
+                         {"a", "b"})
+        self.assertIsNone(decisions._all(head + "if X:\n    __all__ = build()\n"))
+
+    def test_a_name_dropped_from_a_block_is_a_removal(self):
+        old = '__all__ = ["a"]\nif NEW:\n    __all__ += ["b"]\n'
+        self.assertEqual(decisions.public_api("src/pkg/mod.py", old, '__all__ = ["a"]\n'),
+                         ["src/pkg/mod.py: removes `b` from `pkg.mod.__all__`"])
+
     def test_a_reassignment_built_from_all_adds_its_names(self):
         for tail in ('__all__ = __all__ + ["x"]', '__all__ = ["x"] + __all__', '__all__ = [*__all__, "x"]',
                      '__all__ = __all__ + more + ["x"]', '__all__ = [*__all__, *more, "x"]'):

@@ -55,9 +55,10 @@ class At(unittest.TestCase):
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
         subprocess.run([*git, "rm", "-rq", "--cached", ".github"], check=True, capture_output=True)
         subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "none"], check=True, capture_output=True)
-        code, out = self._main("HEAD")
+        subprocess.run([*git, "tag", "v2"], check=True, capture_output=True)
+        code, out = self._main("v2")
         self.assertEqual(code, 2, out)
-        self.assertIn("cannot list .github/workflows at HEAD", out)
+        self.assertIn("cannot list .github/workflows at v2", out)
 
     def test_a_base_with_an_empty_workflows_tree_fails(self):
         # git lists an empty tree with exit 0 and no names; that must not pass as "nothing to compare".
@@ -67,20 +68,36 @@ class At(unittest.TestCase):
 
         workflows = git("mktree", stdin=f"040000 tree {git('mktree')}\tworkflows\n")
         root = git("mktree", stdin=f"040000 tree {workflows}\t.github\n")
-        git("tag", "empty", git("commit-tree", root, "-m", "empty"))
-        code, out = self._main("empty")
+        git("tag", "v3", git("commit-tree", root, "-m", "empty"))
+        code, out = self._main("v3")
         self.assertEqual(code, 2, out)
-        self.assertIn("cannot list .github/workflows at empty", out)
+        self.assertIn("cannot list .github/workflows at v3", out)
 
     def test_a_removed_workflow_with_a_space_in_its_name_is_reported(self):
         git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
         Path(".github/workflows/my flow.yml").write_text(WF, encoding="utf-8")
         subprocess.run([*git, "add", "."], check=True, capture_output=True)
         subprocess.run([*git, "commit", "-q", "-m", "space"], check=True, capture_output=True)
+        subprocess.run([*git, "tag", "v1.1.0"], check=True, capture_output=True)
         Path(".github/workflows/my flow.yml").unlink()
-        code, out = self._main("HEAD")
+        code, out = self._main("v1.1.0")
         self.assertEqual(code, 1, out)
-        self.assertIn("my flow.yml: a reusable workflow at HEAD was removed", out)
+        self.assertIn("my flow.yml: a reusable workflow at v1.1.0 was removed", out)
+
+    def test_a_base_that_is_not_a_release_tag_is_refused(self):
+        # A breaking change compared with the commit or branch that holds it would find nothing to report.
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        Path(".github/workflows/w.yml").write_text(
+            "on:\n  workflow_call:\npermissions:\n  contents: read\n", encoding="utf-8")
+        subprocess.run([*git, "commit", "-qam", "drop input a"], check=True, capture_output=True)
+        code, out = self._main("v1")
+        self.assertEqual(code, 1, out)
+        subprocess.run([*git, "branch", "v2"], check=True, capture_output=True)
+        subprocess.run([*git, "tag", "wip"], check=True, capture_output=True)
+        for base in ("HEAD", "dev", "wip", "v2"):  # v2 is only a branch here
+            with self.subTest(base):
+                code, out = self._main(base)
+                self.assertEqual(code, 2, out)
 
 
 if __name__ == "__main__":

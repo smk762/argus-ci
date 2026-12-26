@@ -211,7 +211,9 @@ def build() -> tuple[str, dict]:
 
 
 def _semgrep_available() -> bool:
-    return bool(os.environ.get("SEMGREP")) or shutil.which("semgrep") is not None
+    """Whether the command the tests would run exists: $SEMGREP's first word (`uvx --from semgrep semgrep`), else semgrep."""
+    cmd = check._cmd("SEMGREP", "semgrep")
+    return bool(cmd) and shutil.which(cmd[0]) is not None
 
 
 def _in_ci() -> bool:

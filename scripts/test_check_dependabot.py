@@ -206,6 +206,27 @@ updates:
         self.assertEqual(len(found), 1, found)
         self.assertIn("pip", found[0])
 
+    def test_empty_flow_cooldown_mapping_is_rejected(self):
+        empty = (
+            "version: 2\n"
+            "updates:\n"
+            "  - package-ecosystem: pip\n"
+            "    directory: /\n"
+            "    cooldown: {}\n"
+        )
+        found = problems(empty)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("pip", found[0])
+
+        configured = (
+            "version: 2\n"
+            "updates:\n"
+            "  - package-ecosystem: pip\n"
+            "    directory: /\n"
+            "    cooldown: {default-days: 7}\n"
+        )
+        self.assertEqual(problems(configured), [])
+
 
     def test_mid_scalar_dash_does_not_open_quote(self):
         from check_dependabot import _opens_scalar

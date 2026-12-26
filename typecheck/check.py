@@ -92,7 +92,8 @@ def run_mypy(root: Path, paths: list[str]) -> tuple[int, str]:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"cannot run mypy: {exc}") from exc
     # Checked first: `python -m mypy` with no mypy exits 1, the same code as "type errors found".
-    if "No module named mypy" in done.stderr:
+    # The whole name: `No module named mypy_extensions` is a broken install, and says so below.
+    if re.search(r"No module named mypy\s*$", done.stderr, re.MULTILINE):
         raise ValueError(f"mypy is not installed for {sys.executable}: pip install mypy=={MYPY}")
     if done.returncode not in (0, 1) or (done.returncode == 1 and not done.stdout.strip()):
         raise ValueError(f"mypy exited {done.returncode}:\n{done.stdout}{done.stderr}".rstrip())

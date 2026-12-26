@@ -29,6 +29,14 @@ the Release page does not resolve relative ones.
   ([#216](https://github.com/smk762/argus-ci/pull/216)).
 - `suite-rules.yml`: `token-compare` also reports a digest from `hmac.HMAC(...)` or `hmac.digest(...)` compared with `==`
   or `!=`, so a caller that does this can see new hits.
+- `suite-rules.yml`: `inter-path-join` no longer takes a membership check against a deny list (`DENYLIST_NAMES`,
+  `BLACKLIST`, `EXCLUDED_DIRS`, `NOT_ALLOWED`) for an allow list, and it follows a helper that returns another helper's
+  result, so a caller with either can see new hits. `agent-instruction-owners` reports an ownerless CODEOWNERS pattern
+  once, not once per file it matches, and `dockerfile-user-copy` ignores a path that leads outside the repository.
+- `suite-check.yml`: the ADR check reads front matter such as `[WIP] Rework [v2]` as text, not a list, and the
+  decision check sees a name added to `__all__` inside an `if`, `try`, `with` or loop, so removing it later is flagged.
+- `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
+  mypy now shows mypy's own error.
 
 ## [1.5.1] - 2026-12-25
 

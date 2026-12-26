@@ -293,6 +293,20 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(check.lint(root, [str(sibling)]), 2)
                 run_mypy.assert_not_called()
 
+    def test_only_a_missing_mypy_is_reported_as_not_installed(self):
+        def fake(stderr: str):
+            return lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, "run", fake("/usr/bin/python3: No module named mypy\n")):
+                with self.assertRaisesRegex(ValueError, "mypy is not installed"):
+                    check.run_mypy(Path(tmp), ["src/"])
+            broken = "ModuleNotFoundError: No module named mypy_extensions\n"
+            with mock.patch.object(check.subprocess, "run", fake(broken)):
+                with self.assertRaisesRegex(ValueError, "mypy exited 1:\n.*mypy_extensions") as raised:
+                    check.run_mypy(Path(tmp), ["src/"])
+            self.assertNotIn("not installed", str(raised.exception))
+
     def test_run_mypy_passes_timeout(self):
         import subprocess
         from unittest import mock

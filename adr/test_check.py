@@ -54,6 +54,15 @@ class Lint(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("::error file=docs/adr/0001-pin-reusable-workflows-at-v1.md::status `approved`", out)
 
+    def test_a_scalar_with_brackets_at_both_ends_is_not_a_list(self):
+        self.assertEqual(check._value("[WIP] Rework [v2]"), "[WIP] Rework [v2]")
+        self.assertEqual(check._value("[a] and [b]  # note"), "[a] and [b]")
+        self.assertEqual(check._value("[a, b]"), ["a", "b"])
+        self.assertEqual(check._value('["a]", \'[b\']  # note'), ["a]", "[b"])
+        self.assertEqual(check._value("[]"), [])
+        adr, errors = check.parse("0001-x.md", "---\ntitle: [WIP] Rework [v2]\ntags: [a, b]\n---\n")
+        self.assertEqual((adr.meta["title"], adr.meta["tags"], errors), ("[WIP] Rework [v2]", ["a", "b"], []))
+
     def test_a_repo_with_no_adrs_passes(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(run("lint", "--root", tmp), (0, "No docs/adr/: nothing to check.\n"))

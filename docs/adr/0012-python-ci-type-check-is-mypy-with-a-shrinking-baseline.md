@@ -38,6 +38,8 @@ Option 1. `typecheck: true` runs mypy (`MYPY` in `typecheck/check.py`) on `typec
 test venv's Python, once on the first `python-versions` entry and after pytest. The repo's own mypy config applies.
 A file with an error fails the job unless `.typecheck-baseline.txt` lists it; a listed file that passes fails until
 it's removed; on a PR the baseline may not gain an entry the base branch lacks, except on first adoption.
+First adoption is a PR whose base branch has no `.typecheck-baseline.txt`: that PR's entries start the list, and once
+the file is on the base branch no later PR is one. A base baseline git can't read is an error, not first adoption.
 `cov-fail-under` passes pytest-cov's `--cov-fail-under`, with `0` as off; each repo sets today's figure and raises it.
 
 ## Consequences

@@ -37,7 +37,7 @@ def _opens_scalar(line: str, i: int, in_flow: bool = False) -> bool:
         return True
     if len(prev) == len(before):
         return False  # `a:'b'` and `x-'y'`: no space after the indicator, so the quote is plain text
-    return prev[-1] == ":" or (prev[-1] == "-" and (len(prev) == 1 or prev[-2] in " \t"))
+    return prev[-1] == ":" or re.fullmatch(r"[ \t]*(?:-[ \t]+)*-", prev) is not None
 
 
 def _code(line: str) -> str:

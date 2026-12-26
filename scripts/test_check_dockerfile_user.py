@@ -435,5 +435,10 @@ class PastMistakes(unittest.TestCase):
         self.assertTrue(problems_text(df, "D"))
 
 
+    def test_code_honours_backslash_escapes_before_quotes(self):
+        import check_dockerfile_user
+        self.assertEqual(check_dockerfile_user._code(r'USER app \" # trailing'), r'USER app \"')
+
+
 if __name__ == "__main__":
     unittest.main()

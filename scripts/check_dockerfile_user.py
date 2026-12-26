@@ -245,15 +245,32 @@ def _code(line: str) -> str:
     """Drop a Dockerfile comment. A ``#`` inside quotes stays."""
     out: list[str] = []
     quote: str | None = None
-    for i, ch in enumerate(line):
-        if quote:
-            if ch == quote:
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
                 quote = None
-        elif ch in "\"'":
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(line):
+            out.append(ch)
+            out.append(line[i + 1])
+            i += 2
+            continue
+        if quote == '"':
+            out.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
             quote = ch
         elif ch == "#" and (i == 0 or line[i - 1].isspace()):
             break
         out.append(ch)
+        i += 1
     return "".join(out).rstrip()
 
 

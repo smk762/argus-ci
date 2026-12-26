@@ -282,5 +282,10 @@ class Key(unittest.TestCase):
             self.assertIn("steps.urls.outputs.count != '0'", im.group(1))
 
 
+    def test_commented_meta_noindex_is_ignored(self):
+        self.assertFalse(indexnow.noindex('<!-- <meta name="robots" content="noindex"> -->'))
+        self.assertTrue(indexnow.noindex('<!-- ok --><meta name="robots" content="noindex">'))
+
+
 if __name__ == "__main__":
     unittest.main()

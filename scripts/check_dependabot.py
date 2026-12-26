@@ -179,6 +179,11 @@ def _keys(entry: list[tuple[int, int, str]]) -> list[tuple[int, str]]:
     return lines + [(ind, txt) for _lineno, ind, txt in entry[1:] if txt]
 
 
+_COOLDOWN_FLOW_KEY = re.compile(
+    r"""(?:^|[{,\s])(['"]?)(?:default-days|semver-(?:major|minor|patch)-days)\1\s*:\s*[^\s,}]"""
+)
+
+
 def _has_cooldown(entry: list[tuple[int, int, str]]) -> bool:
     """True when the entry has a ``cooldown:`` mapping at its own key indent."""
     lines = _keys(entry)
@@ -191,7 +196,7 @@ def _has_cooldown(entry: list[tuple[int, int, str]]) -> bool:
             continue
         value = found.group(1).strip()
         if value.startswith("{"):
-            return True
+            return _COOLDOWN_FLOW_KEY.search(value) is not None
         if value:
             return False  # a scalar (`cooldown: 7`) is not the block Dependabot reads
         # An empty `cooldown:` is a mapping only when the next line is indented under it; `cooldown:` then a

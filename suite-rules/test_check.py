@@ -405,6 +405,14 @@ class Generate(unittest.TestCase):
         self.assertEqual(json.loads(klass.split(":", 1)[1]), cls)
         self.assertFalse(any("zz-smuggled" in ln for ln in lines if ln is not message))
 
+    def test_only_a_plain_rule_id_is_written(self):
+        for text in (_generate.rule("a-rule-2", "c", "m", ""), _generate.data_rule("a-rule-2", "c", "m")):
+            self.assertIn('\n  - id: "a-rule-2"\n    mode: taint\n', text)
+        for bad in ("a: b", "a #b", "[a", "a\nmode: search", '"a"', "", "A", "../a", "a-"):
+            for write in (_generate.rule, _generate.data_rule):
+                with self.subTest(bad), self.assertRaises(ValueError):
+                    write(bad, "c", "m", *([""] if write is _generate.rule else []))
+
     def test_starlette_request_sources(self):
         src = _generate.sources()
         for p in ("request.headers", "request.cookies", "request.url", "await request.body()", "request.stream()"):
@@ -922,6 +930,23 @@ class TaintFixtures(unittest.TestCase):
         for res in check.fixtures(rules):
             self.assertTrue(res["ok"], f"{res['rule']}: {res['note']}")
 
+    def test_the_else_and_elif_of_a_compound_is_within_are_unchecked(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        text = (check.HERE / "fixtures" / rule.id / "positive_within_compound_else.py").read_text()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(text)
+            lines = sorted({h.line for h in check.run_semgrep([rule], Path(d), [])})
+        self.assertEqual(lines, [n for n, ln in enumerate(text.splitlines(), 1) if "FileResponse(p)" in ln])
+
+    def test_a_request_key_into_a_fixed_table_is_not_a_path(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        head = ("from fastapi import FastAPI, Request\n\napp = FastAPI()\nPATHS = {'a': '/srv/a'}\n\n\n"
+                "@app.get('/f')\ndef f(request: Request):\n")
+        for expr, hits in (("PATHS[request.query_params['k']]", 0), ("request.query_params['k']", 1)):
+            with self.subTest(expr), tempfile.TemporaryDirectory() as d:
+                Path(d, "app.py").write_text(f"{head}    return open({expr})\n")
+                self.assertEqual(len(check.run_semgrep([rule], Path(d), [])), hits)
+
     def test_a_move_or_link_destination_is_a_sink(self):
         # `src.rename(root / dest)` writes wherever dest points; a string's two-argument replace() is no file call.
         rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
@@ -1165,6 +1190,7 @@ class PathAndTimeout(unittest.TestCase):
         self.assertGreater(check.SEMGREP_RULE_TIMEOUT, 5)
         self.assertLess(check.SEMGREP_RULE_TIMEOUT, check.TOOL_TIMEOUT)
         self.assertEqual(cmd[cmd.index("--timeout-threshold") + 1], "0")
+        self.assertEqual(run_mock.call_args.kwargs.get("timeout"), check.TOOL_TIMEOUT)
 
     def test_fixtures_refuses_rule_id_escaping_fixtures_root(self):
         for bad_id in ("../escape", "/tmp/evil"):

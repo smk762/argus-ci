@@ -27,6 +27,10 @@ the Release page does not resolve relative ones.
 - `suite-rules.yml`: `data-path-join` and `request-path-to-fs` no longer take a two-argument `text.replace(old, new)`
   for a file move, and a baseline file that is not a JSON object fails with a message that says so
   ([#216](https://github.com/smk762/argus-ci/pull/216)).
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer treat `relative_to()` as a sanitizer when a
+  `try`/`except` swallows its error without leaving; `urllib-scheme-allowlist` requires a same-file validator to raise
+  or exit and no longer exempts a literal URL that is later reassigned; `unbounded-read` narrows stream-loop `if`
+  exemptions to size checks and catches `extractfile().read(None)` and negative sizes.
 - `suite-rules.yml`: `token-compare` also reports a digest from `hmac.HMAC(...)` or `hmac.digest(...)` compared with `==`
   or `!=`, so a caller that does this can see new hits.
 - `suite-rules.yml`: `inter-path-join` no longer takes a membership check against a deny list (`DENYLIST_NAMES`,

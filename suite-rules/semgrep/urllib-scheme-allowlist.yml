@@ -60,12 +60,32 @@ rules:
       - metavariable-regex:
           metavariable: $URL
           regex: '^(?![rRbBuUfF]{0,2}(?:"""|''''''|"|'')https?://(?![\s\S]*\b(?:if|else|or|and)\b))'
-      # The same, assigned to the variable that is opened.
+      # The same, assigned to the variable that is opened, unless reassigned to a non-literal later.
       - pattern-not-inside:
           patterns:
             - pattern: |
                 $URL = $LITERAL
                 ...
+            - metavariable-regex:
+                metavariable: $LITERAL
+                regex: '^[rRbBuUfF]{0,2}(?:"""|''''''|"|'')https?://(?![\s\S]*\b(?:if|else|or|and)\b)'
+            - pattern-not-inside:
+                patterns:
+                  - pattern: |
+                      $URL = $LITERAL
+                      ...
+                      $URL = $OTHER
+                      ...
+                  - metavariable-regex:
+                      metavariable: $OTHER
+                      regex: '^(?![rRbBuUfF]{0,2}(?:"""|''''''|"|'')https?://(?![\s\S]*\b(?:if|else|or|and)\b))'
+      # A call between the two still opens the literal.
+      - pattern-not-inside:
+          patterns:
+            - pattern: |
+                $URL = $LITERAL
+                ...
+                $URL = $OTHER
             - metavariable-regex:
                 metavariable: $LITERAL
                 regex: '^[rRbBuUfF]{0,2}(?:"""|''''''|"|'')https?://(?![\s\S]*\b(?:if|else|or|and)\b)'
@@ -686,6 +706,7 @@ rules:
               # A same-file validator that checks the scheme of its first argument was first called on the URL
               # ($HELPER($URL, ...)). Only one defined above its caller: a validator below it pairs every call
               # statement with every later function, which is slow enough to time out on a large file.
+              # The rejecting branch must leave (raise or sys.exit); a check that only logs guards nothing.
               - pattern-not-inside:
                   patterns:
                     - pattern: |
@@ -693,6 +714,32 @@ rules:
                           ...
                           if <... <... $PARSE($U).scheme ...> not in $SCHEMES ...>:
                             ...
+                            raise ...
+                          ...
+                        ...
+                        def $CALLER(...):
+                          ...
+                          $HELPER($URL, ...)
+                          ...
+                    - metavariable-regex:
+                        metavariable: $SCHEMES
+                        regex: '^(?:[A-Za-z_][\w.]*|(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?)$'
+                    - pattern-not-inside:
+                        patterns:
+                          - pattern: |
+                              $SCHEMES = $VALUE
+                              ...
+                          - metavariable-regex:
+                              metavariable: $VALUE
+                              regex: '^(?!(?:(?:frozenset|set|tuple)\s*\(\s*)?[(\[{]\s*(?:["'']https?["'']\s*,?\s*)+[)\]}]\s*\)?$)'
+              - pattern-not-inside:
+                  patterns:
+                    - pattern: |
+                        def $HELPER($U, ...):
+                          ...
+                          if <... <... $PARSE($U).scheme ...> not in $SCHEMES ...>:
+                            ...
+                            sys.exit(...)
                           ...
                         ...
                         def $CALLER(...):

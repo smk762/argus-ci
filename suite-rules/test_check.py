@@ -454,7 +454,10 @@ class Generate(unittest.TestCase):
         # Every guard that is not a raising call has to reject: no `if X in C: pass`-style sanitizer.
         # The three by side effect are the raising validator and relative_to() on a resolved path, twice.
         self.assertEqual(san.count("by-side-effect: true"), 3)
-        self.assertEqual(san.count(".relative_to(...)\n"), 2)
+        self.assertEqual(len(re.findall(r"- pattern: \$X(?:\.resolve\(\.\.\.\))?\.relative_to\(\.\.\.\)\n", san)), 2)
+        # The one other use clears only the statements after the call, in the call's own block.
+        for region in re.findall(r"- pattern-inside: \|\n +(\S*(?: = \S*)?\.relative_to\(\.\.\.\)\n +\S+)", san):
+            self.assertRegex(region, r"\n +\.\.\.$")
 
     def test_containment_checks_need_a_resolved_path(self):
         # Neither is_relative_to() nor commonpath() collapses `..`: on an unresolved path they confine nothing.
@@ -1364,6 +1367,32 @@ class Batch5Rules(unittest.TestCase):
         self.assertIn("- pattern: $P.replace($DST)", _generate.PATH_SINKS)
         self.assertIn("- pattern: $P.replace($DST)", _generate.DATA_SINKS)
 
+    def test_relative_to_sanitizer_rejects_swallowed_try_except(self):
+        text = (check.HERE / "semgrep" / "request-path-to-fs.yml").read_text()
+        self.assertIn("- pattern: $X.resolve(...).relative_to(...)", text)
+        self.assertIn("- pattern: $X.relative_to(...)", text)
+        for pat in ("- pattern: $X.resolve(...).relative_to(...)", "- pattern: $X.relative_to(...)"):
+            after = text.split(pat, 1)[1].split("- focus-metavariable: $X", 1)[0]
+            self.assertIn("pattern-not-inside:", after, pat)
+            self.assertIn("except $E as $N:", after, pat)
+
+    def test_urllib_validator_requires_leaving_and_literal_checks_reassignment(self):
+        text = (check.HERE / "semgrep" / "urllib-scheme-allowlist.yml").read_text()
+        # Literal exemption excludes later reassignment to a non-literal
+        lit_block = text.split("$URL = $LITERAL", 1)[1].split("# urlopen(Request(...))", 1)[0]
+        self.assertIn("$URL = $OTHER", lit_block)
+        # Validator-first exemption requires raise or sys.exit, not a bare ellipsis body
+        val_block = text.split("def $HELPER($U, ...):", 1)[1]
+        self.assertIn("raise ...", val_block)
+        self.assertIn("sys.exit(...)", val_block)
+
+    def test_unbounded_read_narrows_stream_if_and_catches_tar_none_or_negative(self):
+        text = (check.HERE / "semgrep" / "unbounded-read.yml").read_text()
+        self.assertNotIn("if $COND:\n                          ...", text)
+        self.assertIn("if <... len($B) ...>:", text)
+        self.assertIn(".read(None)", text)
+        self.assertIn("comparison: $N < 0", text)
+
     def test_load_rules_rejects_string_codes(self):
         with tempfile.TemporaryDirectory() as d:
             cat = Path(d) / "catalogue.toml"
@@ -1431,6 +1460,26 @@ class Batch5Scan(unittest.TestCase):
         for fixture in ("positive_local_literal_assigned_later.py", "positive_local_literal_changed.py"):
             self.assert_every_function_hit("request-path-to-fs", fixture)
         self.assertEqual(self.lines("request-path-to-fs", "negative_local_literal.py")[1], set())
+
+    def test_relative_to_swallowed_in_try_except_is_reported(self):
+        self.assert_every_function_hit("request-path-to-fs", "positive_relative_to_swallowed.py")
+        self.assert_every_function_hit("request-path-to-fs", "positive_relative_to_handlers.py")
+        for fixture in ("negative_relative_to_reraised.py", "negative_relative_to_handlers.py"):
+            self.assertEqual(self.lines("request-path-to-fs", fixture)[1], set(), fixture)
+
+    def test_urllib_validator_that_only_logs_and_reassigned_literal_are_reported(self):
+        self.assert_every_function_hit("urllib-scheme-allowlist", "positive_validator_logs_only.py",
+                                       helpers=("_check_log_only",))
+        self.assert_every_function_hit("urllib-scheme-allowlist", "positive_literal_reassigned.py")
+        self.assertEqual(self.lines("urllib-scheme-allowlist", "negative_validator.py")[1], set())
+        self.assertEqual(self.lines("urllib-scheme-allowlist", "negative_literal.py")[1], set())
+        self.assertEqual(self.lines("urllib-scheme-allowlist", "negative_literal_order.py")[1], set())
+
+    def test_unbounded_read_stream_non_cap_if_and_tar_none_or_negative_are_reported(self):
+        self.assert_every_function_hit("unbounded-read", "positive_stream_if_and_tar_args.py")
+        self.assert_every_function_hit("unbounded-read", "positive_stream_if_no_cap.py")
+        self.assertEqual(self.lines("unbounded-read", "negative.py")[1], set())
+        self.assertEqual(self.lines("unbounded-read", "negative_stream_caps.py")[1], set())
 
 
 if __name__ == "__main__":

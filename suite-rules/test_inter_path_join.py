@@ -1135,7 +1135,7 @@ class OracleTest(unittest.TestCase):
             "        p.read_text()\n"
         )
         fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
-        self.assertFalse(ipj._fn_uses_param_as_fs_sink(fn, "p", {}))
+        self.assertNotIn("p", ipj._sunk_params(fn, {}))
 
     def test_for_with_match_shadow_clears_guard(self):
         cases = [
@@ -1184,7 +1184,7 @@ class OracleTest(unittest.TestCase):
             "        raise\n"
         )
         fn_e = next(n for n in ipj.ast.parse(src_except).body if isinstance(n, ipj.ast.FunctionDef))
-        self.assertTrue(ipj._fn_uses_param_as_fs_sink(fn_e, "p", {}))
+        self.assertIn("p", ipj._sunk_params(fn_e, {}))
 
         src_finally = (
             "def sink(p):\n"
@@ -1194,7 +1194,7 @@ class OracleTest(unittest.TestCase):
             "        p.unlink()\n"
         )
         fn_f = next(n for n in ipj.ast.parse(src_finally).body if isinstance(n, ipj.ast.FunctionDef))
-        self.assertTrue(ipj._fn_uses_param_as_fs_sink(fn_f, "p", {}))
+        self.assertIn("p", ipj._sunk_params(fn_f, {}))
 
     def test_rebinding_param_by_unpack_augassign_or_walrus_clears_guard(self):
         cases = [
@@ -1226,6 +1226,113 @@ class OracleTest(unittest.TestCase):
             with self.subTest(src):
                 expr = ipj.ast.parse(src, mode="eval").body
                 self.assertEqual(bool(ipj._expr_tainted(expr, {"t"}, set(), {}, set())), hits)
+
+    def _flags(self, body: str, args: str = "root, name, flag, files") -> bool:
+        lines = "".join(f"    {line}\n" for line in body.splitlines())
+        return bool(ipj.analyze_source(f"def f({args}):\n{lines}"))
+
+    def test_a_check_counts_only_on_the_paths_it_runs_on(self):
+        use = "\nopen(root / name)"
+        unchecked = {
+            "one branch": "if flag:\n    safe_name(name)",
+            "a while body": "while flag():\n    name = safe_name(name)",
+            "a break before it": "while True:\n    if flag:\n        break\n    safe_name(name)",
+            "a continue before it": "for _ in flag:\n    if flag:\n        continue\n    safe_name(name)",
+            "one case": "match flag:\n    case 1:\n        safe_name(name)",
+            "a handler that goes on": "try:\n    safe_name(name)\nexcept ValueError:\n    flag()",
+            "suppress": "with suppress(ValueError):\n    safe_name(name)",
+            "contextlib.suppress": "with contextlib.suppress(ValueError):\n    safe_name(name)",
+            "a second lap after a reassignment": "safe_name(name)\nfor x in flag:\n    open(root / name)\n    name = files",
+            "a guard joined by and": "if name not in ALLOWED and flag:\n    raise ValueError",
+        }
+        for case, body in unchecked.items():
+            with self.subTest(case):
+                self.assertTrue(self._flags(body + use))
+        checked = {
+            "both branches": "if flag:\n    safe_name(name)\nelse:\n    name = 'a'",
+            "every case": "match flag:\n    case 1:\n        safe_name(name)\n    case _:\n        return",
+            "the loop leaves only after it": "while True:\n    safe_name(name)\n    break",
+            "the other branch exits": "if flag:\n    safe_name(name)\nelse:\n    sys.exit('no')",
+            "handlers leave": "try:\n    safe_name(name)\nexcept ValueError:\n    return",
+            "a with that swallows nothing": "with flag:\n    safe_name(name)",
+            "a literal case": "match name:\n    case 'a' | 'b':\n        pass\n    case _:\n        raise ValueError",
+            "a match compared with None": "if RE.fullmatch(name) is None:\n    raise ValueError",
+            "a conditional value": "name = name if name in ALLOWED else 'a'",
+        }
+        for case, body in checked.items():
+            with self.subTest(case):
+                self.assertFalse(self._flags(body + use))
+
+    def test_a_check_guards_the_rest_of_its_expression(self):
+        for expr, flagged in (
+            ("open(root / name) if name in ALLOWED else None", False),
+            ("None if name in ALLOWED else open(root / name)", True),
+            ("name in ALLOWED and open(root / name)", False),
+            ("name in ALLOWED or open(root / name)", True),
+            ("name not in ALLOWED or open(root / name)", False),
+            ("[open(root / x) for x in files if x in ALLOWED]", False),
+            ("[open(root / x) for x in files if x not in ALLOWED]", True),
+        ):
+            with self.subTest(expr):
+                self.assertEqual(self._flags(expr), flagged)
+
+    def test_a_comprehension_filter_checks_the_path_not_its_base(self):
+        self.assertTrue(self._flags("[open(root / name) for p in files if is_within(name, p)]"))
+
+    def test_a_loop_target_takes_only_its_own_element(self):
+        for loop, flagged in (
+            ("for i, x in enumerate(files)", True), ("for x, i in enumerate(files)", False),
+            ("for i, x in zip(flag, files)", True), ("for x, i in zip(flag, files)", False),
+            ("for x, i in (('a', files), ('b', files))", False), ("for x, i in (('a', 1), (name, 2))", True),
+        ):
+            with self.subTest(loop):
+                self.assertEqual(self._flags(f"{loop}:\n    open(root / x)"), flagged)
+
+    def test_a_collection_of_constants_stays_one_until_something_is_added(self):
+        pick = "missing = [x for x in FILES if not x]\n{}for name in missing:\n    open(root / name)"
+        self.assertFalse(self._flags(pick.format("")))
+        self.assertTrue(self._flags(pick.format("missing.append(flag)\n")))
+        self.assertTrue(self._flags("files = []\nflag(files)\nfor name in files:\n    open(root / name)"))
+
+    def test_an_fstring_is_a_join_after_a_separator(self):
+        for expr, flagged in (("f'{root}/{name}'", True), ("f'{root}{name}'", False), ("f'{name}.tmp'", False),
+                              ("f'{root}/{safe_name(name)}'", False), ("f'{root / name}.tmp'", True)):
+            with self.subTest(expr):
+                self.assertEqual(self._flags(f"open({expr})"), flagged)
+        # Text a function returns is a path only once something opens it.
+        url = "def url_path(name):\n    return f'/api/{name}'\n"
+        self.assertEqual(ipj.analyze_source(url), [])
+        self.assertTrue(ipj.analyze_source(url + "def g(name):\n    open(url_path(name))\n"))
+
+    def test_a_same_file_containment_helper_is_known_by_its_body(self):
+        use = "def f(root, name):\n    p = root / name\n    {}\n    return p.read_text()\n"
+        refuse, call = "if not ok(p, root):\n        raise ValueError", "ok(p, root)"
+        inside = "p.resolve().is_relative_to(root)"
+        for body, how, flagged in (
+            (f"return {inside}", refuse, False),
+            (f"return {inside}", call, True),  # its answer is not read
+            (f"return {inside} or flag", refuse, True),
+            (f"return not {inside}", refuse, True),
+            (f"if {inside}:\n        return True\n    return False", refuse, False),
+            (f"if not {inside}:\n        return True\n    return False", refuse, True),
+            (f"if not {inside}:\n        raise ValueError", call, False),
+            (f"if not {inside}:\n        log(p)", call, True),
+            (f"p = clean(p)\n    return {inside}", refuse, True),  # not the caller's value any more
+            ("return root.resolve().is_relative_to(ROOT)", refuse, True),  # checks the other argument
+            ("return True", refuse, True),
+        ):
+            with self.subTest(body=body, how=how):
+                self.assertEqual(bool(ipj.analyze_source(f"def ok(p, root):\n    {body}\n" + use.format(how))), flagged)
+        other = "def ok(p, root):\n    return p.resolve().is_relative_to(root)\n"
+        self.assertTrue(ipj.analyze_source(other + use.format(refuse.replace("ok(", "client.ok("))))
+
+    def test_a_helper_sink_is_found_by_keyword_and_through_a_rename(self):
+        for helper, call in (("def h(p):\n    p.read_text()\n", "h(p=root / name)"),
+                             ("def h(*, p):\n    p.read_text()\n", "h(p=root / name)"),
+                             ("def h(p, tmp):\n    tmp.replace(p)\n", "h(root / name, None)"),
+                             ("def h(p, tmp):\n    tmp.rename(target=p)\n", "h(root / name, None)")):
+            with self.subTest(helper):
+                self.assertTrue(ipj.analyze_source(f"{helper}def f(root, name):\n    {call}\n"))
 
 
 if __name__ == "__main__":

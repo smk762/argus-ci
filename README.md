@@ -450,6 +450,8 @@ It leaves alone:
 - a value checked first, on every path to its use: `argus_cortex.fs` (`safe_join`, `safe_name`, `safe_basename`,
   `is_within`), a `fullmatch`, an allow-list, or a containment check on the resolved path that raises, returns or
   continues. `Path(x).name` and `.resolve()` alone don't count: `Path("..").name` is `..`;
+- a value checked by the file's own containment helper, recognised by its body, or used only inside `if name in ALLOWED:`,
+  `if RE.fullmatch(name):` or a conditional expression that checks it;
 - a parameter named like a root (`root`, `out_dir`, `cache_dir`) or annotated `int`, `UUID` and the like, an
   `ALL_CAPS` constant, and entry names from `os.walk`;
 - test files and anything under `scripts/`, as `data-path-join` does.

@@ -49,13 +49,14 @@ the Release page does not resolve relative ones.
   fails a `USER` or a final `FROM` whose expansion Docker does not have, such as `${VAR:=x}`. It used to let these pass.
 - `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
   mypy now shows mypy's own error.
-- `suite-rules.yml`: `inter-path-join` takes `is_relative_to(x)` for a check only when `x` is a trusted root, follows
-  untrusted data through a dict comprehension, and drops a check when a loop, `with ... as` or `case` rebinds the name,
-  so a caller with one can see new hits. It no longer flags a path checked in a `try` and used in its `else`.
+- `suite-rules.yml`: `inter-path-join` takes `is_relative_to(x)` for a check only when `x` is named like a root (`root`,
+  `ROOT`, `jobs_dir`) or is a resolved local, follows untrusted data through a dict comprehension, and drops a check when
+  a loop, `with ... as` or `case` rebinds the name, so a caller with one can see new hits. It no longer flags a path
+  checked in a `try` and used in its `else`, or a name a comprehension's `if` has checked.
 - `suite-rules.yml`: `inter-path-join` follows untrusted data through `d.get(key, default)`, lists, tuples, sets and
-  `*parts`. A check no longer covers a name rebound by unpacking, `+=` or `:=`, or the `except` and `finally` of the
-  `try` it runs in, and `"/" in Path(x).parts` counts only as a check for an absolute path. A caller with one of these
-  can see new hits.
+  `*parts`. A check no longer covers the `except` and `finally` of the `try` it runs in, nor, in a helper that returns
+  its argument, a name rebound by unpacking, `+=` or `:=`. `"/" in Path(x).parts` counts only as a check for an absolute
+  path. A caller with one of these can see new hits.
 
 ## [1.5.1] - 2026-12-25
 

@@ -641,6 +641,8 @@ def _expr_tainted(
                 inner_sanitized -= targets_here
             else:
                 inner_tainted -= targets_here
+            for cond in comp.ifs:  # `{k: v for k in names if RE.fullmatch(k)}` keeps only checked names
+                inner_sanitized |= _vars_validated_by_comp_if(cond)
         if isinstance(node, ast.DictComp):
             return (
                 _expr_tainted(node.key, inner_tainted, inner_sanitized, passthru_fns, walk_vars)
@@ -690,10 +692,12 @@ def _expr_tainted(
             for kw in node.keywords:
                 hits |= _expr_tainted(kw.value, tainted, sanitized, passthru_fns, walk_vars)
             return hits
-        if cname == "get" and isinstance(node.func, ast.Attribute):
+        if cname == "get":
             key = node.args[0] if node.args else None
             if isinstance(key, ast.Constant) and isinstance(key.value, str) and key.value.lower() in DATA_KEYS:
-                return {ast.unparse(node)}
+                return {ast.unparse(node)}  # also `get = d.get; get("filename")`
+            if not isinstance(node.func, ast.Attribute) or _is_class_ref(key):
+                return set()  # `session.get(Pack, pack_id)` looks a row up: the id is not what comes back
             # `d.get(key, default)` gives a value of `d` or the default; the key only picks which.
             sources = [node.func.value, *node.args[1:2], *(kw.value for kw in node.keywords if kw.arg == "default")]
             return {h for src in sources for h in _expr_tainted(src, tainted, sanitized, passthru_fns, walk_vars)}
@@ -702,6 +706,12 @@ def _expr_tainted(
                 return set()
             return {f"{cname}(...)"}
     return set()
+
+
+def _is_class_ref(node: ast.AST | None) -> bool:
+    """Whether *node* is named like a class (`Pack`, `models.Pack`), not a constant or a variable."""
+    name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else ""
+    return name[:1].isupper() and not name.isupper()
 
 
 def _looks_numeric_div(node: ast.BinOp) -> bool:
@@ -1180,8 +1190,10 @@ def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef,
                 continue
             if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
                 # No case may match, so the state before the match is one of the paths.
-                case_ends = [_walk(case.body, guarded - _block_names(case), resolved - _block_names(case))
-                             for case in stmt.cases]
+                case_ends = []
+                for case in stmt.cases:
+                    bound = _block_names(case) | _walrus_names(case.guard)
+                    case_ends.append(_walk(case.body, guarded - bound, resolved - bound))
                 merged = _merge((guarded, resolved), *case_ends)
                 assert merged is not None
                 guarded, resolved = merged
@@ -1200,7 +1212,7 @@ def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef,
                 continue
             if isinstance(stmt, (ast.With, ast.AsyncWith)):
                 unguarded, unresolved = _reassigned([stmt])
-                bound = _block_names(stmt)
+                bound = _block_names(stmt) | _walrus_names(*(item.context_expr for item in stmt.items))
                 body_end = _walk(stmt.body, guarded - bound, resolved - bound)
                 # A context manager may swallow the body's raise, so the code after it stays reachable.
                 guarded, resolved = body_end if body_end is not None else (guarded - unguarded, resolved - unresolved)

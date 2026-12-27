@@ -1202,7 +1202,8 @@ class OracleTest(unittest.TestCase):
             "def f(p, raw):\n    p = safe_name(p)\n    p += '/../x'\n    return p\n",
             "def f(p, raw):\n    p = safe_name(p)\n    if (p := raw):\n        return p\n",
         ]
-        for body in ("while a:\n        p, _ = a, ''", "for q in a:\n        p += a", "while (p := a):\n        pass"):
+        for body in ("while a:\n        p, _ = a, ''", "for q in a:\n        p += a", "while (p := a):\n        pass",
+                     "with ctx(p := a):\n        pass", "match a:\n        case _ if (p := a):\n            return p"):
             cases.append(f"def f(p, a):\n    p = safe_name(p)\n    {body}\n    return p\n")
         for src in cases:
             with self.subTest(src=src):
@@ -1211,6 +1212,20 @@ class OracleTest(unittest.TestCase):
             with self.subTest(kept=body):
                 src = f"def f(p, a):\n    p = safe_name(p)\n    {body}\n    return p\n"
                 self.assertNotIn("p", ipj._fn_passthru_vars(ipj.ast.parse(src).body[0]))
+
+    def test_a_comprehension_filter_checks_what_it_keeps(self):
+        for src, hits in (("{k: 1 for k in t if RE.fullmatch(k)}", False), ("[k for k in t if RE.fullmatch(k)]", False),
+                          ("{k: v for k, v in t.items() if RE.fullmatch(k)}", True), ("{k: 1 for k in t if k}", True)):
+            with self.subTest(src):
+                expr = ipj.ast.parse(src, mode="eval").body
+                self.assertEqual(bool(ipj._expr_tainted(expr, {"t"}, set(), {}, set())), hits)
+
+    def test_get_by_data_key_or_class(self):
+        for src, hits in (("get('filename')", True), ("get('colour')", False), ("db.get(Pack, t)", False),
+                          ("db.get(models.Pack, t)", False), ("d.get(KEY, t)", True), ("t.get(KEY)", True)):
+            with self.subTest(src):
+                expr = ipj.ast.parse(src, mode="eval").body
+                self.assertEqual(bool(ipj._expr_tainted(expr, {"t"}, set(), {}, set())), hits)
 
 
 if __name__ == "__main__":

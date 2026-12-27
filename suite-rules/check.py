@@ -549,7 +549,7 @@ def prompts_in_py(text: str) -> list[str]:
 def prompts_in_jsonl(text: str) -> list[str]:
     """Prompts in JSON Lines: values of prompt-named keys. ``//`` comment lines are skipped."""
     out = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         line = line.strip()
         if not line or line.startswith("//"):
             continue

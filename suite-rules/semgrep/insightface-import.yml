@@ -1,0 +1,19 @@
+rules:
+  - id: insightface-import
+    languages: [python]
+    severity: WARNING
+    message: >-
+      InsightFace is imported in-process. Face boxes, embeddings, pose and age come from argus-retina's faces server
+      (POST /faces), so one copy of the models serves the suite. The server that wraps the package marks its import
+      with a reasoned `# nosemgrep: insightface-import`.
+    metadata:
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude: ["tests/", "test_*.py", "*_test.py", "conftest.py"]
+    pattern-either:
+      - pattern: import insightface
+      - pattern: import insightface.$M
+      - pattern: from insightface import $X
+      - pattern: from insightface.$M import $X
+      - pattern: importlib.import_module("=~/^insightface(\..*)?$/")
+      - pattern: __import__("=~/^insightface(\..*)?$/")

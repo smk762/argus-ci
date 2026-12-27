@@ -22,6 +22,9 @@ the Release page does not resolve relative ones.
 - `python-ci.yml`: optional input `base-import` installs the package with no extras and imports the modules you list, so
   an optional dependency that isn't imported lazily fails. Empty, the default, skips the job
   ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- Suite rules `cortex-read-copy` (a local timestamp parser or JSON Lines reader), `jsonl-splitlines`,
+  `inline-atomic-write`, `http-middleware` and `insightface-import`. A caller can see new hits: they may enter its
+  baseline once ([#237](https://github.com/smk762/argus-ci/issues/237)).
 
 ### Changed
 

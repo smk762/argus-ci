@@ -503,7 +503,7 @@ read it.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `rules-ref` | `job.workflow_sha` (fallback `v1`) | argus-ci ref the catalogue is read from; defaults to the commit the reusable workflow was called at. |
+| `rules-ref` | `job.workflow_sha` | argus-ci ref the catalogue is read from; defaults to the commit the reusable workflow was called at. |
 | `paths` | `.` | Space-separated paths to scan. |
 
 Tool versions are pinned in the catalogue (`[tools]`). *Convention* rules enforce a code shape; the
@@ -534,6 +534,21 @@ auditor doesn't count their hits as findings:
   has none, make it public there rather than copying it. A public name under a private alias
   (`render_schema as _render_schema`) and dunders (`__version__`) are fine. It doesn't see an attribute read off an
   imported module. Its own rule, so its hits may enter a baseline once.
+- `cortex-read-copy`: no local copy of a reader cortex ships: a timestamp parser (`argus_cortex.parse_iso`) or a JSON
+  Lines reader (`read_jsonl`, or `jsonl_rows` for text in hand). It needs both the name (`_parse_ts`, `read_jsonl`,
+  ...) and the body, so a call to cortex, and a parser of something other than a date, are left alone. One that differs
+  on purpose, such as raising on a bad value, stays with `# nosemgrep: cortex-read-copy <reason>` on its `def` line.
+  One-line calls (`datetime.now(UTC).isoformat()`, `hashlib.sha256(x).hexdigest()`) are not reported.
+- `jsonl-splitlines`: JSON Lines text isn't split with `splitlines()`, which also breaks at U+2028, U+2029 and U+0085.
+  `json.dumps(..., ensure_ascii=False)` writes those as they are, so the record is cut in two. Use `read_jsonl`,
+  `jsonl_rows` or `split("\n")`. It fires only where the same loop or comprehension parses the line, and not on
+  `read_bytes().splitlines()`, which breaks at `\n` and `\r` alone.
+- `inline-atomic-write`: no temporary file written with `write_text` or `write_bytes` and then renamed over its target;
+  use `argus_cortex.fs.write_atomic`. A file another program or library wrote (ffmpeg, an image encoder) is left alone.
+- `http-middleware`: no `BaseHTTPMiddleware` or `@app.middleware("http")`, which buffer streamed bodies. Use
+  `argus_cortex.server`'s `WriteGuard`, `HostGuard` or `BodyCap`, or a plain ASGI middleware.
+- `insightface-import`: InsightFace is imported only by the server that wraps it, argus-retina's faces server, which
+  waives its import. Everything else calls `POST /faces`.
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
   `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,

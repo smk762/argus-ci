@@ -1,0 +1,23 @@
+rules:
+  - id: http-middleware
+    languages: [python]
+    severity: WARNING
+    message: >-
+      Starlette's BaseHTTPMiddleware (and `@app.middleware("http")`, which is built on it) buffers streamed bodies and
+      breaks background tasks and context variables. Guard writes, the Host or the body size with
+      argus_cortex.server's WriteGuard, HostGuard and BodyCap, or write a plain ASGI middleware.
+    metadata:
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude: ["tests/", "test_*.py", "*_test.py", "conftest.py"]
+    pattern-either:
+      - pattern: from starlette.middleware.base import BaseHTTPMiddleware
+      - pattern: from fastapi.middleware.base import BaseHTTPMiddleware
+      - pattern: $APP.middleware("http")
+      - patterns:
+          - pattern: "class $C(..., starlette.middleware.base.BaseHTTPMiddleware, ...): ..."
+          - focus-metavariable: $C
+          # The import line already reports a class that names it bare.
+          - pattern-not-inside: |
+              from starlette.middleware.base import BaseHTTPMiddleware
+              ...

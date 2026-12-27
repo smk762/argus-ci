@@ -1096,6 +1096,71 @@ class OracleTest(unittest.TestCase):
         found = ipj.analyze_source(src)
         self.assertTrue(found, "expected tuple-unpacked join taint to be detected")
 
+    def test_is_relative_to_requires_trusted_root(self):
+        untrusted = ipj.ast.parse("not p.resolve().is_relative_to(target)", mode="eval").body
+        self.assertNotIn("p", ipj._vars_validated_by_rejecting_if(untrusted, set()))
+        fs_root = ipj.ast.parse("not p.resolve().is_relative_to('/')", mode="eval").body
+        self.assertNotIn("p", ipj._vars_validated_by_rejecting_if(fs_root, set()))
+        pos_untrusted = ipj.ast.parse("p.resolve().is_relative_to(target)", mode="eval").body
+        self.assertNotIn("p", ipj._vars_validated_by_positive_cond(pos_untrusted, set()))
+        trusted = ipj.ast.parse("not p.resolve().is_relative_to(ROOT)", mode="eval").body
+        self.assertIn("p", ipj._vars_validated_by_rejecting_if(trusted, set()))
+
+    def test_bare_fullmatch_validates_second_arg(self):
+        bare = ipj.ast.parse("not fullmatch(PAT, name)", mode="eval").body
+        got = ipj._vars_validated_by_rejecting_if(bare, set())
+        self.assertIn("name", got)
+        self.assertNotIn("PAT", got)
+        comp = ipj.ast.parse("fullmatch(PAT, name)", mode="eval").body
+        got_comp = ipj._vars_validated_by_comp_if(comp, set())
+        self.assertIn("name", got_comp)
+        self.assertNotIn("PAT", got_comp)
+        bound = ipj.ast.parse("not fullmatch(name)", mode="eval").body  # fullmatch = PAT.fullmatch
+        self.assertIn("name", ipj._vars_validated_by_rejecting_if(bound, set()))
+        method = ipj.ast.parse("not PAT.fullmatch(name)", mode="eval").body
+        self.assertIn("name", ipj._vars_validated_by_rejecting_if(method, set()))
+
+    def test_dictcomp_propagates_taint_in_expr_tainted(self):
+        expr = ipj.ast.parse("{k: v for k, v in tainted.items()}", mode="eval").body
+        self.assertTrue(ipj._expr_tainted(expr, {"tainted"}, set(), {}, set()))
+
+    def test_try_else_uses_try_body_validation(self):
+        src = (
+            "def sink(p):\n"
+            "    try:\n"
+            "        p.resolve().relative_to(ROOT)\n"
+            "    except ValueError:\n"
+            "        log('bad')\n"
+            "    else:\n"
+            "        p.read_text()\n"
+        )
+        fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertFalse(ipj._fn_uses_param_as_fs_sink(fn, "p", {}))
+
+    def test_for_with_match_shadow_clears_guard(self):
+        cases = [
+            "def f(p, items):\n    p = safe_name(p)\n    for p in items:\n        pass\n    return p\n",
+            "def f(p, ctx):\n    p = safe_name(p)\n    with ctx() as p:\n        pass\n    return p\n",
+            "def f(p, val):\n    p = safe_name(p)\n    match val:\n        case p:\n            pass\n    return p\n",
+            "def f(p, val):\n    p = safe_name(p)\n    match val:\n        case {'a': 1, **p}:\n            pass\n    return p\n",
+            # nested in a block whose state is taken from a scan of its statements
+            "def f(p, a):\n    p = safe_name(p)\n    while a:\n        for p, _ in a:\n            pass\n    return p\n",
+            "def f(p, a):\n    p = safe_name(p)\n    try:\n        with a as p:\n            b()\n    except E:\n        pass\n    return p\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src):
+                fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
+                self.assertIn("p", ipj._fn_passthru_vars(fn))
+        kept = "def f(p, d):\n    p = safe_name(p)\n    for d[p] in d:\n        pass\n    return p\n"  # reads p
+        self.assertNotIn("p", ipj._fn_passthru_vars(ipj.ast.parse(kept).body[0]))
+
+    def test_a_comprehension_filter_checks_what_it_keeps(self):
+        for src, hits in (("{k: 1 for k in t if RE.fullmatch(k)}", False), ("[k for k in t if RE.fullmatch(k)]", False),
+                          ("{k: v for k, v in t.items() if RE.fullmatch(k)}", True), ("{k: 1 for k in t if k}", True)):
+            with self.subTest(src):
+                expr = ipj.ast.parse(src, mode="eval").body
+                self.assertEqual(bool(ipj._expr_tainted(expr, {"t"}, set(), {}, set())), hits)
+
 
 if __name__ == "__main__":
     unittest.main()

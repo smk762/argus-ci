@@ -4,6 +4,7 @@ The run scripts are read out of the workflow files and run under bash, so these 
 """
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -475,6 +476,8 @@ class BombadilViolatedStep(unittest.TestCase):
             r = subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True, text=True)  # `run:`'s default
             return r.returncode, out.read_text(encoding="utf-8") if out.exists() else ""
 
+    # GitHub's runner has jq, and must run this; a sandbox without it can't.
+    @unittest.skipUnless(shutil.which("jq") or os.environ.get("GITHUB_ACTIONS"), "needs jq")
     def test_violations_are_named_once_each(self):
         trace = '{"violations":[{"name":"b"},{"name":"a"}]}\n{"violations":[]}\n{"violations":[{"name":"a"}]}\n'
         self.assertEqual(self.violated(trace), (0, "names=a b\n"))

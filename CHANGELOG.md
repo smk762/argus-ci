@@ -49,6 +49,9 @@ the Release page does not resolve relative ones.
   fails a `USER` or a final `FROM` whose expansion Docker does not have, such as `${VAR:=x}`. It used to let these pass.
 - `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
   mypy now shows mypy's own error.
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer take `argus_cortex.fs.safe_join(x, ...)` as a
+  check of `x`, its root, so a caller with one can see new hits. A `#` after an escaped space in a CODEOWNERS pattern is
+  part of the pattern.
 
 ## [1.5.1] - 2026-12-25
 

@@ -52,6 +52,18 @@ the Release page does not resolve relative ones.
 - `bombadil.yml`: with `continue-on-error: true`, the job fails when Bombadil fails without recording a violation (a
   crash, a bad `bombadil-version`, a spec that does not load). It used to stay green, so a caller whose Bombadil never
   ran can now go red. The replay steps are written only for a real violation.
+- `suite-rules.yml`: baseline entries whose path or text contains `|` no longer stand in for each other, and an entry
+  listed twice counts both times.
+- `suite-check.yml`: the `latest` image tag check reads a quoted value right after a quoted key (`{"a":"b"}`) and one
+  that starts a list item on the line below its key.
+- `suite-rules.yml`: `inter-path-join` takes `is_relative_to(x)` for a check only when `x` is named like a root (`root`,
+  `ROOT`, `jobs_dir`) or is a resolved local, follows untrusted data through a dict comprehension, and drops a check when
+  a loop, `with ... as` or `case` rebinds the name, so a caller with one can see new hits. It no longer flags a path
+  checked in a `try` and used in its `else`, or a name a comprehension's `if` has checked.
+- `suite-rules.yml`: `inter-path-join` follows untrusted data through `d.get(key, default)`, lists, tuples, sets and
+  `*parts`. A check no longer covers the `except` and `finally` of the `try` it runs in, nor, in a helper that returns
+  its argument, a name rebound by unpacking, `+=` or `:=`. `"/" in Path(x).parts` counts only as a check for an absolute
+  path. A caller with one of these can see new hits.
 
 ## [1.5.1] - 2026-12-25
 

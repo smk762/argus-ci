@@ -1,5 +1,6 @@
 import os
 
+from argus_cortex import fs
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from werkzeug.utils import safe_join
@@ -30,4 +31,11 @@ def via_normpath(name: str):
 def tainted_base(name: str):
     if safe_join(name, "index.html") is None:
         raise HTTPException(404)
+    return FileResponse(name)
+
+
+# Nor does argus_cortex.fs.safe_join() check its root.
+@app.get("/root/{name}")
+def tainted_root(name: str):
+    fs.safe_join(name, "index.html")
     return FileResponse(name)

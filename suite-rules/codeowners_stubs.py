@@ -41,20 +41,24 @@ def _silenced(lines: list[str], rule_id: str, *numbers: int) -> bool:
 
 
 def _strip_inline_comment(line: str) -> str:
-    """Drop a ``#`` comment. A hash after a space starts it; ``\\#`` does not."""
+    """Drop a ``#`` comment. A hash after an unescaped space starts it; ``\\#`` and ``\\ #`` do not."""
     out: list[str] = []
     escaped = False
+    prev_unescaped_space = False
     for i, ch in enumerate(line):
         if escaped:
             out.append(ch)
             escaped = False
+            prev_unescaped_space = False
             continue
         if ch == "\\":
             escaped = True
+            prev_unescaped_space = False
             out.append(ch)
             continue
-        if ch == "#" and (i == 0 or line[i - 1].isspace()):
+        if ch == "#" and (i == 0 or prev_unescaped_space):
             break
+        prev_unescaped_space = ch.isspace()
         out.append(ch)
     end = len(out)
     while end > 0 and out[end - 1].isspace():

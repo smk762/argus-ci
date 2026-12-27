@@ -158,7 +158,7 @@ def _show(value: _Value) -> str:
         return "{" + _show_pairs(value) + "}"
     if isinstance(value, list):
         return "[" + ", ".join(_show(v) for v in value) + "]"
-    return value
+    return str(value)
 
 
 def _show_pairs(mapping: dict[str, _Value]) -> str:

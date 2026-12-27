@@ -52,6 +52,16 @@ the Release page does not resolve relative ones.
 - `actions/pages-deploy`: a pre-release tag (`v1.2.0-rc1`) no longer counts as the newest release, which kept `v1.2.0`
   itself from deploying, and deploys nothing itself. A failed read of the repo's tags now fails the job instead of
   skipping the deploy.
+- `bombadil.yml`: with `continue-on-error: true`, the job fails when Bombadil fails without recording a violation (a
+  crash, a bad `bombadil-version`, a spec that does not load). It used to stay green, so a caller whose Bombadil never
+  ran can now go red. The replay steps are written only for a real violation.
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer take `argus_cortex.fs.safe_join(x, ...)` as a
+  check of `x`, its root, so a caller with one can see new hits. A `#` after an escaped space in a CODEOWNERS pattern is
+  part of the pattern.
+- `suite-rules.yml`: baseline entries whose path or text contains `|` no longer stand in for each other, and an entry
+  listed twice counts both times.
+- `suite-check.yml`: the `latest` image tag check reads a quoted value right after a quoted key (`{"a":"b"}`) and one
+  that starts a list item on the line below its key.
 - `suite-rules.yml`: `inter-path-join` takes `is_relative_to(x)` for a check only when `x` is named like a root (`root`,
   `ROOT`, `jobs_dir`) or is a resolved local, follows untrusted data through a dict comprehension, and drops a check when
   a loop, `with ... as` or `case` rebinds the name, so a caller with one can see new hits. It no longer flags a path

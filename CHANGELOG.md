@@ -49,6 +49,9 @@ the Release page does not resolve relative ones.
   fails a `USER` or a final `FROM` whose expansion Docker does not have, such as `${VAR:=x}`. It used to let these pass.
 - `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
   mypy now shows mypy's own error.
+- `suite-rules.yml`: `inter-path-join` takes `is_relative_to(x)` for a check only when `x` is a trusted root, follows
+  untrusted data through a dict comprehension, and drops a check when a loop, `with ... as` or `case` rebinds the name,
+  so a caller with one can see new hits. It no longer flags a path checked in a `try` and used in its `else`.
 
 ## [1.5.1] - 2026-12-25
 

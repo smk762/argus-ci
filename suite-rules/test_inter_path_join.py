@@ -1115,6 +1115,8 @@ class OracleTest(unittest.TestCase):
         got_comp = ipj._vars_validated_by_comp_if(comp, set())
         self.assertIn("name", got_comp)
         self.assertNotIn("PAT", got_comp)
+        bound = ipj.ast.parse("not fullmatch(name)", mode="eval").body  # fullmatch = PAT.fullmatch
+        self.assertIn("name", ipj._vars_validated_by_rejecting_if(bound, set()))
         method = ipj.ast.parse("not PAT.fullmatch(name)", mode="eval").body
         self.assertIn("name", ipj._vars_validated_by_rejecting_if(method, set()))
 
@@ -1140,11 +1142,17 @@ class OracleTest(unittest.TestCase):
             "def f(p, items):\n    p = safe_name(p)\n    for p in items:\n        pass\n    return p\n",
             "def f(p, ctx):\n    p = safe_name(p)\n    with ctx() as p:\n        pass\n    return p\n",
             "def f(p, val):\n    p = safe_name(p)\n    match val:\n        case p:\n            pass\n    return p\n",
+            "def f(p, val):\n    p = safe_name(p)\n    match val:\n        case {'a': 1, **p}:\n            pass\n    return p\n",
+            # nested in a block whose state is taken from a scan of its statements
+            "def f(p, a):\n    p = safe_name(p)\n    while a:\n        for p, _ in a:\n            pass\n    return p\n",
+            "def f(p, a):\n    p = safe_name(p)\n    try:\n        with a as p:\n            b()\n    except E:\n        pass\n    return p\n",
         ]
         for src in cases:
             with self.subTest(src=src):
                 fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
                 self.assertIn("p", ipj._fn_passthru_vars(fn))
+        kept = "def f(p, d):\n    p = safe_name(p)\n    for d[p] in d:\n        pass\n    return p\n"  # reads p
+        self.assertNotIn("p", ipj._fn_passthru_vars(ipj.ast.parse(kept).body[0]))
 
 
 if __name__ == "__main__":

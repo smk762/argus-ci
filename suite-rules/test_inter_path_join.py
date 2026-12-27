@@ -1154,6 +1154,13 @@ class OracleTest(unittest.TestCase):
         kept = "def f(p, d):\n    p = safe_name(p)\n    for d[p] in d:\n        pass\n    return p\n"  # reads p
         self.assertNotIn("p", ipj._fn_passthru_vars(ipj.ast.parse(kept).body[0]))
 
+    def test_a_comprehension_filter_checks_what_it_keeps(self):
+        for src, hits in (("{k: 1 for k in t if RE.fullmatch(k)}", False), ("[k for k in t if RE.fullmatch(k)]", False),
+                          ("{k: v for k, v in t.items() if RE.fullmatch(k)}", True), ("{k: 1 for k in t if k}", True)):
+            with self.subTest(src):
+                expr = ipj.ast.parse(src, mode="eval").body
+                self.assertEqual(bool(ipj._expr_tainted(expr, {"t"}, set(), {}, set())), hits)
+
 
 if __name__ == "__main__":
     unittest.main()

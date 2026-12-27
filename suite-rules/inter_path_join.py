@@ -637,6 +637,8 @@ def _expr_tainted(
                 inner_sanitized -= targets_here
             else:
                 inner_tainted -= targets_here
+            for cond in comp.ifs:  # `{k: v for k in names if RE.fullmatch(k)}` keeps only checked names
+                inner_sanitized |= _vars_validated_by_comp_if(cond)
         if isinstance(node, ast.DictComp):
             return (
                 _expr_tainted(node.key, inner_tainted, inner_sanitized, passthru_fns, walk_vars)

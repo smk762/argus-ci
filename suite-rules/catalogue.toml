@@ -9,8 +9,8 @@
 # repo's .suite-rules-baseline.json: CI fails on new ones only, and the baseline may only shrink
 # (a rule added here later may enter a repo's baseline once, with the hits it finds on adoption).
 # To silence one hit for a reason, use `# noqa: <code>` (ruff) or `# nosemgrep: <id>` (semgrep,
-# compose-loopback, dockerfile-user-copy, agent-instruction-owners, entrypoints-on-top and
-# inter-path-join) on that line, with the reason in the comment.
+# compose-loopback, dockerfile-user-copy, agent-instruction-owners, entrypoints-on-top,
+# inter-path-join and credential-plain-http) on that line, with the reason in the comment.
 #
 # kind = "guard" (default) eliminates the class; kind = "convention" enforces a code shape that
 # keeps the class visible, and its hits are not counted as findings of the class.
@@ -117,6 +117,26 @@ class = "secret_exposure"
 tool = "semgrep"
 severity = "MEDIUM"
 message = "A secret is compared with == or !=, which leaks it through timing. For an admin route use argus_cortex.auth.bearer(...); otherwise hmac.compare_digest on bytes."
+
+[[rules]]
+id = "credential-plain-http"
+class = "secret_exposure"
+tool = "credential-headers"
+# argus-ci#164, ai-code-auditor#1148. SCOPE: a credential header (Authorization, X-API-Token, X-API-Key, Cookie, ...)
+# written by hand on an outbound request whose URL nothing in the file judges, so an operator's http:// URL puts the
+# token on the network in the clear. It is the suite-rule form of the class's guard_scope in ai-code-auditor's
+# config/finding_classes.yaml; token-compare covers a secret compared with ==. Silent when every request that carries the
+# header goes to a literal https:// or loopback URL, or when the function (or a same-file helper) uses
+# argus_cortex.net.plaintext_credential_host or tells https apart itself.
+# OUT OF SCOPE, and left as ordinary findings or a class exception: a secret that is logged, stored or returned (a
+# /health body, an error text), a default or committed secret (the secret scanners), a credential in a URL, body or
+# command line, a redaction that can be bypassed, a header kept across a redirect to another host, and TypeScript.
+# Each needs the meaning of the value, not the shape of the call. Not seen: a check made in another file (a settings
+# validator), which URL a check was given, and auth=. Those take a reasoned `# nosemgrep: credential-plain-http`.
+# Tests and scripts/ are skipped, as for data-path-join. A semgrep form was tried first: it could not tie a header to
+# its request's URL through a local or a constant, and 43 of its 76 hits went to a fixed or judged URL.
+severity = "MEDIUM"
+message = "A credential header is written by hand and nothing here checks where it goes, so a plain http:// URL sends the token over the network in the clear. For a suite peer use argus_cortex.peers.peer_auth_headers(name, url); otherwise send it only when argus_cortex.net.plaintext_credential_host(url) is None (https, this machine, or a host in ARGUS_PLAIN_HTTP_KEY_HOSTS)."
 
 [[rules]]
 id = "agpl-import"

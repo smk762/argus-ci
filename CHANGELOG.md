@@ -49,6 +49,10 @@ the Release page does not resolve relative ones.
   fails a `USER` or a final `FROM` whose expansion Docker does not have, such as `${VAR:=x}`. It used to let these pass.
 - `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
   mypy now shows mypy's own error.
+- `suite-rules.yml`: baseline entries whose path or text contains `|` no longer stand in for each other, and an entry
+  listed twice counts both times.
+- `suite-check.yml`: the `latest` image tag check reads a quoted value right after a quoted key (`{"a":"b"}`) and one
+  that starts a list item on the line below its key.
 
 ## [1.5.1] - 2026-12-25
 

@@ -263,6 +263,8 @@ class ImageLatest(unittest.TestCase):
             idx = s.index('"ghcr') if '"ghcr' in s else s.index('"b"')
             self.assertTrue(_opens_scalar(s, idx, in_flow=True), msg=s)
         self.assertFalse(_opens_scalar('key:"value"', 4, in_flow=False))
+        for s in ("{a:'b'}", "[it:'s, b]"):  # the apostrophe is part of a plain scalar
+            self.assertFalse(_opens_scalar(s, s.index("'"), in_flow=True), msg=s)
 
 
 if __name__ == "__main__":

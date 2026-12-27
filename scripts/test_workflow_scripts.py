@@ -458,5 +458,34 @@ class AgentStub(unittest.TestCase):
                     self.assertEqual(args, "", "curl ran")
 
 
+class BombadilViolatedStep(unittest.TestCase):
+    """bombadil.yml's `Violated properties` step, which runs only after Bombadil failed."""
+
+    WF = Path(__file__).resolve().parent.parent / ".github/workflows/bombadil.yml"
+
+    def violated(self, trace: str | None) -> tuple[int, str]:
+        steps = [s for job in yaml.safe_load(self.WF.read_text(encoding="utf-8"))["jobs"].values() for s in job["steps"]]
+        run = next(s["run"] for s in steps if s.get("id") == "violated")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "bombadil-output").mkdir()
+            if trace is not None:
+                Path(tmp, "bombadil-output/trace.jsonl").write_text(trace, encoding="utf-8")
+            out = Path(tmp, "out")
+            env = {**os.environ, "RUNNER_TEMP": tmp, "GITHUB_WORKSPACE": tmp, "GITHUB_OUTPUT": str(out)}
+            r = subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True, text=True)  # `run:`'s default
+            return r.returncode, out.read_text(encoding="utf-8") if out.exists() else ""
+
+    def test_violations_are_named_once_each(self):
+        trace = '{"violations":[{"name":"b"},{"name":"a"}]}\n{"violations":[]}\n{"violations":[{"name":"a"}]}\n'
+        self.assertEqual(self.violated(trace), (0, "names=a b\n"))
+        self.assertEqual(self.violated(trace + '{"viol'), (0, "names=a b\n"))  # cut off mid-write
+
+    def test_a_failure_with_no_violation_fails_the_step(self):
+        for trace in (None, "", '{"violations":[]}\n', "{}\n", "not json\n"):
+            with self.subTest(trace=trace):
+                rc, out = self.violated(trace)
+                self.assertEqual((rc, out), (1, ""))
+
+
 if __name__ == "__main__":
     unittest.main()

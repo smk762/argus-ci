@@ -176,6 +176,7 @@ jobs:
           # The replay serves the build with the same resolver CI used, so the trace reproduces.
           cp "$RUNNER_TEMP/static-server.mjs" "$GITHUB_WORKSPACE/bombadil-output/" || true
           trace="$GITHUB_WORKSPACE/bombadil-output/trace.jsonl"
+          # No violation to report means Bombadil itself failed: continue-on-error must not hide that.
           if [ ! -s "$trace" ]; then
             echo "::error::Bombadil failed without writing $trace (tool error, bad version, or spec load failure)"
             exit 1
@@ -197,7 +198,7 @@ jobs:
           retention-days: 14
 
       - name: How to replay it
-        if: ${{ !cancelled() && steps.bombadil.outcome == 'failure' }}
+        if: ${{ !cancelled() && steps.violated.outcome == 'success' }}
         env:
           NAMES: ${{ steps.violated.outputs.names }}
           WD: ${{ inputs.working-directory }}

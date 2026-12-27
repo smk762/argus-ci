@@ -49,6 +49,9 @@ the Release page does not resolve relative ones.
   fails a `USER` or a final `FROM` whose expansion Docker does not have, such as `${VAR:=x}`. It used to let these pass.
 - `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
   mypy now shows mypy's own error.
+- `bombadil.yml`: with `continue-on-error: true`, the job fails when Bombadil fails without recording a violation (a
+  crash, a bad `bombadil-version`, a spec that does not load). It used to stay green, so a caller whose Bombadil never
+  ran can now go red. The replay steps are written only for a real violation.
 
 ## [1.5.1] - 2026-12-25
 

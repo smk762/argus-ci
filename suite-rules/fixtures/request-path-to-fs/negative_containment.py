@@ -36,10 +36,10 @@ def via_realpath(name: str):
     return FileResponse(p)
 
 
-@app.get("/abspath/{name}")
-def via_abspath(name: str):
+@app.get("/realpath-reversed/{name}")
+def via_realpath_reversed(name: str):
     p = f"{ROOT}/{name}"
-    if ROOT != os.path.commonpath([ROOT, os.path.abspath(p)]):
+    if ROOT != os.path.commonpath([ROOT, os.path.realpath(p)]):
         raise HTTPException(400)
     return FileResponse(p)
 

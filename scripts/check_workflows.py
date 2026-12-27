@@ -3,7 +3,7 @@
 inputs and secrets are a public API.
 
 Hygiene, for every workflow here: a top-level `permissions:` block (least privilege, inherited by
-every caller of a reusable workflow) and no `pull_request_target` trigger. No `run:` script, in a workflow or
+every caller of a reusable workflow) that grants no write scope, and no `pull_request_target` trigger. No `run:` script, in a workflow or
 a composite action, holds a `${{ }}` expression: the value is spliced into the script as code, so an input or
 `github` field reaches it through `env:` and is read as "$VAR". In every workflow and composite action, a third-party `uses:` names a full commit SHA (Dependabot bumps it): a tag can be repointed under every
 consumer at once. A local (`./`) action is exempt. A `docker://` ref is not a git SHA; it has to end in
@@ -14,7 +14,8 @@ major tag, though `v1` is retired (ADR-0014).
 workflow inputs with a base tag; that half stays this repo's self-check.
 
 Compatibility: compares each `on: workflow_call` workflow in the working tree with the same file at BASE (default
-`v1`) and fails on a change that breaks a caller:
+`v1`) and fails on a change that breaks a caller. BASE must be a release tag (`v1`, `v1.5.1`): a branch or `HEAD` could
+hold the change itself, and would then hide it.
 
   * a workflow, input, secret or output removed (or renamed, which is the same thing to a caller:
     a missing output reads as an empty string, with no error);
@@ -109,12 +110,22 @@ def compare(name: str, old: dict, new: dict) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def _write_scopes(permissions: object) -> str:
+    """The write access a `permissions:` value grants, for a message; empty when it only reads."""
+    if isinstance(permissions, dict):
+        return ", ".join(f"`{scope}: write`" for scope, access in permissions.items() if access == "write")
+    return "`write-all`" if permissions == "write-all" else ""
+
+
 def hygiene(name: str, doc: object) -> list[str]:
     if not isinstance(doc, dict):
         return [f"{name}: not a workflow mapping"]
     out = []
     if "permissions" not in doc:
         out.append(f"{name}: no top-level `permissions:` block (start from `contents: read`)")
+    elif wide := _write_scopes(doc["permissions"]):
+        out.append(f"{name}: top-level `permissions:` grants {wide} to every job; start from `contents: read` and give "
+                   "the one job that writes its own `permissions:`")
     on = doc.get("on", doc.get(True))
     triggers = on if isinstance(on, (dict, list)) else [on]
     if "pull_request_target" in triggers:
@@ -145,6 +156,7 @@ def templated_runs(name: str, doc: object) -> list[str]:
 _SHA = re.compile(r"@[0-9a-f]{40}$")
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _ARGUS_CI_TAG = re.compile(r"@v[1-9]\d*$")
+_RELEASE_TAG = re.compile(r"v[1-9]\d*(?:\.\d+\.\d+)?")
 
 
 def _movable(ref: str) -> str | None:
@@ -231,9 +243,12 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] == "--pins":
         return _pins(Path(argv[1] if len(argv) > 1 else "."))
     base = argv[0] if argv else "v1"
-    if subprocess.run(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"],
+    if not _RELEASE_TAG.fullmatch(base):
+        print(f"::error::BASE `{base}` is not a release tag (v1.5.1): another ref can hold the change being checked")
+        return 2
+    if subprocess.run(["git", "rev-parse", "--verify", "-q", f"refs/tags/{base}^{{commit}}"],
                       capture_output=True, timeout=GIT_TIMEOUT).returncode:
-        print(f"::error::{base} is not fetched; check out with fetch-depth: 0 (tags included)")
+        print(f"::error::the tag {base} is not fetched; check out with fetch-depth: 0 (tags included)")
         return 2
     try:
         listed = _listed(base)

@@ -109,14 +109,17 @@ class _Stage:
         self.unresolved: str | None = None  # the USER variable that has no value (#108)
 
 
-_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:[-+])([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
+_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+?])([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
+_OTHER_VAR = re.compile(r"\$(\{[^}]*\})")  # any other `${...}`: `${VAR:=x}`, which Docker refuses, or `${VAR%x}`
 
 
 def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
     """*word* as Docker reads it: quotes removed, ``$VAR`` / ``${VAR}`` expanded outside single quotes.
 
     Returns ``(value, unresolved)``, where *unresolved* names a variable that is unset or has no
-    value. ``${VAR:-word}`` uses *word* then, and ``${VAR:+word}`` is empty, as in Docker.
+    value. ``${VAR:-word}`` uses *word* then, and ``${VAR:+word}`` is empty, as in Docker. Without the
+    colon, a variable set to an empty value counts as set. ``${VAR:?message}`` needs a value. Any other
+    ``${...}`` is unresolved.
     """
     out: list[str] = []
     unresolved: str | None = None
@@ -141,28 +144,34 @@ def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
             continue
         m = _VAR.match(word, i) if ch == "$" else None
         if m is None:
+            other = _OTHER_VAR.match(word, i) if ch == "$" else None
+            if other is not None:
+                unresolved = unresolved or other.group(1)
+                i = other.end()
+                continue
             out.append(ch)
             i += 1
             continue
         name = m.group(1) or m.group(4)
         value = scope.get(name)
-        modifier, alt = m.group(2), m.group(3) or ""
-        if modifier == ":-":
-            if value:
-                out.append(value)
+        modifier, alt = m.group(2) or "", m.group(3) or ""
+        present = bool(value) if modifier.startswith(":") else value is not None
+        if modifier.endswith("-"):
+            if present:
+                out.append(value or "")
             else:
                 alt_val, alt_missing = _expand(alt, scope)
                 out.append(alt_val)
                 unresolved = unresolved or alt_missing
-        elif modifier == ":+":
-            if value:
+        elif modifier.endswith("+"):
+            if present:
                 alt_val, alt_missing = _expand(alt, scope)
                 out.append(alt_val)
                 unresolved = unresolved or alt_missing
-        elif value is None:
+        elif not present:
             unresolved = unresolved or name
         else:
-            out.append(value)
+            out.append(value or "")
         i = m.end()
     return "".join(out), unresolved
 

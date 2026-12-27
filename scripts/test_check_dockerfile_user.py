@@ -413,6 +413,32 @@ class PastMistakes(unittest.TestCase):
         self.assertEqual(final_user(df)[0], "app")
         self.assertEqual(problems_text(df, "D"), [])
 
+    def test_every_default_form_is_read_as_docker_reads_it(self):
+        from check_dockerfile_user import _expand
+
+        unset, empty, full = {}, {"A": ""}, {"A": "app"}
+        for word, want in (("${A-x}", ("x", "", "app")), ("${A:-x}", ("x", "x", "app")),
+                           ("${A+x}", ("", "x", "x")), ("${A:+x}", ("", "", "x"))):
+            for scope, value in zip((unset, empty, full), want, strict=True):
+                with self.subTest(word=word, scope=scope):
+                    self.assertEqual(_expand(word, scope), (value, None))
+        self.assertEqual(_expand("${A?no user}", full), ("app", None))
+        self.assertEqual(_expand("${A?no user}", empty), ("", None))
+        self.assertEqual(_expand("${A?no user}", unset), ("", "A"))
+        self.assertEqual(_expand("${A:?no user}", empty), ("", "A"))
+        for user in ("${UID-0}", "${UID:+0}"):
+            with self.subTest(user=user):
+                text = f"FROM debian\n{'ARG UID=1000' if '+' in user else 'ARG UID'}\nUSER {user}\n"
+                self.assertIn("runs as root", " ".join(problems_text(text, "D")))
+        self.assertEqual(problems_text("FROM debian\nARG UID\nUSER ${UID-1000}\n", "D"), [])
+
+    def test_an_expansion_docker_does_not_have_is_not_a_user(self):
+        for user in ("${UID:=1000}", "${UID=1000}", "${UID%0}"):
+            with self.subTest(user=user):
+                found = problems_text(f"FROM debian\nARG UID=1000\nUSER {user}\n", "D")
+                self.assertEqual(len(found), 1)
+                self.assertIn(f"uses {user}, which has no default", found[0])
+
     def test_shell_form_sh_c_and_bracket_test_and_combined_o_flags(self):
         from check_dockerfile_user import _shell_c_script, created_users
 

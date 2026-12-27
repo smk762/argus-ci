@@ -459,6 +459,40 @@ class AgentStub(unittest.TestCase):
                     self.assertEqual(args, "", "curl ran")
 
 
+class PagesDeployNewestTag(unittest.TestCase):
+    """pages-deploy's check step, run against a fake `gh` that lists tags."""
+
+    ACTION = Path(__file__).resolve().parent.parent / ".github/actions/pages-deploy"
+
+    def check(self, tag: str, gh: str) -> tuple[int, str]:
+        steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+        run = next(s["run"] for s in steps if s.get("id") == "check")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "out")
+            Path(tmp, "gh").write_text(f"#!/bin/sh\n{gh}\n", encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(self.ACTION),
+                   "GITHUB_OUTPUT": str(out), "EVENT": "push", "REF": f"refs/tags/{tag}", "SHA": "a" * 40,
+                   "PROD_FROM": "tag", "HAS_TOKEN": "true", "REPO": "o/r"}
+            # `shell: bash` in an action is `bash --noprofile --norc -eo pipefail {0}`
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                               env=env, capture_output=True, text=True)
+            return r.returncode, out.read_text(encoding="utf-8") if out.exists() else ""
+
+    def test_a_pre_release_neither_blocks_the_release_nor_deploys(self):
+        tags = "printf '%s\\n' v1.1.0 v1.2.0-rc1 v1.2.0 v1.2.0rc2 v1 tiles-1 v1.10.0-beta"
+        for tag, go in (("v1.2.0", "true"), ("v1.1.0", "false"), ("v1.2.0-rc1", "false"), ("v1.10.0-beta", "false")):
+            with self.subTest(tag=tag):
+                rc, out = self.check(tag, tags)
+                self.assertEqual(rc, 0)
+                self.assertIn(f"go={go}\n", out)
+
+    def test_an_unreadable_tag_list_fails_the_step(self):
+        rc, out = self.check("v1.2.0", "echo v1.1.0; exit 1")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+
+
 class BombadilViolatedStep(unittest.TestCase):
     """bombadil.yml's `Violated properties` step, which runs only after Bombadil failed."""
 

@@ -583,12 +583,12 @@ Every hosted demo (`*.dragonhound.dev`, Cloudflare Pages) deploys through this a
 
 | Run | `prod-from: tag` (the standard) | `prod-from: dev` (a repo still iterating fast) |
 |---|---|---|
-| A `v*` release tag | **production**: Pages branch `main`, the custom domain, then IndexNow | nothing |
+| A `vX.Y.Z` release tag (a pre-release such as `v1.2.0-rc1` deploys nothing) | **production**: Pages branch `main`, the custom domain, then IndexNow | nothing |
 | A `dev` commit that passed CI | **staging**: Pages branch `dev`, at `https://dev.<project>.pages.dev` (noindex) | **production** |
 | A manual run on another branch | **preview** of that branch, on pages.dev | **preview** |
 | Anything on `main` | nothing: production comes from a tag | nothing |
 
-It also refuses a run that is no longer the newest (dev moved on, or a newer release exists), skips with a notice when
+It also refuses a run that is no longer the newest (dev moved on, or a newer release exists) and fails when it can't read the repo's tags to tell, skips with a notice when
 the Cloudflare secrets aren't set, uploads with a pinned wrangler, and fails unless the deployment, and on production
 the custom domain, serves this commit (`/deploy.txt`, written into the build). A staging or preview build without
 Cloudflare's `X-Robots-Tag: noindex` is a warning.

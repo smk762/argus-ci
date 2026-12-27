@@ -11,7 +11,7 @@ A manual run on any other branch is a preview of that branch. `main` itself neve
 is production, so a dispatch from it would bypass the release tag.
 
 `head` is what the commit must still be the newest of, checked by the action with git ls-remote: `branch:<name>`
-or `tag` (the highest `v*` tag), so an older run never replaces a newer one.
+or `tag` (the highest final `vX.Y.Z` tag, so a pre-release never deploys), so an older run never replaces a newer one.
 """
 from __future__ import annotations
 

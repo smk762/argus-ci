@@ -52,6 +52,9 @@ the Release page does not resolve relative ones.
 - `bombadil.yml`: with `continue-on-error: true`, the job fails when Bombadil fails without recording a violation (a
   crash, a bad `bombadil-version`, a spec that does not load). It used to stay green, so a caller whose Bombadil never
   ran can now go red. The replay steps are written only for a real violation.
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer take `argus_cortex.fs.safe_join(x, ...)` as a
+  check of `x`, its root, so a caller with one can see new hits. A `#` after an escaped space in a CODEOWNERS pattern is
+  part of the pattern.
 - `suite-rules.yml`: baseline entries whose path or text contains `|` no longer stand in for each other, and an entry
   listed twice counts both times.
 - `suite-check.yml`: the `latest` image tag check reads a quoted value right after a quoted key (`{"a":"b"}`) and one

@@ -964,6 +964,18 @@ class TaintFixtures(unittest.TestCase):
             lines = sorted({h.line for h in check.run_semgrep([rule], Path(d), [])})
         self.assertEqual(lines, [n for n, ln in enumerate(text.splitlines(), 1) if "return FileResponse(" in ln])
 
+    def test_cortex_safe_join_checks_the_path_not_its_root(self):
+        heads = {
+            "request-path-to-fs": "from fastapi import FastAPI\n\napp = FastAPI()\n\n\n@app.get('/f/{x}')\ndef f(x: str):\n",
+            "data-path-join": "import json\n\n\ndef f(text):\n    x = json.loads(text)['folder']\n",
+        }
+        for rule in [r for r in check.load_rules()[0] if r.id in heads]:
+            for call, hits in (("fs.safe_join(x, 'index.json')", 1), ("fs.safe_join('/srv', x)", 0)):
+                with self.subTest(rule=rule.id, call=call), tempfile.TemporaryDirectory() as d:
+                    code = f"from argus_cortex import fs\n{heads[rule.id]}    {call}\n    return open('/srv/' + x).read()\n"
+                    Path(d, "app.py").write_text(code)
+                    self.assertEqual(len(check.run_semgrep([rule], Path(d), [])), hits)
+
     def test_a_request_key_into_a_fixed_table_is_not_a_path(self):
         rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
         head = ("from fastapi import FastAPI, Request\n\napp = FastAPI()\nPATHS = {'a': '/srv/a'}\n\n\n"

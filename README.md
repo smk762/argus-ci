@@ -271,7 +271,7 @@ jobs:
 | `bombadil-version`  | `0.7.10`               | Version the action runs; match the devDependency.                               |
 | `instrument-javascript` | `files,inline`     | JavaScript Bombadil instruments. Instrumenting inline scripts changes their bytes, so a page with a hash-based CSP blocks them and never hydrates: use `files` for one. |
 | `exit-on-violation` | `true`                 | Stop at the first violation (a PR gate); `false` keeps exploring (a long run).  |
-| `continue-on-error` | `false`                | Report a violation (summary, trace, `violations` output) with the job still green, while a new spec beds in. |
+| `continue-on-error` | `false`                | Report a violation (summary, trace, `violations` output) with the job still green, while a new spec beds in. The job still fails when Bombadil fails without recording a violation (a bad version, a spec that doesn't load, a crash before any violation). |
 | `timeout-minutes`   | `20`                   | Job timeout.                                                                    |
 
 Output: `violations`, the space-separated names of the violated properties (empty when none).

@@ -48,6 +48,9 @@ class Judge(unittest.TestCase):
         if on_tags:
             expected = bool(enable) and (il._accepted(enable) or il._constant(enable) is False)
             self.assertEqual(il._judge(enable, on_tags) is None, expected, enable)
+        else:  # no tag trigger: nothing can move the tag on a pre-release, so only a dash-only guard is named
+            dash = bool(enable) and not il._accepted(enable) and il._dash_only(enable)
+            self.assertEqual(il._judge(enable, on_tags), "dash" if dash else None, enable)
 
     @given(ws, ws, ws, ws, ws, ws, st.sampled_from(["", "  - ", '  - "', "  - '"]))
     @example(" ", " ", " ", " ", " ", " ", '  - "')  # a YAML-quoted list item: its closing quote is not the guard's

@@ -195,6 +195,13 @@ class ImageLatest(unittest.TestCase):
             self.assertIn("not sure", found[0], enable)
             self.assertNotIn("dash check", found[0], enable)
 
+    def test_two_interpolations_are_not_one_expression(self):
+        from check_image_latest import _inner
+
+        two = "${{ a }} && ${{ b }}"
+        self.assertEqual(_inner(two), two)
+        self.assertEqual(_inner(" ${{ contains(a, '}') }} "), "contains(a, '}')")
+
     def test_strip_comment_handles_apostrophes_and_escaped_quotes(self):
         from check_image_latest import _strip_comment
 

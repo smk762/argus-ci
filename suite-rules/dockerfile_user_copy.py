@@ -243,9 +243,17 @@ def _line_hits(text: str, suffix: str, rule_id: str) -> list[tuple[int, str]]:
 def _files(root: Path, paths: list[str], exclude: tuple[str, ...]) -> list[Path]:
     found: list[Path] = []
     seen: set[str] = set()
+    root_res = root.resolve()
+
+    def inside(path: Path) -> bool:
+        """Whether *path* is in the repo once `..` and symlinks are followed: `relative_to` alone is lexical."""
+        try:
+            return path.resolve().is_relative_to(root_res)
+        except OSError:
+            return False
 
     def add_file(path: Path) -> None:
-        if not path.is_file() or path.suffix not in _SOURCE:
+        if not path.is_file() or path.suffix not in _SOURCE or not inside(path):
             return
         try:
             rel = path.relative_to(root).as_posix()
@@ -255,7 +263,7 @@ def _files(root: Path, paths: list[str], exclude: tuple[str, ...]) -> list[Path]
             seen.add(rel)
             found.append(path)
 
-    starts = [root / p for p in paths] if paths else [root]
+    starts = [p for p in (root / p for p in paths) if inside(p)] if paths else [root]
     explicit = [p for p in starts if p.is_file() or (not p.exists() and p.suffix in _SOURCE)]
     dirs = [p for p in starts if p.is_dir()]
     if not paths:

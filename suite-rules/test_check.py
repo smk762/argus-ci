@@ -479,7 +479,7 @@ class Generate(unittest.TestCase):
             self.assertEqual(len(holding), 1, bare)
             self.assertIn("- pattern-inside: |\n              $X = $R.resolve(...)\n              ...\n", holding[0], bare)
         for kept in ("if not $X.resolve(...).is_relative_to(...):", "os.path.commonpath([..., $X.resolve(...), ...]) != $B",
-                     "os.path.commonpath([..., os.path.$NORM($X), ...]) != $B", "regex: ^(realpath|abspath|normpath)$"):
+                     "os.path.commonpath([..., os.path.$NORM($X), ...]) != $B", "regex: ^realpath$"):
             self.assertIn(kept, san, kept)
 
     def test_werkzeug_safe_join_is_not_a_raising_validator(self):
@@ -487,7 +487,7 @@ class Generate(unittest.TestCase):
         san = _generate.SANITIZERS
         for name in ("werkzeug.utils.safe_join", "werkzeug.security.safe_join", "flask.safe_join"):
             self.assertIn(f"- pattern-not: {name}(...)\n", san, name)
-            self.assertIn(f"if {name}(..., $X, ...) is None:", san, name)
+            self.assertIn(f"if {name}($BASE, ..., $X, ...) is None:", san, name)
 
     def test_url_templates_are_sinks_at_their_leading_part(self):
         sinks = _generate.URL_SINKS
@@ -940,6 +940,14 @@ class TaintFixtures(unittest.TestCase):
             Path(d, "app.py").write_text(text)
             lines = sorted({h.line for h in check.run_semgrep([rule], Path(d), [])})
         self.assertEqual(lines, [n for n, ln in enumerate(text.splitlines(), 1) if "FileResponse(p)" in ln])
+
+    def test_a_lexical_commonpath_guard_and_a_tainted_safe_join_base_confine_nothing(self):
+        rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")
+        text = (check.HERE / "fixtures" / rule.id / "positive_guard_that_confines_nothing.py").read_text()
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(text)
+            lines = sorted({h.line for h in check.run_semgrep([rule], Path(d), [])})
+        self.assertEqual(lines, [n for n, ln in enumerate(text.splitlines(), 1) if "return FileResponse(" in ln])
 
     def test_a_request_key_into_a_fixed_table_is_not_a_path(self):
         rule = next(r for r in check.load_rules()[0] if r.id == "request-path-to-fs")

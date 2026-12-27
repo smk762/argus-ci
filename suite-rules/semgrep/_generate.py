@@ -152,8 +152,9 @@ def _commonpath(x: str) -> list[str]:
 # `$X = <path>.resolve()` earlier in the block: $X holds a resolved path, so a containment check on it counts.
 _RESOLVED = "\n          - pattern-inside: |\n              $X = $R.resolve(...)\n              ..."
 
-# os.path functions that collapse `..`, so commonpath() over their result means containment.
-_NORMALISED = "\n          - metavariable-regex:\n              metavariable: $NORM\n              regex: ^(realpath|abspath|normpath)$"
+# realpath() follows symlinks, so commonpath() over its result means containment. abspath() and normpath() only
+# collapse `..` in the text: a symlink under the root still leads out.
+_NORMALISED = "\n          - metavariable-regex:\n              metavariable: $NORM\n              regex: ^realpath$"
 
 
 # What `C` in `if X in C:` must look like for its body to count as checked: a name that says it is an
@@ -445,7 +446,7 @@ def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] 
     _guard(_commonpath("os.path.$NORM($X)"),
            "commonpath() over the normalised path: `if os.path.commonpath([root, os.path.realpath(X)]) != root`.",
            _NORMALISED, rejects=rejects),
-    _guard([f"{c}(..., $X, ...) is None" for c in WERKZEUG_SAFE_JOIN],
+    _guard([f"{c}($BASE, ..., $X, ...) is None" for c in WERKZEUG_SAFE_JOIN],
            "Werkzeug's safe_join returns None for a path outside the root: `if safe_join(root, X) is None: abort(404)`.",
            rejects=rejects),
     predicate_guard,

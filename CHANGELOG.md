@@ -39,6 +39,9 @@ the Release page does not resolve relative ones.
   once, not once per file it matches, and `dockerfile-user-copy` ignores a path that leads outside the repository.
 - `suite-check.yml`: the ADR check reads front matter such as `[WIP] Rework [v2]` as text, not a list, and the
   decision check sees a name added to `__all__` inside an `if`, `try`, `with` or loop, so removing it later is flagged.
+- `suite-rules.yml`: `request-path-to-fs`, `data-path-join` and `request-url-outbound` count a `commonpath()` check only
+  over `os.path.realpath()`, since `abspath()` and `normpath()` do not follow symlinks, and no longer take Werkzeug's
+  `safe_join(x, ...) is None` as a check of `x`, its base directory. A caller with either can see new hits.
 - `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer clear the `else` or `elif` of
   `if is_within(root, p) and ...:`, where the containment check may have failed, so a caller with one can see new hits.
   `agent-instruction-owners` reads a character class in a CODEOWNERS pattern (`[0-9]`, `[!a]`) as a range or a negation.

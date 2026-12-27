@@ -1154,9 +1154,75 @@ class OracleTest(unittest.TestCase):
         kept = "def f(p, d):\n    p = safe_name(p)\n    for d[p] in d:\n        pass\n    return p\n"  # reads p
         self.assertNotIn("p", ipj._fn_passthru_vars(ipj.ast.parse(kept).body[0]))
 
+    def test_slash_in_path_parts_not_full_sep_check(self):
+        cond = ipj.ast.parse("'/' in Path(x).parts or x.startswith('.')", mode="eval").body
+        self.assertNotIn("x", ipj._vars_validated_by_rejecting_if(cond, set()))
+        cond_full = ipj.ast.parse("'/' in x or x.startswith('.')", mode="eval").body
+        self.assertIn("x", ipj._vars_validated_by_rejecting_if(cond_full, set()))
+
+    def test_get_on_tainted_receiver_preserves_taint(self):
+        expr = ipj.ast.parse("payload.get('custom_key')", mode="eval").body
+        self.assertIn("payload", ipj._expr_tainted(expr, {"payload"}, set(), {}, set()))
+        expr_default = ipj.ast.parse("safe.get('custom_key', tainted)", mode="eval").body
+        self.assertIn("tainted", ipj._expr_tainted(expr_default, {"tainted"}, set(), {}, set()))
+
+    def test_starred_and_container_expressions_preserve_taint(self):
+        starred = ipj.ast.parse("Path(root, *parts)", mode="eval").body
+        self.assertIn("parts", ipj._expr_tainted(starred, {"parts"}, set(), {}, set()))
+        raw_starred = ipj.ast.parse("f(*parts)", mode="eval").body.args[0]
+        self.assertIn("parts", ipj._expr_tainted(raw_starred, {"parts"}, set(), {}, set()))
+        container = ipj.ast.parse("[safe, name]", mode="eval").body
+        self.assertIn("name", ipj._expr_tainted(container, {"name"}, set(), {}, set()))
+
+    def test_try_except_and_finally_use_pre_try_validation(self):
+        src_except = (
+            "def sink(p):\n"
+            "    try:\n"
+            "        p.resolve().relative_to(ROOT)\n"
+            "    except ValueError:\n"
+            "        p.unlink()\n"
+            "        raise\n"
+        )
+        fn_e = next(n for n in ipj.ast.parse(src_except).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertTrue(ipj._fn_uses_param_as_fs_sink(fn_e, "p", {}))
+
+        src_finally = (
+            "def sink(p):\n"
+            "    try:\n"
+            "        p.resolve().relative_to(ROOT)\n"
+            "    finally:\n"
+            "        p.unlink()\n"
+        )
+        fn_f = next(n for n in ipj.ast.parse(src_finally).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertTrue(ipj._fn_uses_param_as_fs_sink(fn_f, "p", {}))
+
+    def test_rebinding_param_by_unpack_augassign_or_walrus_clears_guard(self):
+        cases = [
+            "def f(p, raw):\n    p = safe_name(p)\n    p, _ = raw, ''\n    return p\n",
+            "def f(p, raw):\n    p = safe_name(p)\n    p += '/../x'\n    return p\n",
+            "def f(p, raw):\n    p = safe_name(p)\n    if (p := raw):\n        return p\n",
+        ]
+        for body in ("while a:\n        p, _ = a, ''", "for q in a:\n        p += a", "while (p := a):\n        pass",
+                     "with ctx(p := a):\n        pass", "match a:\n        case _ if (p := a):\n            return p"):
+            cases.append(f"def f(p, a):\n    p = safe_name(p)\n    {body}\n    return p\n")
+        for src in cases:
+            with self.subTest(src=src):
+                self.assertIn("p", ipj._fn_passthru_vars(ipj.ast.parse(src).body[0]))
+        for body in ("p += '.json'", "if (p := safe_name(p)):\n        pass", "while a:\n        p += '_x'"):
+            with self.subTest(kept=body):
+                src = f"def f(p, a):\n    p = safe_name(p)\n    {body}\n    return p\n"
+                self.assertNotIn("p", ipj._fn_passthru_vars(ipj.ast.parse(src).body[0]))
+
     def test_a_comprehension_filter_checks_what_it_keeps(self):
         for src, hits in (("{k: 1 for k in t if RE.fullmatch(k)}", False), ("[k for k in t if RE.fullmatch(k)]", False),
                           ("{k: v for k, v in t.items() if RE.fullmatch(k)}", True), ("{k: 1 for k in t if k}", True)):
+            with self.subTest(src):
+                expr = ipj.ast.parse(src, mode="eval").body
+                self.assertEqual(bool(ipj._expr_tainted(expr, {"t"}, set(), {}, set())), hits)
+
+    def test_get_by_data_key_or_class(self):
+        for src, hits in (("get('filename')", True), ("get('colour')", False), ("db.get(Pack, t)", False),
+                          ("db.get(models.Pack, t)", False), ("d.get(KEY, t)", True), ("t.get(KEY)", True)):
             with self.subTest(src):
                 expr = ipj.ast.parse(src, mode="eval").body
                 self.assertEqual(bool(ipj._expr_tainted(expr, {"t"}, set(), {}, set())), hits)

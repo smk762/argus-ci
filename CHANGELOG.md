@@ -19,6 +19,13 @@ the Release page does not resolve relative ones.
 
 ### Fixed
 
+- `suite-rules.yml`: `inter-path-join` counts a check only on the paths it runs on, so one inside an `if`, a loop, a
+  `with suppress(...)` or a `try` whose handler goes on no longer clears the value ([#142](https://github.com/smk762/argus-ci/issues/142)).
+  It also sees helpers called by keyword, `enumerate` and `zip`, f-string paths, `.with_suffix(...)`, and a helper that
+  replaces a temp file onto its parameter ([#143](https://github.com/smk762/argus-ci/issues/143)). A caller can see new hits.
+- `suite-rules.yml`: `inter-path-join` no longer reports a path used inside `if name in ALLOWED:`,
+  `if RE.fullmatch(name):` or a conditional expression that checks it, names from a literal tuple of tuples, or a path
+  checked by the repo's own containment helper in the same file ([#144](https://github.com/smk762/argus-ci/issues/144)).
 - `suite-rules.yml`: `inter-path-join` reports each unsafe path on a line instead of only the first, so a caller with
   several on one line can see new hits. It no longer flags data loaded from a constant, such as `json.loads('{}')`
   ([#214](https://github.com/smk762/argus-ci/pull/214)).

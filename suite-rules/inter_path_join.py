@@ -771,7 +771,7 @@ def _expr_tainted(
             targets_here = _stored_names(comp.target)
             hot = _loop_taint(
                 comp.target, comp.iter,
-                lambda n: bool(_expr_tainted(n, inner_tainted, inner_sanitized, passthru_fns, walk_vars)),
+                lambda n, t=inner_tainted, s=inner_sanitized: bool(_expr_tainted(n, t, s, passthru_fns, walk_vars)),
                 walk_vars, by_name=False)
             inner_tainted = (inner_tainted - targets_here) | hot
             inner_sanitized -= targets_here
@@ -1244,7 +1244,7 @@ def _return_joined(
             targets_here = _stored_names(comp.target)
             hot = _loop_taint(
                 comp.target, comp.iter,
-                lambda n: bool(_expr_tainted(n, inner_tainted, inner_sanitized, passthru_fns, walk_vars)),
+                lambda n, t=inner_tainted, s=inner_sanitized: bool(_expr_tainted(n, t, s, passthru_fns, walk_vars)),
                 walk_vars, by_name=False)
             inner_tainted = (inner_tainted - targets_here) | hot
             inner_sanitized -= targets_here

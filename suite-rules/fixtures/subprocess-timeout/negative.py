@@ -39,3 +39,17 @@ async def in_a_loop(cmd: list[str]) -> None:
 
 def event(done: threading.Event) -> None:
     done.wait()
+
+
+def optional_child(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is not None:
+        proc.wait(timeout=5)
+
+
+def optional_event(done: threading.Event | None) -> None:
+    if done is not None:
+        done.wait()
+
+
+def callers_choice(cmd: list[str], timeout: float | None = None) -> None:
+    subprocess.run(cmd, timeout=timeout)

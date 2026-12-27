@@ -420,6 +420,49 @@ Semgrep's taint runs within one function here, so a value that reaches the join 
 It skips test files (`tests/`, `test_*.py`, `*_test.py`, `conftest.py`) and anything under a `scripts/` directory at
 any depth (ai-code-auditor#791). A module named `scripts.py` is still checked.
 
+### Path joins across functions
+
+**`inter-path-join`** (ai-code-auditor#791, class `path_traversal`, a guard) covers what `data-path-join` can't: a value
+that reaches the join as a parameter, or a join in one function whose path is opened in another. It is a stdlib AST
+check, `suite-rules/inter_path_join.py`. It treats these as data: a parameter named like a path or an id
+(`file_path`, `rel`, `pack_id`, `session`, `name`), a dict key or attribute of that kind (`row["path"]`, `job.id`),
+and parsed data. It reports one that is joined under a root and reaches the filesystem, in the same function or
+through a helper in the same file.
+
+It leaves alone:
+
+- a value checked first, on every path to its use: `argus_cortex.fs` (`safe_join`, `safe_name`, `safe_basename`,
+  `is_within`), a `fullmatch`, an allow-list, or a containment check on the resolved path that raises, returns or
+  continues. `Path(x).name` and `.resolve()` alone don't count: `Path("..").name` is `..`;
+- a parameter named like a root (`root`, `out_dir`, `cache_dir`) or annotated `int`, `UUID` and the like, an
+  `ALL_CAPS` constant, and entry names from `os.walk`;
+- test files and anything under `scripts/`, as `data-path-join` does.
+
+A helper in another module is not followed. Silence one line with `# nosemgrep: inter-path-join <reason>`.
+
+### Reads with no size cap
+
+**`unbounded-read`** (ai-code-auditor#771, class `unbounded_resource`, a guard) reports outside data read whole into
+memory: `await request.body()`, `.json()` or `.form()`, or a joined `.stream()`, in a route handler; `await
+upload.read()` on an `UploadFile`; `urlopen(...).read()`; `ZipFile.read(...)`; and `TarFile.extractfile(...).read()`.
+Read it through `argus_cortex.limits` (`read_body`, `read_upload`, `read_response`, `read_member`) or fetch it with
+`argus_cortex.net.fetch`.
+
+It leaves alone a read that passes its own cap (`.read(n)`, except on an archive member, where `read_member` is the
+fix), a stream loop that stops on a size, and test files. It can't see middleware, so a handler already behind
+`argus_cortex.server.BodyCap` says so: `# nosemgrep: unbounded-read <reason>`.
+
+### Child processes with no timeout
+
+**`subprocess-timeout`** (ai-code-auditor#1146, class `missing_timeout`, a guard) reports a wait on a child process
+that can last forever: `subprocess.run`, `call`, `check_call` or `check_output` with no `timeout=`, and
+`.communicate()` or `.wait()` with none on a `Popen` made in that function or taken as a parameter annotated
+`Popen` (`Popen[bytes]`, `Popen | None` and `Optional[Popen]` too). `timeout=None` counts as none. After a kill, wait
+again with a timeout: a grandchild can hold the pipe open.
+
+It leaves alone a call that passes `**kwargs`, which may carry the timeout, a timeout given as a variable, asyncio's
+processes, and test files. A wait meant to last as long as the child takes `# nosemgrep: subprocess-timeout <reason>`.
+
 ### Published ports
 
 **`compose-loopback`** reads every `*compose*.yml` / `*compose*.yaml` (not under `.github/`) as YAML and
@@ -701,7 +744,9 @@ Three jobs, from `branch-rules/check.py`:
   Cutting it from `main`, or merging `main` into it, after a release merge fails. A push to `main` is not
   checked here: that commit is the release merge, and `main-tree` covers the tree. A cherry-pick of a
   main-only change is a new commit, so this job stays quiet; `main-tree` fails if the change is still only
-  on `main`.
+  on `main`. A back-merge PR, from this repo's own `main` into `dev`, passes: it carries the release merge by
+  definition, and `main-tree` still fails if `main`'s tree has drifted. A branch cut from `main`, or a fork's
+  `main`, does not get that pass.
 
 The history jobs fetch `dev` and `main` with `fetch-depth: 0`. A shallow clone grafts missing parents, and
 `git rev-list main ^dev` then lists commits the full history does not have. The script unshallows from

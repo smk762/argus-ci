@@ -27,6 +27,14 @@ the Release page does not resolve relative ones.
 - `suite-rules.yml`: `data-path-join` and `request-path-to-fs` no longer take a two-argument `text.replace(old, new)`
   for a file move, and a baseline file that is not a JSON object fails with a message that says so
   ([#216](https://github.com/smk762/argus-ci/pull/216)).
+- `suite-rules.yml`: `subprocess-timeout` reports `timeout=None`, and a wait on a parameter annotated `Popen | None`,
+  `Optional[Popen]` or `"Popen"`. A caller that has either can see new hits
+  ([#145](https://github.com/smk762/argus-ci/issues/145)).
+- `suite-check.yml`: the non-root image check expands a `useradd` uid or username given as an `ARG` or `ENV` variable,
+  so a default of 0 is reported and `USER $APP` matches `useradd "$APP"`
+  ([#148](https://github.com/smk762/argus-ci/issues/148)).
+- `branch-rules.yml`: a pull request from a repo's own `main` into `dev` no longer fails the main-only commit check
+  ([#217](https://github.com/smk762/argus-ci/issues/217)).
 - `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer treat `relative_to()` as a sanitizer when a
   `try`/`except` swallows its error without leaving; `urllib-scheme-allowlist` requires a same-file validator to raise
   or exit and no longer exempts a literal URL that is later reassigned; `unbounded-read` narrows stream-loop `if`

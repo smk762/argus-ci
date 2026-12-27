@@ -502,5 +502,23 @@ class Git(unittest.TestCase):
         self.assertEqual(changes[0][0], "blob.bin")
 
 
+    def test_nevers_reads_indented_table_and_does_not_treat_data_row_as_separator(self):
+        text = (
+            "## Must never happen\n\n"
+            "  | Never | Enforced by |\n"
+            "  | --- | --- |\n"
+            "  | keep first | check |\n"
+            "  | --- | x |\n"
+        )
+        self.assertEqual(decisions._nevers(text), ["keep first", "---"])
+        self.assertEqual(decisions._nevers("## Must never happen\n| Never | By |\n|-|:-:|\n| a | b |\n"), ["a"])
+
+    def test_wire_schema_rename_detects_major_bump(self):
+        old = '{"properties": {"schema_version": {"const": "1.0"}}}'
+        new = '{"properties": {"schema_version": {"const": "2.0"}}}'
+        hits = decisions.triggers([("schemas/foo_schema.json", old, None), ("schemas/foo_v2_schema.json", None, new)])
+        self.assertEqual(hits, ["schemas/foo_v2_schema.json: `schema_version` major version 1.0 -> 2.0"])
+
+
 if __name__ == "__main__":
     unittest.main()

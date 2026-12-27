@@ -97,10 +97,10 @@ tool = "inter-path-join"
 # This stdlib AST check tracks data-originating parameters, dict/attr fields and parsed data across comprehensions and
 # intra-module helpers (passthrough helpers, sink helpers, path-builder helpers). It skips test files and scripts/
 # (matching data-path-join), recognises argus_cortex.fs (safe_join / safe_name / safe_basename / is_within), basename
-# extraction, rejecting validation guards (fullmatch/match, '/'/'..' checks, allow-lists), ALL_CAPS constants and
-# os.walk entry names. Evaluated on ai-code-auditor#780's oracle (12/12 pre-#780 unchecked joins flagged, 0/12 post-#780
-# fixed sites flagged; 31/45 non-test Python path_traversal packs reached) and across all 24 other suite repos (61 hits
-# total). Silence one deliberate line with `# nosemgrep: inter-path-join <reason>`.
+# extraction, validation guards (fullmatch, '/'/'..' checks, allow-lists, a same-file containment helper), ALL_CAPS
+# constants and os.walk entry names, and counts a check only on the paths it runs on. Evaluated on ai-code-auditor#780's
+# oracle (12/12 pre-#780 unchecked joins flagged, 0/12 post-#780 fixed sites flagged; test_inter_path_join.py) and
+# across 38 repos' dev (58 hits, 2026-12-27). Silence one deliberate line with `# nosemgrep: inter-path-join <reason>`.
 severity = "MEDIUM"
 message = "A path or identifier passed from outside (parameter, dict/attribute field, or helper return) is joined under a root and reaches the filesystem unchecked. Join it with argus_cortex.fs.safe_join(root, value), or validate a single segment with argus_cortex.fs.safe_name."
 
@@ -370,3 +370,54 @@ kind = "convention"
 tool = "entrypoints"
 severity = "MEDIUM"
 message = "Library code imports cli, server or __main__, or .importlinter's entrypoints-on-top contract does not match the package. forbidden_modules must list only the entry points that exist as <pkg>/<stem>.py or <pkg>/<stem>/__init__.py (import-linter errors with \"Module does not exist\" otherwise), and source_modules must list every other public top-level module. A layers contract with those entry points alone on the top layer, and a missing name only as (name), is the same rule. A private top-level module (name starting with _) is not part of the list. To allow one import, put `# nosemgrep: entrypoints-on-top <reason>` on its line."
+
+[[rules]]
+id = "http-middleware"
+class = "fail_open"
+# SUITE.md "Guard writes, Host, body, or read-only" (argus-ci#237). class is the placeholder agent-instruction-owners
+# explains: CI fails the hit, the auditor does not count it.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "BaseHTTPMiddleware, and @app.middleware(\"http\") built on it, buffers streamed bodies. Use argus_cortex.server's WriteGuard, HostGuard or BodyCap, or a plain ASGI middleware."
+
+[[rules]]
+id = "insightface-import"
+class = "licence_violation"
+# SUITE.md "Face boxes, embeddings, pose and age" (argus-ci#237). InsightFace's code is MIT, but its pretrained models are for
+# non-commercial research only, so one server owns them. A convention, unlike agpl-import: the import alone breaks no licence.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "InsightFace is imported in-process. Ask argus-retina's faces server (POST /faces) for boxes, embeddings, pose and age instead."
+
+[[rules]]
+id = "cortex-read-copy"
+class = "data_integrity"
+# argus-ci#237: the two readers cortex-util-copy leaves out, a timestamp parser and a JSON Lines reader. Needs the name
+# and the body. Its own rule, so its hits may enter a baseline once. One-line stdlib calls (`now(UTC).isoformat()`,
+# `sha256(x).hexdigest()`, `fromisoformat(x)`) are deliberately no rule: about 420 across the fleet, and a call with no
+# choices of its own can't drift from cortex the way a copied helper does.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "This is a local copy of a reader argus-cortex ships (parse_iso, read_jsonl, jsonl_rows). Import it from argus_cortex instead."
+
+[[rules]]
+id = "jsonl-splitlines"
+class = "data_integrity"
+# argus-ci#237. str.splitlines() also breaks at U+2028, U+2029, U+0085, \v, \f and \x1c-\x1e; json.dumps(ensure_ascii=False)
+# writes the first three as they are, so a record holding one is cut in two.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "JSON Lines text is split with splitlines(), which cuts a record holding U+2028, U+2029 or U+0085 in two. Use argus_cortex.read_jsonl, jsonl_rows for text in hand, or split on \"\\n\"."
+
+[[rules]]
+id = "inline-atomic-write"
+class = "data_integrity"
+# argus-ci#237. cortex-util-copy sees a helper named like write_atomic; this sees the same steps written in place.
+kind = "convention"
+tool = "semgrep"
+severity = "LOW"
+message = "A temporary file is written and renamed over its target by hand. Use argus_cortex.fs.write_atomic, which also flushes it to disk, uses a name no other writer shares and removes it on failure."

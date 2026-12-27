@@ -410,6 +410,25 @@ class ReleaseNotes(unittest.TestCase):
         self.assertEqual(self.notes("## [Unreleased]\n\n- next\n", "v1.4.0")[0], 1)
         self.assertEqual(self.notes("## [1.4.0] - 2026-01-01\n\n## [1.3.0] - 2026-01-01\n\n- x\n", "v1.4.0")[0], 1)
 
+    def publish(self, *, exists: bool) -> list[str]:
+        """The `gh release` commands the publish step runs when a Release for the tag does or does not exist."""
+        step = next(s for s in self.JOBS["github-release"]["steps"] if s.get("name") == "Create or update the GitHub Release")
+        with tempfile.TemporaryDirectory() as d:
+            gh = Path(d) / "gh"
+            gh.write_text(f'#!/bin/sh\n[ "$2" != view ] || exit {0 if exists else 1}\necho "$*" >> "{d}/calls"\n',
+                          encoding="utf-8")
+            gh.chmod(0o755)
+            subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, check=True, capture_output=True, timeout=30,
+                           env={"PATH": f"{d}:{os.environ['PATH']}", "GITHUB_REF_NAME": "v1.4.0", "RUNNER_TEMP": d})
+            return (Path(d) / "calls").read_text(encoding="utf-8").splitlines()
+
+    def test_an_existing_draft_release_is_published(self):
+        [call] = self.publish(exists=True)
+        self.assertTrue(call.startswith("release edit v1.4.0 "), call)
+        self.assertIn("--draft=false", call)
+        [call] = self.publish(exists=False)
+        self.assertTrue(call.startswith("release create v1.4.0 "), call)
+
     def test_every_released_version_has_a_section(self):
         log = (self.ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         for version in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"):

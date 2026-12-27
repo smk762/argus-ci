@@ -11,6 +11,7 @@ name: Branch rules (reusable)
 # no-main-ancestry: the branch carries no commit that is on main and not on dev.
 #   Cutting from main, or merging main in, after a release merge fails. Push to main
 #   itself is not checked here: that commit is the release merge, and main-tree covers it.
+#   Nor is the back-merge PR (this repo's main into dev), which carries that commit by definition.
 #
 # A shallow checkout grafts missing parents, and rev-list then lists commits the full
 # history does not have (phantom commits). These jobs fetch the whole history, and
@@ -35,7 +36,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          ref: ${{ job.workflow_sha || 'job.workflow_sha-is-empty' }} # the commit this workflow was called at
           path: .argus-ci
           sparse-checkout: branch-rules/check.py
           sparse-checkout-cone-mode: false
@@ -72,7 +73,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          ref: ${{ job.workflow_sha || 'job.workflow_sha-is-empty' }} # the commit this workflow was called at
           path: .argus-ci
           sparse-checkout: branch-rules/check.py
           sparse-checkout-cone-mode: false
@@ -107,7 +108,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          ref: ${{ job.workflow_sha || 'job.workflow_sha-is-empty' }} # the commit this workflow was called at
           path: .argus-ci
           sparse-checkout: branch-rules/check.py
           sparse-checkout-cone-mode: false
@@ -122,6 +123,11 @@ jobs:
           # On a pull request, github.sha is the merge commit, whose parents include the base.
           # Check the head branch. On a push, github.sha is that branch.
           HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+          # Empty on a push. The back-merge PR is known by these names, never by its SHA.
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          REPO: ${{ github.repository }}
         run: |
           set -eu
           # A caller runs the script from the commit it called (.argus-ci); only argus-ci tests its own working copy.
@@ -131,4 +137,10 @@ jobs:
             echo "::error::$check is not in the checkout"
             exit 1
           fi
-          python3 "$check" no-main-ancestry --head "$HEAD_SHA" --dev origin/dev --main origin/main
+          head="$HEAD_REF"
+          # A fork's branch named main is not this repo's main.
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            head="${HEAD_REPO}:${HEAD_REF}"
+          fi
+          python3 "$check" no-main-ancestry --head "$HEAD_SHA" --dev origin/dev --main origin/main \
+            --pr-base "$BASE_REF" --pr-head "$head"

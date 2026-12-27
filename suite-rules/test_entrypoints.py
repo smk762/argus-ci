@@ -276,8 +276,8 @@ class Imports(unittest.TestCase):
     def test_silence_comment_does_not_match_rule_id_prefix(self):
         for comment in ("# nosemgrep: entrypoints-on-top-extra", "# noqa: entrypoints-on-top.v2"):
             with self.subTest(comment):
-                self.assertFalse(entrypoints._silenced([comment], "entrypoints-on-top", 1))
-        self.assertTrue(entrypoints._silenced(["# nosemgrep: entrypoints-on-top"], "entrypoints-on-top", 1))
+                self.assertFalse(entrypoints.silenced([comment], "entrypoints-on-top", 1))
+        self.assertTrue(entrypoints.silenced(["# nosemgrep: entrypoints-on-top"], "entrypoints-on-top", 1))
 
     def test_relative_parts_returns_none_for_non_positive_level(self):
         from pathlib import PurePosixPath

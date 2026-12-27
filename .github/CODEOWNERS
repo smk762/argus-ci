@@ -13,4 +13,7 @@
 /scripts/ @smk762
 /adr/ @smk762
 /typecheck/ @smk762
+/suite-rules/ @smk762
+/branch-rules/ @smk762
+/import-contracts/ @smk762
 /INVARIANTS.md @smk762

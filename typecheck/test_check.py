@@ -271,7 +271,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("fromJSON(inputs.python-versions)[0]", step["if"])
         self.assertIn("check=.argus-ci/typecheck/check.py", step["run"])
         fetch = next(s for s in steps if s.get("with", {}).get("path") == ".argus-ci")
-        self.assertEqual(fetch["with"]["ref"], "${{ job.workflow_sha || 'v1' }}")
+        self.assertEqual(fetch["with"]["ref"], "${{ job.workflow_sha || 'job.workflow_sha-is-empty' }}")
         self.assertIn("typecheck/check.py", fetch["with"]["sparse-checkout"])
 
     def test_coverage_is_off_at_zero(self):

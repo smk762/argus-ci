@@ -17,8 +17,36 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Added
+
+- `python-ci.yml`: optional input `base-import` installs the package with no extras and imports the modules you list, so
+  an optional dependency that isn't imported lazily fails. Empty, the default, skips the job
+  ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- Suite rules `cortex-read-copy` (a local timestamp parser or JSON Lines reader), `jsonl-splitlines`,
+  `inline-atomic-write`, `http-middleware` and `insightface-import`. A caller can see new hits: they may enter its
+  baseline once ([#237](https://github.com/smk762/argus-ci/issues/237)).
+
+### Changed
+
+- `suite-rules.yml`: the check fails when `.suite-rules-baseline.json` doesn't record every rule in the catalogue, or
+  holds a hit that is fixed. Run `check.py baseline` in the pull request that bumps this pin. A repo with no baseline
+  file gets a warning ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- `suite-check.yml`: an action that isn't pinned to a commit SHA, and a Dependabot entry with no `cooldown:`, now fail
+  the job. Both were warnings ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- `suite-check.yml`: the image `latest` check accepts `enable=${{ needs.release-tag.outputs.latest == 'true' }}`
+  ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- Every reusable workflow fails if GitHub doesn't say which commit it was called at. It used to run the scripts of
+  v1.0.0 ([#237](https://github.com/smk762/argus-ci/issues/237)).
+
 ### Fixed
 
+- `suite-rules.yml`: `inter-path-join` counts a check only on the paths it runs on, so one inside an `if`, a loop, a
+  `with suppress(...)` or a `try` whose handler goes on no longer clears the value ([#142](https://github.com/smk762/argus-ci/issues/142)).
+  It also sees helpers called by keyword, `enumerate` and `zip`, f-string paths, `.with_suffix(...)`, and a helper that
+  replaces a temp file onto its parameter ([#143](https://github.com/smk762/argus-ci/issues/143)). A caller can see new hits.
+- `suite-rules.yml`: `inter-path-join` no longer reports a path used inside `if name in ALLOWED:`,
+  `if RE.fullmatch(name):` or a conditional expression that checks it, names from a literal tuple of tuples, or a path
+  checked by the repo's own containment helper in the same file ([#144](https://github.com/smk762/argus-ci/issues/144)).
 - `suite-rules.yml`: `inter-path-join` reports each unsafe path on a line instead of only the first, so a caller with
   several on one line can see new hits. It no longer flags data loaded from a constant, such as `json.loads('{}')`
   ([#214](https://github.com/smk762/argus-ci/pull/214)).
@@ -27,6 +55,14 @@ the Release page does not resolve relative ones.
 - `suite-rules.yml`: `data-path-join` and `request-path-to-fs` no longer take a two-argument `text.replace(old, new)`
   for a file move, and a baseline file that is not a JSON object fails with a message that says so
   ([#216](https://github.com/smk762/argus-ci/pull/216)).
+- `suite-rules.yml`: `subprocess-timeout` reports `timeout=None`, and a wait on a parameter annotated `Popen | None`,
+  `Optional[Popen]` or `"Popen"`. A caller that has either can see new hits
+  ([#145](https://github.com/smk762/argus-ci/issues/145)).
+- `suite-check.yml`: the non-root image check expands a `useradd` uid or username given as an `ARG` or `ENV` variable,
+  so a default of 0 is reported and `USER $APP` matches `useradd "$APP"`
+  ([#148](https://github.com/smk762/argus-ci/issues/148)).
+- `branch-rules.yml`: a pull request from a repo's own `main` into `dev` no longer fails the main-only commit check
+  ([#217](https://github.com/smk762/argus-ci/issues/217)).
 - `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer treat `relative_to()` as a sanitizer when a
   `try`/`except` swallows its error without leaving; `urllib-scheme-allowlist` requires a same-file validator to raise
   or exit and no longer exempts a literal URL that is later reassigned; `unbounded-read` narrows stream-loop `if`

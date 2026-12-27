@@ -32,5 +32,9 @@ def load(rel: str, name: str) -> ModuleType:
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module  # a dataclass looks its module up while the class is built
-    spec.loader.exec_module(module)
+    sys.path.insert(0, str((ROOT / rel).parent))  # a script imports its neighbours; taken off again, for that clash
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.pop(0)
     return module

@@ -62,11 +62,10 @@ class ImageLatest(unittest.TestCase):
             self.assertEqual(main(["check", str(path)]), 0, name)
 
     def test_an_unrecognised_enable_says_it_is_not_sure(self):
-        # argus-lens compares prerelease != 'true'; argus-mask uses a different output name.
+        # argus-lens compares prerelease != 'true'; argus-quarry has a step of its own.
         # Neither is the template expression, so the message says so and names the fix.
         for enable in (
             "${{ needs.release-tag.outputs.prerelease != 'true' }}",
-            "${{ needs.release-tag.outputs.latest == 'true' }}",
             "${{ steps.kind.outputs.final }}",
             '${{ needs.release-tag.outputs.final == "true" }}',
         ):
@@ -76,6 +75,14 @@ class ImageLatest(unittest.TestCase):
             self.assertIn("not sure", found[0])
             self.assertIn(FIX, found[0])
             self.assertIn("argus-pkg-template#38", found[0])
+
+    def test_the_newest_final_release_output_passes(self):
+        # argus-darkroom, argus-mask and argus-proof: `latest` is true only for the newest final tag.
+        for enable, ok in (("${{ needs.release-tag.outputs.latest == 'true' }}", True),
+                           ("${{ needs.release-tag.outputs.latest != 'false' }}", False),
+                           ("${{ steps.newest.outputs.latest == 'true' }}", False)):
+            text = _tags(f"            type=raw,value=latest,enable={enable}\n")
+            self.assertEqual(problems(text, "w.yml") == [], ok, enable)
 
     def test_a_constantly_true_enable_is_the_same_as_none(self):
         open_tag = _tags("            type=raw,value=latest,enable=${{ true }}\n")

@@ -13,6 +13,9 @@ The accepted form is the one argus-pkg-template#38 (and argus-echo#114, argus-he
 
 ``release-tag`` sets ``final`` with ``grep -Eqx 'v[0-9]+\\.[0-9]+\\.[0-9]+'``, so only a final
 ``vX.Y.Z`` is true. A cortex dispatch sets ``final=true`` because it already picked a final tag.
+``needs.release-tag.outputs.latest == 'true'`` passes too: argus-darkroom, argus-mask and argus-proof set it only for
+the newest final tag, so a patch to an older release doesn't move ``latest`` back. The check goes by the output's
+name in both forms and does not read how the job computes it.
 
 This check flags three cases on a ``type=raw,value=latest`` line:
 
@@ -39,8 +42,8 @@ import re
 import sys
 from pathlib import Path
 
-# The expression argus-pkg-template's release workflow enables, whitespace aside.
-_ACCEPTED = re.compile(r"^\$\{\{\s*needs\.release-tag\.outputs\.final\s*==\s*'true'\s*\}\}$")
+# The expression argus-pkg-template's release workflow enables, whitespace aside, or the stricter `latest`.
+_ACCEPTED = re.compile(r"^\$\{\{\s*needs\.release-tag\.outputs\.(?:final|latest)\s*==\s*'true'\s*\}\}$")
 _ON_KEY = re.compile(r"""^(['"]?)on\1\s*:(.*)$""")
 _INLINE_TAGS_KEY = re.compile(r"""[{,]\s*(['"]?)tags\1\s*:""")
 _TAGS_KEY = re.compile(r"^tags\s*:")

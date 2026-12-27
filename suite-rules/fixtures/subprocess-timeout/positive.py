@@ -1,7 +1,8 @@
 """Positive fixture for subprocess-timeout: every wait on a child can last forever."""
 import subprocess
 import subprocess as sp
-from subprocess import check_output
+from subprocess import Popen, check_output
+from typing import Optional
 
 
 def fetch(repo: str) -> None:
@@ -33,3 +34,30 @@ def waits() -> int:
 def stop(proc: subprocess.Popen[bytes]) -> None:
     proc.kill()
     proc.wait()
+
+
+def none_is_no_timeout(cmd: list[str]) -> None:
+    subprocess.run(cmd, timeout=None)
+
+
+def none_after_start(proc: subprocess.Popen[bytes]) -> None:
+    proc.wait(timeout=None)
+
+
+def none_communicate(proc: subprocess.Popen[bytes]) -> None:
+    proc.communicate(b"in", None)
+
+
+def optional_child(proc: subprocess.Popen[bytes] | None) -> None:
+    if proc is not None:
+        proc.wait()
+
+
+def optional_child_old_spelling(proc: Optional[Popen] = None) -> None:
+    if proc:
+        proc.communicate()
+
+
+def optional_child_quoted(proc: "Popen | None") -> None:
+    if proc:
+        proc.wait()

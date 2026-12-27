@@ -158,10 +158,10 @@ class Scan(unittest.TestCase):
 
 
     def test_silence_regex_does_not_match_hyphenated_prefix(self):
-        rx = compose_ports._silence("compose-loopback")
-        self.assertIsNotNone(rx.search("# nosemgrep: compose-loopback reason"))
-        self.assertIsNone(rx.search("# nosemgrep: compose-loopback-extra reason"))
-        self.assertIsNone(rx.search("# nosemgrep: compose-loopback.sub reason"))
+        for comment, waived in (("# nosemgrep: compose-loopback reason", True),
+                                ("# nosemgrep: compose-loopback-extra reason", False),
+                                ("# nosemgrep: compose-loopback.sub reason", False)):
+            self.assertIs(compose_ports.silenced([comment], "compose-loopback", 1), waived, comment)
 
 
 if __name__ == "__main__":

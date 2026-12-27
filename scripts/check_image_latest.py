@@ -68,11 +68,22 @@ def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
             continue
         if before[-1] == "-" and i > len(before):
             prefix = before[:-1].rstrip()
-            if not prefix or (prefix[-1] == "-" and len(before) - 1 > len(prefix)):
+            if not prefix or (prefix.endswith("---") and (len(prefix) == 3 or prefix[-4].isspace())):
+                return True
+            if prefix[-1] == "-" and len(before) - 1 > len(prefix):
+                i = len(before) - 1
+                continue
+            if prefix[-1] in ":,[{":
+                if prefix[-1] == "," and not in_flow:
+                    return False
                 i = len(before) - 1
                 continue
             return False
-        return (before[-1] == "," and in_flow) or (before[-1] == ":" and i > len(before))
+        if before[-1] == ":":
+            # Without a space, `:` still ends a key inside a flow collection when the key is quoted or a bracket
+            # follows (`{"a":"b"}`, `{a:[b]}`). `{a:'b'}` is one plain scalar.
+            return i > len(before) or (in_flow and (s[i] in "[{" or before[:-1].endswith(('"', "'"))))
+        return before[-1] == "," and in_flow
 
 
 def _strip_comment(line: str) -> str:

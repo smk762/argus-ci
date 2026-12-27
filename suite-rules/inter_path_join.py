@@ -318,8 +318,9 @@ def _expr_key(node: ast.AST) -> str:
 
 
 _ALLOWLIST_NAME_RE = re.compile(
-    r"^(?!(?:DEN(?:Y|IED)|FORBID(?:DEN)?|REJECT(?:ED)?|BAN(?:NED)?|BLOCK(?:ED|LIST)?|"
-    r"DIS(?:ALLOW(?:ED)?|PERMIT(?:TED)?)|UN(?:ALLOW(?:ED)?|PERMIT(?:TED)?|SAFE|TRUSTED|KNOWN))(?:_|$))"
+    r"^(?!(?:(?:DEN(?:Y|IED)|FORBID(?:DEN)?|REJECT(?:ED)?|BAN(?:NED)?|BLOCK(?:ED)?|EXCLUDE[DS]?|"
+    r"NOT_(?:ALLOW|PERMITT)ED|DIS(?:ALLOW(?:ED)?|PERMIT(?:TED)?)|"
+    r"UN(?:ALLOW(?:ED)?|PERMIT(?:TED)?|SAFE|TRUSTED|KNOWN))(?:LIST)?|BLACKLIST)(?:_|$))"
     r"[A-Z][A-Z0-9_]*$"
 )
 
@@ -1012,8 +1013,10 @@ def _fn_uses_param_as_fs_sink(
     return found
 
 
-def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    """Parameters *fn* can return unsanitized.
+def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef,
+                      passthru_fns: dict[str, set[int | str]] | None = None) -> set[str]:
+    """Parameters *fn* can return unsanitized, as they are or through a helper in *passthru_fns* that returns
+    its own (`return other(name)`).
 
     Guard state flows out of nested blocks: a name counts as guarded after a block only when every path
     that falls through it leaves the name guarded.
@@ -1059,8 +1062,12 @@ def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
             if isinstance(stmt, ast.Return):
                 val = stmt.value
                 if val is not None and not _is_direct_raising_sanitizer(val):
-                    if isinstance(val, ast.Name) and val.id in param_names and val.id not in guarded:
-                        out.add(val.id)
+                    forwarded = [val]
+                    if isinstance(val, ast.Call) and (via := (passthru_fns or {}).get(_call_name(val))):
+                        forwarded = [val.args[i] for i in via if isinstance(i, int) and i < len(val.args)]
+                        forwarded += [kw.value for kw in val.keywords if kw.arg is not None and kw.arg in via]
+                    out.update(a.id for a in forwarded
+                               if isinstance(a, ast.Name) and a.id in param_names and a.id not in guarded)
                 return None
             if isinstance(stmt, ast.Raise):
                 return None
@@ -1145,13 +1152,15 @@ def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     return out
 
 
-def _fn_passthru_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[int]:
-    pvars = _fn_passthru_vars(fn)
+def _fn_passthru_params(fn: ast.FunctionDef | ast.AsyncFunctionDef,
+                        passthru_fns: dict[str, set[int | str]] | None = None) -> set[int]:
+    pvars = _fn_passthru_vars(fn, passthru_fns)
     return {i for i, a in enumerate(_positional_args(fn)) if a.arg in pvars}
 
 
-def _fn_passthru_kw_names(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
-    pvars = _fn_passthru_vars(fn)
+def _fn_passthru_kw_names(fn: ast.FunctionDef | ast.AsyncFunctionDef,
+                          passthru_fns: dict[str, set[int | str]] | None = None) -> set[str]:
+    pvars = _fn_passthru_vars(fn, passthru_fns)
     args = fn.args.args
     if args and not fn.args.posonlyargs and args[0].arg in {"self", "cls"}:
         args = args[1:]
@@ -1588,12 +1597,17 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
     funcs = [fn for fn, _ in func_entries]
     fn_class = {fn: cls for fn, cls in func_entries}
 
-    # Pass 1: taint-passthrough helpers & sink-parameter helpers (2 rounds)
+    # Pass 1: taint-passthrough helpers (until no helper gains a parameter: one that returns another's result
+    # is a passthrough once that one is, wherever it is defined) & sink-parameter helpers (2 rounds)
     passthru_fns: dict[str, set[int | str]] = {}
-    for fn in funcs:
-        pts: set[int | str] = set(_fn_passthru_params(fn)) | set(_fn_passthru_kw_names(fn))
-        if pts:
-            passthru_fns.setdefault(fn.name, set()).update(pts)
+    grew = True
+    while grew:
+        grew = False
+        for fn in funcs:
+            pts: set[int | str] = {*_fn_passthru_params(fn, passthru_fns), *_fn_passthru_kw_names(fn, passthru_fns)}
+            if not pts <= passthru_fns.get(fn.name, set()):
+                passthru_fns.setdefault(fn.name, set()).update(pts)
+                grew = True
 
     sink_fns: dict[str, set[int]] = {}
     for _ in range(2):

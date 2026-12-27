@@ -27,6 +27,28 @@ the Release page does not resolve relative ones.
 - `suite-rules.yml`: `data-path-join` and `request-path-to-fs` no longer take a two-argument `text.replace(old, new)`
   for a file move, and a baseline file that is not a JSON object fails with a message that says so
   ([#216](https://github.com/smk762/argus-ci/pull/216)).
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer treat `relative_to()` as a sanitizer when a
+  `try`/`except` swallows its error without leaving; `urllib-scheme-allowlist` requires a same-file validator to raise
+  or exit and no longer exempts a literal URL that is later reassigned; `unbounded-read` narrows stream-loop `if`
+  exemptions to size checks and catches `extractfile().read(None)` and negative sizes.
+- `suite-rules.yml`: `token-compare` also reports a digest from `hmac.HMAC(...)` or `hmac.digest(...)` compared with `==`
+  or `!=`, so a caller that does this can see new hits.
+- `suite-rules.yml`: `inter-path-join` no longer takes a membership check against a deny list (`DENYLIST_NAMES`,
+  `BLACKLIST`, `EXCLUDED_DIRS`, `NOT_ALLOWED`) for an allow list, and it follows a helper that returns another helper's
+  result, so a caller with either can see new hits. `agent-instruction-owners` reports an ownerless CODEOWNERS pattern
+  once, not once per file it matches, and `dockerfile-user-copy` ignores a path that leads outside the repository.
+- `suite-check.yml`: the ADR check reads front matter such as `[WIP] Rework [v2]` as text, not a list, and the
+  decision check sees a name added to `__all__` inside an `if`, `try`, `with` or loop, so removing it later is flagged.
+- `suite-rules.yml`: `request-path-to-fs`, `data-path-join` and `request-url-outbound` count a `commonpath()` check only
+  over `os.path.realpath()`, since `abspath()` and `normpath()` do not follow symlinks, and no longer take Werkzeug's
+  `safe_join(x, ...) is None` as a check of `x`, its base directory. A caller with either can see new hits.
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer clear the `else` or `elif` of
+  `if is_within(root, p) and ...:`, where the containment check may have failed, so a caller with one can see new hits.
+  `agent-instruction-owners` reads a character class in a CODEOWNERS pattern (`[0-9]`, `[!a]`) as a range or a negation.
+- `suite-check.yml`: the Dockerfile user check expands `${VAR-x}`, `${VAR+x}` and `${VAR:?message}` as Docker does, and
+  fails a `USER` or a final `FROM` whose expansion Docker does not have, such as `${VAR:=x}`. It used to let these pass.
+- `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
+  mypy now shows mypy's own error.
 
 ## [1.5.1] - 2026-12-25
 
@@ -149,7 +171,7 @@ the Release page does not resolve relative ones.
 
 - `python-ci.yml`: the default `python-versions` is `["3.12", "3.13"]`; it was `["3.11", "3.12"]`. A caller that still
   supports 3.11 and uses the default must now list it (#129, #131).
-- `docs-check.yml`: the default `python-version` is 3.13; it was 3.12 (#131).
+- `docs-check.yml`: the default `python-version` is 3.13; it was 3.12. A caller that still needs 3.12 must set `python-version: "3.12"` (#131).
 
 ### Fixed
 
@@ -235,7 +257,8 @@ The first immutable release tag. Before it, callers could only follow the moving
 - A reusable workflow reads its scripts from the commit it was called at, so a caller can pin argus-ci by SHA
   ([ADR-0011](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
 
-[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.5.0...dev
+[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.5.1...dev
+[1.5.1]: https://github.com/smk762/argus-ci/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/smk762/argus-ci/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/smk762/argus-ci/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/smk762/argus-ci/compare/v1.2.0...v1.3.0

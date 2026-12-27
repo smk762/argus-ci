@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Writes the two taint rules from one shared source definition. Run after editing; commit the output."""
 import json
+import re
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -151,8 +152,9 @@ def _commonpath(x: str) -> list[str]:
 # `$X = <path>.resolve()` earlier in the block: $X holds a resolved path, so a containment check on it counts.
 _RESOLVED = "\n          - pattern-inside: |\n              $X = $R.resolve(...)\n              ..."
 
-# os.path functions that collapse `..`, so commonpath() over their result means containment.
-_NORMALISED = "\n          - metavariable-regex:\n              metavariable: $NORM\n              regex: ^(realpath|abspath|normpath)$"
+# realpath() follows symlinks, so commonpath() over its result means containment. abspath() and normpath() only
+# collapse `..` in the text: a symlink under the root still leads out.
+_NORMALISED = "\n          - metavariable-regex:\n              metavariable: $NORM\n              regex: ^realpath$"
 
 
 # What `C` in `if X in C:` must look like for its body to count as checked: a name that says it is an
@@ -366,18 +368,58 @@ _CORTEX_VALIDATORS = f"""      # argus_cortex.fs's own functions, import-aware; 
           - focus-metavariable: $X"""
 
 
+# Ways an except handler leaves, so the code after the try runs only when nothing was caught.
+_LEAVES = ("raise", "raise ...", "raise $EXC from $CAUSE", "abort(...)", "flask.abort(...)", "return ...", "continue", "break",
+           "sys.exit(...)")
+
+
+def _not_swallowed() -> str:
+    """Keeps a raising call from counting as a check for the code after a `try` that catches its ValueError and goes on.
+
+    A handler that leaves is fine, and so is a try with an `else`: that runs only when nothing was raised. One block per
+    way to write the handler, so a second handler that leaves (`except KeyError: raise`) does not excuse this one.
+    """
+    catches = "^(ValueError|Exception|BaseException)$"
+    named = ("              - metavariable-regex:\n                  metavariable: $E\n"
+             f"                  regex: {catches}")
+    heads = [("except $E:", named), ("except $E as $N:", named), ("except:", "")]
+    for e in ("ValueError", "Exception"):
+        heads += [(f"except (..., {e}, ...):", ""), (f"except (..., {e}, ...) as $N:", "")]
+    out = []
+    for head, where in heads:
+        body = f"try:\n    ...\n{head}\n    ..."
+        out.append("          - pattern-not-inside:\n              patterns:\n                - pattern: |\n" + _indent(body, 24))
+        out += ["                - pattern-not: |\n" + _indent(f"{body}{tail}", 24)
+                for tail in (*(f"\n    {leave}" for leave in _LEAVES), "\nelse:\n    ...")]
+        if where:
+            out.append(_indent(where, 2))
+    return "\n".join(out)
+
+
+def _checked_in_try(call: str, where: str = "") -> str:
+    """The rest of the block after a raising *call*: reached only when it did not raise, whatever a handler does."""
+    anchors = [call, f"$OUT = {call}"]
+    return ("      - patterns:\n          - pattern-either:\n"
+            + "\n".join(f"              - pattern-inside: |\n                  {a}\n                  ..." for a in anchors)
+            + "\n" + _not_after_assignment([f"{a}\n...\n$X = $V\n..." for a in anchors]) + where
+            + "\n          - pattern: $X")
+
+
 def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] = REJECTS,
                 extra: tuple[str, ...] = ()) -> str:
+    no_swallow = _not_swallowed()
     return "\n".join([
     """    pattern-sanitizers:
       - pattern: int(...)
       - pattern: float(...)
       # basename('..') and Path('..').name are '..', so neither confines a path.
-""" + validators + """
-      # relative_to raises ValueError when the resolved path is outside the root.
+""" + validators + f"""
+      # relative_to raises ValueError when the resolved path is outside the root;
+      # a try/except that swallows the error without leaving does not confine the path.
       - by-side-effect: true
         patterns:
           - pattern: $X.resolve(...).relative_to(...)
+{no_swallow}
           - focus-metavariable: $X
       # The same on a path that was resolved when it was assigned: `p = (root / X).resolve()`, `p.relative_to(root)`.
       - by-side-effect: true
@@ -386,7 +428,11 @@ def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] 
               $X = $R.resolve(...)
               ...
           - pattern: $X.relative_to(...)
+{no_swallow}
           - focus-metavariable: $X""",
+    "      # The rest of the try body after either call: it runs only when nothing was raised.",
+    _checked_in_try("$X.resolve(...).relative_to(...)"),
+    _checked_in_try("$X.relative_to(...)", _RESOLVED),
     *extra,
     _guard(["not $X.resolve(...).is_relative_to(...)", "$X.resolve(...).parent != $B", "$B != $X.resolve(...).parent",
             *_commonpath("$X.resolve(...)"), *_commonpath("str($X.resolve(...))")],
@@ -400,7 +446,7 @@ def _sanitizers(validators: str, predicate_guard: str, rejects: tuple[str, ...] 
     _guard(_commonpath("os.path.$NORM($X)"),
            "commonpath() over the normalised path: `if os.path.commonpath([root, os.path.realpath(X)]) != root`.",
            _NORMALISED, rejects=rejects),
-    _guard([f"{c}(..., $X, ...) is None" for c in WERKZEUG_SAFE_JOIN],
+    _guard([f"{c}($BASE, ..., $X, ...) is None" for c in WERKZEUG_SAFE_JOIN],
            "Werkzeug's safe_join returns None for a path outside the root: `if safe_join(root, X) is None: abort(404)`.",
            rejects=rejects),
     predicate_guard,
@@ -424,7 +470,7 @@ SANITIZERS = _sanitizers(
 
 # Reading a value back from a containment check: the body of `if is_within(root, p):` with no else, and the rest of a
 # condition the check short-circuits (`if not p.resolve().is_relative_to(root) or not p.is_dir(): return`).
-_WITHIN_BODY = f"""      # The body of `if is_within(root, p):`, when the if has no else.
+_WITHIN_BODY = f"""      # The body of `if is_within(root, p):` or `if is_within(root, p) and ...:`, when the if has no else.
       - patterns:
           - pattern-either:
               - pattern-inside: |
@@ -435,6 +481,11 @@ _WITHIN_BODY = f"""      # The body of `if is_within(root, p):`, when the if has
                       ...
           - pattern-not-inside: |
               if {_FS}.is_within(..., $X):
+                  ...
+              else:
+                  ...
+          - pattern-not-inside: |
+              if {_FS}.is_within(..., $X) and ...:
                   ...
               else:
                   ...
@@ -995,12 +1046,26 @@ DATA_EXCLUDE = EXCLUDE + """
 HEADER = "# Generated by _generate.py from one shared source definition; edit that file, not this one.\n"
 
 
+_RULE_ID = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
+
+
+def _head(rid: str) -> str:
+    """The lines down to `mode`. The id goes in as a JSON string too, and only a plain rule id is taken: it is also
+    the rule's file name and what a `nosemgrep` comment names."""
+    if not _RULE_ID.fullmatch(rid):
+        raise ValueError(f"not a rule id (lower-case words joined by hyphens): {rid!r}")
+    return f"{HEADER}rules:\n  - id: {json.dumps(rid)}\n    mode: taint\n"
+
+
+# taint_assume_safe_indexes stays true: it only says that the key does not taint the element. `request.args[k]` is
+# still a source, and a tainted container still taints `c[k]`. False would report every lookup in a fixed table,
+# `open(PATHS[name])`, where the request picks an entry and cannot name a path (negative_lookup_table.py).
 def rule(rid: str, cls: str, message: str, sinks: str, sanitizers: str = SANITIZERS, *,
          assume_safe_functions: bool = True) -> str:
     # message and class go in as JSON strings, which are valid YAML double-quoted scalars: a newline,
     # `: `, `#` or a leading `[`/`&` in them can't break the document or add keys.
     assume = "true" if assume_safe_functions else "false"
-    return (f"{HEADER}rules:\n  - id: {rid}\n    mode: taint\n"
+    return (_head(rid) +
             f"    options:\n      taint_assume_safe_functions: {assume}\n      taint_assume_safe_indexes: true\n"
             f"    languages: [python]\n    severity: ERROR\n"
             f"    message: {json.dumps(message)}\n    metadata:\n      class: {json.dumps(cls)}\n      catalogue: argus-ci/suite-rules\n"
@@ -1008,7 +1073,7 @@ def rule(rid: str, cls: str, message: str, sinks: str, sanitizers: str = SANITIZ
 
 
 def data_rule(rid: str, cls: str, message: str) -> str:
-    return (f"{HEADER}rules:\n  - id: {rid}\n    mode: taint\n"
+    return (_head(rid) +
             "    options:\n      taint_assume_safe_functions: true\n      taint_assume_safe_indexes: true\n"
             f"    languages: [python]\n    severity: ERROR\n"
             f"    message: {json.dumps(message)}\n    metadata:\n      class: {json.dumps(cls)}\n"

@@ -46,6 +46,29 @@ class Patterns(unittest.TestCase):
         self.assertTrue(glob_dir.matches("docs/a/b.py"))
         self.assertFalse(glob_dir.matches("docs-other/readme.md"))
 
+    def test_a_character_class_is_a_range_a_negation_or_plain_characters(self):
+        for pattern, yes, no in (
+            ("/src/v[0-9]/", ("src/v0/a", "src/v5/a"), ("src/v-/a", "src/va/a")),
+            ("/[a-c]x", ("bx",), ("dx", "-x")),
+            ("/[^a]x", ("bx", "^x"), ("ax",)),
+            ("/[!a]x", ("bx", "!x"), ("ax",)),
+            ("/[!-a]x", ("bx",), ("ax", "-x")),
+            ("/a[!b]c", ("axc",), ("abc", "a/c")),
+            ("/[*?]x", ("*x", "?x"), ("ax",)),
+            ("/[]a]x", ("]x", "ax"), ("bx",)),
+            (r"/[a\-c]x", ("ax", "-x", "cx"), ("bx",)),
+        ):
+            regex = codeowners_stubs.pattern_regex(pattern)
+            for path in yes:
+                self.assertIsNotNone(regex.search(path), (pattern, path))
+            for path in no:
+                self.assertIsNone(regex.search(path), (pattern, path))
+
+    def test_a_class_that_cannot_be_read_is_a_value_error(self):
+        for pattern in ("/[z-a]x", "/[]", "/[!]", "/[ab"):
+            with self.subTest(pattern), self.assertRaises(ValueError):
+                codeowners_stubs.pattern_regex(pattern)
+
     def test_a_comment_and_a_bare_word_are_not_owners(self):
         self.assertEqual(codeowners_stubs.parse_codeowners("# /AGENTS.md @smk762\n").__len__(), 0)
         rule = codeowners_stubs.parse_codeowners("/AGENTS.md # @smk762\n")[0]
@@ -96,6 +119,13 @@ class Scan(unittest.TestCase):
         }), [])
         hits = _repo({"AGENTS.md": "stub\n", MDC: "rule\n", ".github/CODEOWNERS": "/AGENTS.md @smk762\n"})
         self.assertEqual([hit[0] for hit in hits], [MDC])
+
+    def test_an_ownerless_pattern_two_stubs_share_is_reported_once(self):
+        hits = _repo({"AGENTS.md": "stub\n", MDC: "rule\n", ".github/CODEOWNERS": "# owners\n*\n"})
+        self.assertEqual([(rel, line) for rel, line, _detail in hits], [(".github/CODEOWNERS", 2)])
+        hits = _repo({"AGENTS.md": "stub\n", MDC: "rule\n", ".github/CODEOWNERS": "/AGENTS.md\n/.cursor/\n"})
+        self.assertEqual([(rel, line) for rel, line, _detail in hits],
+                         [(".github/CODEOWNERS", 1), (".github/CODEOWNERS", 2)])
 
     def test_a_team_and_an_email_count(self):
         self.assertEqual(_repo({

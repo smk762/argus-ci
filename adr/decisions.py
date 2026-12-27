@@ -714,7 +714,7 @@ def dir_changes(base: Path, head: Path) -> list[Change]:
         out: dict[str, bytes] = {}
         for dirpath, dirnames, filenames in os.walk(d):  # os.walk doesn't descend into a symlinked directory
             for name in filenames + [n for n in dirnames if os.path.islink(os.path.join(dirpath, n))]:
-                p = Path(dirpath, name)
+                p = Path(dirpath, name)  # nosemgrep: inter-path-join name is os.walk's own entry in dirpath
                 out[p.relative_to(d).as_posix()] = (os.fsencode(os.readlink(p)) if p.is_symlink()
                                                     else p.read_bytes())
         return out

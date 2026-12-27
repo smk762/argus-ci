@@ -22,7 +22,11 @@ baselined hit (a new key, same count) passes once the baseline is regenerated. A
 rules it was written with: a rule the base branch's baseline has never seen may enter the baseline
 once, with the hits it finds on adoption, and is ratcheted from then on. For that to hold, the
 baseline that takes the rule's hits must record the rule, and no baseline may stop recording a
-rule that the base branch's baseline records while the catalogue still has it.
+rule that the base branch's baseline records while the catalogue still has it. The committed baseline
+also has to match this catalogue and this scan (ADR-0016): ``check`` fails when it does not record every
+rule in the catalogue (a rule it doesn't know is one the ratchet skips), or when it holds a hit that is
+gone, which would let the same hit back in. Regenerating it fixes both. A repo with no baseline file gets
+a warning: the pull request that first adds one is not ratcheted.
 
 ``prompts`` holds every prompt a repo's tests send to a reviewed allowlist (#20): the string given
 to a ``prompt`` / ``user_prompt`` / ``negative_prompt`` / ``negative`` keyword, dict key or variable
@@ -338,6 +342,15 @@ def baseline_rules(path: Path) -> frozenset[str] | None:
         raise ValueError(f"{path}: baseline JSON root must be an object")
     known = data.get("rules")
     return frozenset(str(r) for r in known) if isinstance(known, list) else RULES_BEFORE_RECORDING
+
+
+def recorded_rules(path: Path) -> frozenset[str] | None:
+    """The rules the baseline at *path* names itself: none when it has no "rules" list, None when there is no file."""
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    known = data.get("rules") if isinstance(data, dict) else None
+    return frozenset(str(r) for r in known) if isinstance(known, list) else frozenset()
 
 
 def write_baseline(path: Path, hits: list[Hit], tools: dict[str, str], rules: list[str] | None = None) -> int:
@@ -692,6 +705,7 @@ def main(argv: list[str] | None = None) -> int:
         base = read_baseline(Path(a.base_baseline)) if a.base_baseline else None
         head = read_baseline(root / a.baseline)
         base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
+        recorded = recorded_rules(root / a.baseline)
         head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -716,9 +730,19 @@ def main(argv: list[str] | None = None) -> int:
     if rep["dropped"]:
         print(f"The baseline no longer records {len(rep['dropped'])} rule(s) that the base branch's baseline does "
               f"({', '.join(rep['dropped'])}): write it with `check.py baseline`, and keep the file even when it is empty.")
-    if rep["fixed"]:
-        print(f"{rep['fixed']} baselined hit(s) are fixed: run `check.py baseline` to shrink the baseline.")
-    failed = bool(rep["new"] or rep["grew"] or rep["unrecorded"] or rep["dropped"])
+    # Part of the repo scanned: a baselined hit elsewhere is unseen, not fixed.
+    stale = rep["fixed"] if all(p in (".", "./") for p in a.paths) else 0
+    if stale:
+        print(f"{stale} baselined hit(s) are fixed or gone: run `check.py baseline` to drop them. Left in the "
+              "baseline, they would let the same hit back in.")
+    missing = sorted({r.id for r in rules} - recorded) if recorded is not None else []
+    if missing:
+        print(f"The baseline does not record {len(missing)} rule(s) in this catalogue ({', '.join(missing)}), so the "
+              "ratchet skips them: run `check.py baseline` and commit it with the argus-ci bump.")
+    if recorded is None:
+        print(f"::warning::No {a.baseline} here, so the pull request that first adds one can add any hits. Run "
+              "`check.py baseline` and commit it, even with no entries.")
+    failed = bool(rep["new"] or rep["grew"] or rep["unrecorded"] or rep["dropped"] or stale or missing)
     if not failed:
         print(f"ok: {len(hits)} hit(s), all in the baseline")
     return 1 if failed else 0

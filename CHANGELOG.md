@@ -17,6 +17,24 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Added
+
+- `python-ci.yml`: optional input `base-import` installs the package with no extras and imports the modules you list, so
+  an optional dependency that isn't imported lazily fails. Empty, the default, skips the job
+  ([#237](https://github.com/smk762/argus-ci/issues/237)).
+
+### Changed
+
+- `suite-rules.yml`: the check fails when `.suite-rules-baseline.json` doesn't record every rule in the catalogue, or
+  holds a hit that is fixed. Run `check.py baseline` in the pull request that bumps this pin. A repo with no baseline
+  file gets a warning ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- `suite-check.yml`: an action that isn't pinned to a commit SHA, and a Dependabot entry with no `cooldown:`, now fail
+  the job. Both were warnings ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- `suite-check.yml`: the image `latest` check accepts `enable=${{ needs.release-tag.outputs.latest == 'true' }}`
+  ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- Every reusable workflow fails if GitHub doesn't say which commit it was called at. It used to run the scripts of
+  v1.0.0 ([#237](https://github.com/smk762/argus-ci/issues/237)).
+
 ### Fixed
 
 - `suite-rules.yml`: `inter-path-join` reports each unsafe path on a line instead of only the first, so a caller with

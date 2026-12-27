@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 from pathlib import Path, PurePosixPath
 
+from silence import silenced
+
 # (file at the repo root, path the pattern is matched against). The same string today.
 STUBS = (
     ("AGENTS.md", "AGENTS.md"),
@@ -29,15 +31,6 @@ CODEOWNERS = ".github/CODEOWNERS"
 _OWNER = re.compile(r"^@[A-Za-z0-9][A-Za-z0-9-]{0,38}(?:/[A-Za-z0-9][A-Za-z0-9._-]*)?$")
 _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _SECTION = re.compile(r"^\^?\[(?P<name>[^\]]+)\](?:\[\d+\])?(?P<rest>.*)$")
-
-
-def _silence(rule_id: str) -> re.Pattern[str]:
-    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}\b")
-
-
-def _silenced(lines: list[str], rule_id: str, *numbers: int) -> bool:
-    rx = _silence(rule_id)
-    return any(isinstance(n, int) and 1 <= n <= len(lines) and rx.search(lines[n - 1]) for n in numbers)
 
 
 def _strip_inline_comment(line: str) -> str:
@@ -253,7 +246,7 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
             stub = None
         stub_lines = stub[1] if stub else []
         if unreadable:
-            if _selected(rel, paths) and not _silenced(stub_lines, rule_id, 1):
+            if _selected(rel, paths) and not silenced(stub_lines, rule_id, 1):
                 hits.append((rel, 1, f"cannot read {CODEOWNERS}, so /{match} has no owner"))
             continue
         assert parsed is not None
@@ -261,7 +254,7 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
         if winner is not None and winner.owners:
             continue
         if winner is None:
-            if not _selected(rel, paths) or _silenced(stub_lines, rule_id, 1):
+            if not _selected(rel, paths) or silenced(stub_lines, rule_id, 1):
                 continue
             if owners_path.is_file():
                 detail = f"no pattern in {CODEOWNERS} matches /{match} with an owner"
@@ -273,9 +266,9 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
         detail = f"{winner.pattern!r} matches /{match} but names no owner (@user, @org/team, or an email)"
         if _selected(CODEOWNERS, paths):
             # Silencing the pattern line settles it. Don't also report the stub.
-            if winner.line not in reported_patterns and not _silenced(owner_lines, rule_id, winner.line):
+            if winner.line not in reported_patterns and not silenced(owner_lines, rule_id, winner.line):
                 reported_patterns.add(winner.line)
                 hits.append((CODEOWNERS, winner.line, detail))
-        elif _selected(rel, paths) and not _silenced(stub_lines, rule_id, 1):
+        elif _selected(rel, paths) and not silenced(stub_lines, rule_id, 1):
             hits.append((rel, 1, detail))
     return hits

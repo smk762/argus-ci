@@ -295,7 +295,8 @@ def _raw_latest(line: str) -> dict[str, str] | None:
 
 
 def _inner(enable: str) -> str:
-    match = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", enable.strip(), re.DOTALL)
+    # One interpolation only: `${{ a }} && ${{ b }}` is not the expression `a }} && ${{ b`.
+    match = re.fullmatch(r"\$\{\{((?:(?!\}\}).)*)\}\}", enable.strip(), re.DOTALL)
     return match.group(1).strip() if match else enable.strip()
 
 
@@ -335,7 +336,8 @@ def _tag_name(attrs: dict[str, str]) -> str:
 
 
 def _judge(enable: str | None, on_tags: bool) -> str | None:
-    """``open``, ``dash`` or ``unsure`` when the line can move the tag, else None."""
+    """``open`` or ``unsure`` when the line can move the tag, ``dash`` for a dash-only guard on any
+    workflow (the known hole wherever it is written), else None."""
     if enable is None or enable == "":
         return "open" if on_tags else None
     if _accepted(enable):

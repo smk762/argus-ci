@@ -67,6 +67,19 @@ class Hygiene(unittest.TestCase):
         self.assertEqual(len(hygiene("w", yaml.safe_load("on: [push]\n"))), 1)
         self.assertEqual(len(hygiene("w", yaml.safe_load("on:\n  pull_request_target:\npermissions: {}\n"))), 1)
 
+    def test_a_top_level_write_grant_is_refused(self):
+        for grant, named in (("write-all", "`write-all`"), ("{contents: write}", "`contents: write`"),
+                             ("{contents: read, id-token: write}", "`id-token: write`")):
+            with self.subTest(grant):
+                errors = hygiene("w", yaml.safe_load(f"on: [push]\npermissions: {grant}\n"))
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(named, errors[0])
+        for fine in ("{}", "read-all", "{contents: read, issues: none}"):
+            with self.subTest(fine):
+                self.assertEqual(hygiene("w", yaml.safe_load(f"on: [push]\npermissions: {fine}\n")), [])
+        job = "on: [push]\npermissions: {contents: read}\njobs:\n  a:\n    permissions: {contents: write}\n"
+        self.assertEqual(hygiene("w", yaml.safe_load(job)), [])
+
     def test_third_party_actions_must_be_sha_pinned(self):
         sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
         digest = "sha256:" + "a" * 64

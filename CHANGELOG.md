@@ -49,6 +49,9 @@ the Release page does not resolve relative ones.
   fails a `USER` or a final `FROM` whose expansion Docker does not have, such as `${VAR:=x}`. It used to let these pass.
 - `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
   mypy now shows mypy's own error.
+- `actions/pages-deploy`: a pre-release tag (`v1.2.0-rc1`) no longer counts as the newest release, which kept `v1.2.0`
+  itself from deploying, and deploys nothing itself. A failed read of the repo's tags now fails the job instead of
+  skipping the deploy.
 
 ## [1.5.1] - 2026-12-25
 

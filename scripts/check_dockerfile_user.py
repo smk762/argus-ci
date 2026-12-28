@@ -423,9 +423,11 @@ def _stages(text: str) -> tuple[list[_Stage], tuple[str, int] | None]:
                     value, missing = _expand(raw, current.vars)
                     if missing:
                         value = None
-                current.vars[name] = value
                 if op == "ENV":
                     current.env[name] = value
+                    current.vars[name] = value
+                elif name not in current.env:
+                    current.vars[name] = value
             continue
         if op == "FROM":
             if current is not None:

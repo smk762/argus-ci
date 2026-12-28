@@ -509,6 +509,28 @@ class PastMistakes(unittest.TestCase):
         self.assertIsNone(check_dockerfile_user._shell_c_script(["sh", "-c", "--"]))
         self.assertIsNone(check_dockerfile_user._shell_c_script(["sh", "-e", "--", "-c", "useradd app"]))
 
+    def test_arg_does_not_overwrite_env_of_same_name(self):
+        # Docker ENV always takes precedence over a later or inherited ARG of the same name.
+        df_root = (
+            "FROM python:3.12-slim\n"
+            "ENV APP_USER=root\n"
+            "ARG APP_USER=nonroot\n"
+            "USER $APP_USER\n"
+        )
+        self.assertEqual(final_user(df_root)[0], "root")
+        self.assertTrue(problems_text(df_root, "D"))
+
+        df_inherited = (
+            "FROM python:3.12-slim AS base\n"
+            "RUN useradd nonroot\n"
+            "ENV APP_USER=nonroot\n"
+            "FROM base\n"
+            "ARG APP_USER\n"
+            "USER $APP_USER\n"
+        )
+        self.assertEqual(final_user(df_inherited)[0], "nonroot")
+        self.assertEqual(problems_text(df_inherited, "D"), [])
+
 
 if __name__ == "__main__":
     unittest.main()

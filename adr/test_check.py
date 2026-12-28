@@ -268,6 +268,15 @@ class Immutable(unittest.TestCase):
         self.assertEqual(check._linked_adr("docs/adr/README.md", "0001-x.md"), "0001-x.md")
         self.assertEqual(check._linked_adr("docs/adr/README.md", "./0001-x.md"), "0001-x.md")
 
+    def test_read_ref_fails_on_missing_ref(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(["git", "-C", tmp, "init", "-q"], check=True)
+            subprocess.run(["git", "-C", tmp, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit",
+                            "-q", "--allow-empty", "-m", "empty"], check=True)
+            with self.assertRaises(subprocess.CalledProcessError):
+                check.read_ref(Path(tmp), "no-such-ref")
+            self.assertNotEqual(run("immutable", "--base", "no-such-ref", "--root", tmp)[0], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: smk762/argus-ci/.github/workflows/python-ci.yml@<sha> # v1.5.1
+    uses: smk762/argus-ci/.github/workflows/python-ci.yml@<sha> # v1.6.0
     with:
       test-extras: "dev,server,cli"        # extras for the test install
       post-test: "uv run --no-sync argus-curator schema --check"  # optional
@@ -103,7 +103,7 @@ on:
 
 jobs:
   suite:
-    uses: smk762/argus-ci/.github/workflows/suite-check.yml@<sha> # v1.5.1
+    uses: smk762/argus-ci/.github/workflows/suite-check.yml@<sha> # v1.6.0
 ```
 
 Inputs: `repo-name` (default: the repository's name), `suite-url` (default: cortex `dev`).
@@ -221,7 +221,7 @@ on:
 jobs:
   docs:
     # it gets a secret, so pin it (Versioning)
-    uses: smk762/argus-ci/.github/workflows/docs-check.yml@<sha> # v1.5.1
+    uses: smk762/argus-ci/.github/workflows/docs-check.yml@<sha> # v1.6.0
     with:
       cli-module: argus_curator.cli   # omit for a package without a CLI
       cli-name: argus-curator
@@ -265,7 +265,7 @@ button a live backend offers. The UI needs a backend-free build command, a spec,
 ```yaml
 jobs:
   bombadil:
-    uses: smk762/argus-ci/.github/workflows/bombadil.yml@<sha> # v1.5.1
+    uses: smk762/argus-ci/.github/workflows/bombadil.yml@<sha> # v1.6.0
     with:
       working-directory: web
 ```
@@ -304,7 +304,7 @@ previous commit): no rule's total may grow, so a renamed file or an edited line 
 ```yaml
 jobs:
   suite-rules:
-    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.5.1
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.6.0
 ```
 
 To adopt it, write the baseline from an argus-ci checkout and commit it with the job:
@@ -649,7 +649,7 @@ is a separate change.
 ```yaml
 jobs:
   import-contracts:
-    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@<sha> # v1.5.1
+    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@<sha> # v1.6.0
 ```
 
 Set `include_external_packages = True`. The package's dependencies then need not be installed: import-linter
@@ -702,7 +702,7 @@ jobs:
     steps:
       - id: plan
         # it gets the deploy token (Versioning)
-        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.5.1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.6.0
         with:
           step: check
           prod-from: tag
@@ -714,7 +714,7 @@ jobs:
       # ... the repo's own build, each step `if: steps.plan.outputs.go == 'true'` ...
       - if: steps.plan.outputs.go == 'true'
         # it gets the deploy token (Versioning)
-        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.5.1
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.6.0
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
@@ -735,12 +735,12 @@ Sends a static site's pages to [IndexNow](https://www.indexnow.org/) (Bing, Yand
 deploy, so they are crawled without waiting for a sitemap read. Call it twice in the deploy job, gated like the upload:
 
 ```yaml
-      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.5.1
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.6.0
         with: { step: key, dir: web/out }           # before the upload: writes web/out/<key>.txt
 
       # ... wrangler pages deploy web/out ...
 
-      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.5.1
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.6.0
         with: { step: submit, dir: web/out, site: https://quarry.dragonhound.dev }
 ```
 
@@ -775,7 +775,7 @@ permissions:
 
 jobs:
   branch-rules:
-    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@<sha> # v1.5.1
+    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@<sha> # v1.6.0
 ```
 
 Three jobs, from `branch-rules/check.py`:
@@ -814,7 +814,7 @@ Each release gets an immutable `v1.MINOR.PATCH` tag.
 Callers pin a release by commit SHA, with the tag as a comment, and let Dependabot bump it:
 
 ```yaml
-uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.5.1
+uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.6.0
 ```
 
 Don't call `@v1`. That tag is retired ([ADR-0014](docs/adr/0014-retire-the-moving-v1-tag.md)): it stays at v1.0.0 and gets no fixes.

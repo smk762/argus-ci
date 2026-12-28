@@ -9,12 +9,16 @@ or joined in one helper and opened in another goes unseen. This stdlib AST check
   - taint-passthrough helpers (e.g. ``_rel(root, file_path)`` returning ``file_path``),
   - sink helpers (e.g. ``_defines(path, sym)`` reading ``path``, ``atomic_write_text(path, ...)``),
   - path-builder helpers returning an unchecked joined path (bare, tuple, list, or list comprehension).
+* Keeps one state per path (`if`, `match`, `try`, loops, `with suppress`): a value is safe after a branch only when
+  every path that falls through it checked it.
 * Recognises raising sanitizers (``safe_join``, ``safe_name``, ``safe_basename``, ``tree_file``,
   ``normalize_rel``, ``confine``, ``extract_tar``), strict rejecting guards in statement order
   (``if not RE.fullmatch(x): raise``, ``if x not in ALLOWED: raise``, ``if not is_within(...): return``,
   combined separator + parent-traversal refusal, resolved-parent mismatch), ``ALL_CAPS`` constant
   iterables, and ``os.walk`` entry names. On a path assigned from ``.resolve()``, ``if not p.is_relative_to(root):
-  raise``, ``if root not in p.parents: raise`` and ``p.relative_to(root)`` count too.
+  raise``, ``if root not in p.parents: raise`` and ``p.relative_to(root)`` count too. The same checks count the other
+  way up (``if name in ALLOWED:``, ``p.read_text() if is_within(root, p) else ""``), and so does a same-file helper
+  whose body resolves its parameter and answers, or raises, by containment.
 * Does NOT treat ``Path(x).name`` / ``os.path.basename(x)`` or ``.resolve()`` alone as sanitizers
   (``Path("..").name == ".."``).
 * Test files and ``scripts/`` (at any depth, matching ``data-path-join``) are skipped.
@@ -25,10 +29,11 @@ from __future__ import annotations
 
 import ast
 import copy
+import functools
 import os
 import re
 import sys
-from collections.abc import Set
+from collections.abc import Callable, Set
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
@@ -97,7 +102,7 @@ PASSTHRU_CALLS = frozenset({
     "str", "strip", "lstrip", "rstrip", "lower", "upper", "replace",
     "removeprefix", "removesuffix", "format", "Path", "PurePath", "PurePosixPath",
     "sorted", "list", "set", "tuple", "iter", "reversed", "next", "pop",
-    "resolve", "absolute", "expanduser", "basename",
+    "resolve", "absolute", "expanduser", "basename", "with_suffix", "enumerate",
 })
 SAFE_TYPE_ANNOTATIONS = frozenset({"int", "float", "bool", "UUID", "datetime", "date", "timedelta"})
 _ALL_CAPS = re.compile(r"^_?[A-Z][A-Z0-9_]+$")
@@ -215,6 +220,19 @@ def _is_constant_iterable(node: ast.AST, walk_vars: set[str], *, check_values: b
     return False
 
 
+def _is_fixed_collection(node: ast.AST, fixed: set[str]) -> bool:
+    """A collection of constants, or one picked from such: `[n for n in MODEL_FILES if not (d / n).is_file()]`."""
+    if isinstance(node, (ast.ListComp, ast.SetComp)) and len(node.generators) == 1:
+        comp = node.generators[0]
+        return (isinstance(node.elt, ast.Name) and isinstance(comp.target, ast.Name) and node.elt.id == comp.target.id
+                and _is_fixed_collection(comp.iter, fixed))
+    if isinstance(node, ast.Call) and _call_name(node) in {"sorted", "list", "tuple", "set"} and len(node.args) == 1:
+        return _is_fixed_collection(node.args[0], fixed)
+    # An empty one is there to be filled, and a dict's values can be read as well as its keys.
+    empty = not (getattr(node, "elts", True) and getattr(node, "keys", True))
+    return not empty and _is_constant_iterable(node, fixed, check_values=True)
+
+
 def _is_direct_raising_sanitizer(node: ast.AST) -> bool:
     """True only when *node* itself is a raising sanitizer call (never walks into compound subexpressions)."""
     return isinstance(node, ast.Call) and _call_name(node) in RAISING_SANITIZERS
@@ -257,7 +275,8 @@ def _without_own_name(arg: ast.AST, receiver: ast.AST) -> ast.AST:
     return Blank().visit(copy.deepcopy(arg))
 
 
-def _walk_no_nested_defs(node: ast.AST) -> list[ast.AST]:
+@functools.lru_cache(maxsize=16384)  # each function is walked once per question asked of it
+def _walk_no_nested_defs(node: ast.AST) -> tuple[ast.AST, ...]:
     """Iterative traversal of *node* that never descends into nested function/class definitions."""
     out: list[ast.AST] = []
     stack = [node]
@@ -268,25 +287,26 @@ def _walk_no_nested_defs(node: ast.AST) -> list[ast.AST]:
             if child is not node and isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
                 continue
             stack.append(child)
-    return out
+    return tuple(out)
 
 
 def _names_in(node: ast.AST) -> set[str]:
     return {n.id for n in _walk_no_nested_defs(node) if isinstance(n, ast.Name)}
 
 
+def _stored_names(target: ast.AST) -> set[str]:
+    """The names an assignment to *target* rebinds: not `d` or `k` in `d[k] = ...`."""
+    return {n.id for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+
+
+def _is_process_exit(node: ast.AST) -> bool:
+    """`sys.exit(...)` or `os._exit(...)`: nothing after it runs."""
+    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in {"exit", "_exit"}
+            and isinstance(node.func.value, ast.Name) and node.func.value.id in {"sys", "os"})
+
+
 def _body_exits(stmts: list[ast.stmt]) -> bool:
     return bool(stmts) and isinstance(stmts[-1], (ast.Raise, ast.Return, ast.Continue, ast.Break))
-
-
-def _or_terms(expr: ast.AST) -> list[ast.AST]:
-    """Split a top-level `A or B or C` into its disjuncts (every disjunct is guaranteed false after an exiting `if`)."""
-    if isinstance(expr, ast.BoolOp) and isinstance(expr.op, ast.Or):
-        out: list[ast.AST] = []
-        for v in expr.values:
-            out.extend(_or_terms(v))
-        return out
-    return [expr]
 
 
 def _and_terms(expr: ast.AST) -> list[ast.AST]:
@@ -463,117 +483,229 @@ def _is_trusted_dir(node: ast.AST, resolved: Set[str]) -> bool:
     return isinstance(node, ast.Name) and name in resolved
 
 
-def _vars_validated_by_positive_cond(test: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
-    """Variables guaranteed safe inside the `if <test>:` body (e.g., `if is_within(root, p): ...`)."""
-    out: set[str] = set()
-    for term in _and_terms(test):
-        if isinstance(term, ast.Call):
-            cname = _call_name(term)
-            if cname in {"is_within", "is_safe_name", "_in_repo", "inside"}:
-                out |= _checked_arg(term)
-            elif cname == "is_relative_to" and isinstance(term.func, ast.Attribute):
-                v = _is_resolved_path(term.func.value, resolved)
-                if v and term.args and _is_trusted_dir(term.args[0], resolved):
-                    out.add(v)
-    return out
+@dataclass(frozen=True)
+class _Check:
+    """A same-file helper that holds one of its parameters under a root: a `bool` one answers whether it is inside (it
+    counts where the answer is known to be true), a raising one returns only when it is."""
+    index: int | None  # None for a keyword-only parameter
+    name: str
+    boolean: bool
 
 
-def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
-    """Variables guaranteed safe AFTER `if <test>: raise/return/continue/break`.
+class _Helpers(dict[str, set[int | str]]):
+    """What a module's own helpers do: name -> the parameters it returns unsanitized (positions and keyword names),
+    plus its containment checks and the helpers that only resolve their argument, both recognised by body."""
 
-    Strictly inspects top-level `or` disjuncts so `if A and B: raise` never counts, polarity is respected,
-    and checking only one of `'/'` or `'..'` is not enough by itself.
+    def __init__(self) -> None:
+        super().__init__()
+        self.checks: dict[str, _Check] = {}
+        self.resolvers: set[str] = set()
+
+
+def _own_check(call: ast.Call, checks: dict[str, _Check] | None) -> _Check | None:
+    """The same-file containment helper *call* runs, if any: `other.check(p)` is some other object's method."""
+    if isinstance(call.func, ast.Attribute) and not (
+            isinstance(call.func.value, ast.Name) and call.func.value.id in {"self", "cls"}):
+        return None
+    return (checks or {}).get(_call_name(call))
+
+
+def _checks_of(helpers: dict[str, set[int | str]] | None) -> dict[str, _Check]:
+    return helpers.checks if isinstance(helpers, _Helpers) else {}
+
+
+def _resolve_source(node: ast.AST, helpers: dict[str, set[int | str]] | None = None) -> tuple[bool, str | None]:
+    """Whether *node* is `<x>.resolve()` or a call to a same-file resolver, and `<x>` when that is a plain variable."""
+    if not isinstance(node, ast.Call):
+        return False, None
+    if isinstance(node.func, ast.Attribute) and node.func.attr == "resolve":
+        src = _unwrap_path(node.func.value)
+    elif isinstance(helpers, _Helpers) and _call_name(node) in helpers.resolvers and node.args:
+        src = _unwrap_path(node.args[0])
+    else:
+        return False, None
+    return True, src.id if isinstance(src, ast.Name) else None
+
+
+def _helper_checked_arg(call: ast.Call, check: _Check) -> set[str]:
+    """The variable a call to a same-file containment helper checks."""
+    arg = next((kw.value for kw in call.keywords if kw.arg == check.name), None)
+    if arg is None and check.index is not None and check.index < len(call.args):
+        arg = call.args[check.index]
+    return {arg.id} if isinstance(arg, ast.Name) else set()
+
+
+_NEGATED = {ast.In: ast.NotIn, ast.Eq: ast.NotEq}
+
+
+def _inside_root(expr: ast.BoolOp, resolved: Set[str]) -> str | None:
+    """The resolved `<var>` in `<var> == root or root in <var>.parents`: the negation of what `_outside_root` reads."""
+    values: list[ast.expr] = []
+    for v in expr.values:
+        if not (isinstance(v, ast.Compare) and len(v.ops) == 1 and type(v.ops[0]) in _NEGATED):
+            return None
+        values.append(ast.Compare(left=v.left, ops=[_NEGATED[type(v.ops[0])]()], comparators=v.comparators))
+    return _outside_root(ast.BoolOp(op=ast.And(), values=values), resolved)
+
+
+def _validated_when(
+    test: ast.AST, truth: bool, resolved: Set[str] = frozenset(), checks: dict[str, _Check] | None = None
+) -> set[str]:
+    """Variables known safe on the path where *test* came out *truth*.
+
+    `A and B` being true gives what both give, and being false only what either alone would (and the other way round for
+    `or`), so `if A and B: raise` proves nothing that `A` alone does not. A separator check needs its `..` half:
+    refusing only one of them leaves the other way out.
     """
     out: set[str] = set()
-    full_sep_checked: set[str] = set()
-    abs_checked: set[str] = set()
-    dotdot_checked: set[str] = set()
-    dot_prefix_checked: set[str] = set()
+    full_sep: set[str] = set()  # no "/" in it
+    not_abs: set[str] = set()
+    no_dotdot: set[str] = set()
+    no_dot_prefix: set[str] = set()
 
-    for term in _or_terms(test):
-        outside = _outside_root(term, resolved)
-        if outside:
-            out.add(outside)
-            continue
-        # 1. Negated safe check: `not RE.fullmatch(x)`, `not is_within(root, x)`, `not p.resolve().is_relative_to(root)`
-        if isinstance(term, ast.UnaryOp) and isinstance(term.op, ast.Not) and isinstance(term.operand, ast.Call):
-            call = term.operand
-            cname = _call_name(call)
-            if cname == "fullmatch":
-                out |= _fullmatch_arg(call)
-            elif cname in {"is_within", "is_safe_name", "_in_repo", "inside"}:
-                out |= _checked_arg(call)
-            elif cname == "is_relative_to" and isinstance(call.func, ast.Attribute):
-                v = _is_resolved_path(call.func.value, resolved)
-                if v and call.args and _is_trusted_dir(call.args[0], resolved):
+    def note(expr: ast.AST, truth: bool) -> None:
+        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+            note(expr.operand, not truth)
+        elif isinstance(expr, ast.NamedExpr):
+            note(expr.value, truth)
+        elif isinstance(expr, ast.BoolOp):
+            if isinstance(expr.op, ast.And) == truth:
+                for v in expr.values:
+                    note(v, truth)
+                return
+            var = _inside_root(expr, resolved) if truth else _outside_root(expr, resolved)
+            if var:
+                out.add(var)
+            else:
+                out.update(set.intersection(*(_validated_when(v, truth, resolved, checks) for v in expr.values)))
+        elif isinstance(expr, ast.Call):
+            note_call(expr, truth)
+        elif isinstance(expr, ast.Compare) and len(expr.ops) == 1:
+            note_compare(expr.left, expr.ops[0], expr.comparators[0], truth)
+
+    def note_call(call: ast.Call, truth: bool) -> None:
+        cname = _call_name(call)
+        check = _own_check(call, checks)
+        if cname in RAISING_SANITIZERS:  # `tree_file(tree, f)` as a filter
+            if truth:
+                out.update(a.id for a in call.args if isinstance(a, ast.Name))
+        elif check is not None:
+            if truth or not check.boolean:
+                out.update(_helper_checked_arg(call, check))
+        elif cname in POSITIVE_UNSAFE_PREDICATES:
+            if not truth:
+                out.update(_checked_arg(call))
+        elif cname == "is_absolute" and isinstance(call.func, ast.Attribute):
+            u = _unwrap_path(call.func.value)
+            if not truth and isinstance(u, ast.Name):
+                not_abs.add(u.id)
+        elif cname == "startswith" and isinstance(call.func, ast.Attribute):
+            if (not truth and isinstance(call.func.value, ast.Name) and call.args
+                    and isinstance(call.args[0], ast.Constant) and call.args[0].value == "."):
+                no_dot_prefix.add(call.func.value.id)
+        elif not truth:
+            return
+        elif cname == "fullmatch":
+            out.update(_fullmatch_arg(call))
+        elif cname == "is_relative_to" and isinstance(call.func, ast.Attribute):
+            v = _is_resolved_path(call.func.value, resolved)
+            if v and call.args and _is_trusted_dir(call.args[0], resolved):
+                out.add(v)
+        elif cname in POSITIVE_SAFE_PREDICATES:
+            out.update(_checked_arg(call))
+
+    def note_compare(left: ast.AST, op: ast.cmpop, right: ast.AST, truth: bool) -> None:
+        if isinstance(op, (ast.Is, ast.IsNot)):  # `RE.fullmatch(x) is None`
+            if isinstance(right, ast.Constant) and right.value is None and isinstance(op, ast.IsNot) == truth:
+                note(left, True)
+            return
+        if isinstance(op, (ast.In, ast.NotIn)):
+            member = isinstance(op, ast.In) == truth
+            if isinstance(right, ast.Attribute) and right.attr == "parents":
+                v = _is_resolved_path(right.value, resolved)
+                if member and v:
                     out.add(v)
-            continue
-
-        # 2. Positive unsafe predicate: `_has_parent_step(x)`, `_escapes(root, x)`, `x.is_absolute()`
-        if isinstance(term, ast.Call):
-            cname = _call_name(term)
-            if cname in POSITIVE_UNSAFE_PREDICATES:
-                out |= _checked_arg(term)
-            elif cname == "is_absolute" and isinstance(term.func, ast.Attribute):
-                u = _unwrap_path(term.func.value)
-                if isinstance(u, ast.Name):
-                    abs_checked.add(u.id)
-            continue
-
-        # 3. Comparisons
-        if isinstance(term, ast.Compare) and len(term.ops) == 1 and len(term.comparators) == 1:
-            op = term.ops[0]
-            left, right = term.left, term.comparators[0]
-            # Allow-list: `x not in ALLOWED`
-            if isinstance(op, ast.NotIn) and isinstance(left, ast.Name) and _is_allowlist_expr(right):
-                out.add(left.id)
-            # Separator / parent checks: `"/" in x`, `".." in x` (or `".." in Path(x).parts`)
-            elif isinstance(op, ast.In) and isinstance(left, ast.Constant) and isinstance(left.value, str):
+            elif member:  # allow-list: `x in ALLOWED`
+                if isinstance(left, ast.Name) and _is_allowlist_expr(right):
+                    out.add(left.id)
+            elif isinstance(left, ast.Constant) and isinstance(left.value, str):  # `"/" in x`, `".." in Path(x).parts`
                 is_parts = isinstance(right, ast.Attribute) and right.attr == "parts"
                 target = _unwrap_path(right.value if is_parts else right)
                 if isinstance(target, ast.Name):
                     if left.value == "/":  # in `.parts` only an absolute path has a "/" part; "a/b" has none
-                        (abs_checked if is_parts else full_sep_checked).add(target.id)
+                        (not_abs if is_parts else full_sep).add(target.id)
                     elif left.value == "..":
-                        dotdot_checked.add(target.id)
-            # `os.path.basename(x) != x` or `Path(x).name != x` (guards `/` and `..` when combined with dotdot/startswith('.'))
-            elif isinstance(op, ast.NotEq):
-                for a, b in ((left, right), (right, left)):
-                    if isinstance(a, ast.Call) and _call_name(a) == "basename" and a.args and isinstance(a.args[0], ast.Name) and isinstance(b, ast.Name) and a.args[0].id == b.id:
-                        full_sep_checked.add(b.id)
-                    if isinstance(a, ast.Attribute) and a.attr == "name" and isinstance(b, ast.Name):
-                        u = _unwrap_path(a.value)
-                        if isinstance(u, ast.Name) and u.id == b.id:
-                            full_sep_checked.add(b.id)
-                    # `p.resolve().parent != root`; held to another caller-supplied path, `p` is not confined
-                    if isinstance(a, ast.Attribute) and a.attr == "parent" and _is_trusted_dir(b, resolved):
-                        v = _is_resolved_path(a.value, resolved)
-                        if v:
-                            out.add(v)
-            # `x.startswith(".")` combined with basename/slash check refuses `.` and `..`
-            if isinstance(term, ast.Call):
-                pass
-        elif isinstance(term, ast.Call) and isinstance(term.func, ast.Attribute) and term.func.attr == "startswith":
-            pass
+                        no_dotdot.add(target.id)
+            return
+        if not (isinstance(op, (ast.Eq, ast.NotEq)) and isinstance(op, ast.Eq) == truth):
+            return
+        for a, b in ((left, right), (right, left)):
+            # `os.path.basename(x) != x` or `Path(x).name != x`
+            if (isinstance(a, ast.Call) and _call_name(a) == "basename" and a.args and isinstance(a.args[0], ast.Name)
+                    and isinstance(b, ast.Name) and a.args[0].id == b.id):
+                full_sep.add(b.id)
+            if isinstance(a, ast.Attribute) and a.attr == "name" and isinstance(b, ast.Name):
+                u = _unwrap_path(a.value)
+                if isinstance(u, ast.Name) and u.id == b.id:
+                    full_sep.add(b.id)
+            # `p.resolve().parent != root`; held to another caller-supplied path, `p` is not confined
+            if isinstance(a, ast.Attribute) and a.attr == "parent" and _is_trusted_dir(b, resolved):
+                v = _is_resolved_path(a.value, resolved)
+                if v:
+                    out.add(v)
 
-    # Also detect `x.startswith(".")` in the `or` terms; it only counts when paired with a full separator check.
-    for term in _or_terms(test):
-        if (
-            isinstance(term, ast.Call)
-            and isinstance(term.func, ast.Attribute)
-            and term.func.attr == "startswith"
-            and isinstance(term.func.value, ast.Name)
-            and term.args
-            and isinstance(term.args[0], ast.Constant)
-            and term.args[0].value == "."
-        ):
-            dot_prefix_checked.add(term.func.value.id)
+    note(test, truth)
+    return out | ((full_sep | not_abs) & no_dotdot) | (full_sep & no_dot_prefix)
 
-    # Only clear variables where BOTH separator/absolute AND `..` traversal were rejected;
-    # `startswith(".")` requires a full separator check (not `is_absolute()` alone).
-    out |= (full_sep_checked | abs_checked) & dotdot_checked
-    out |= full_sep_checked & dot_prefix_checked
-    return out
+
+def _vars_validated_by_positive_cond(test: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
+    """Variables guaranteed safe inside the `if <test>:` body (e.g., `if is_within(root, p): ...`)."""
+    return _validated_when(test, True, resolved)
+
+
+def _vars_validated_by_rejecting_if(test: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
+    """Variables guaranteed safe AFTER `if <test>: raise/return/continue/break`."""
+    return _validated_when(test, False, resolved)
+
+
+def _vars_validated_by_comp_if(cond: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
+    """Variables guaranteed safe by a comprehension `if <cond>` filter."""
+    return _validated_when(cond, True, resolved)
+
+
+def _loop_taint(target: ast.AST, it: ast.AST, hot: Callable[[ast.AST], bool], walk_vars: set[str], *,
+                by_name: bool) -> set[str]:
+    """The names in a loop's *target* that take tainted values from *it*, element by element where the iterable's shape
+    says which is which: `enumerate`'s index is a number, and a literal's items are read as they stand. *by_name* also
+    counts a name that says it is data (`for filename in listing()`) when nothing says otherwise."""
+    names = {n.id for n in _walk_no_nested_defs(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    if _is_constant_iterable(it, walk_vars):
+        return set()
+    parts = target.elts if isinstance(target, (ast.Tuple, ast.List)) else []
+    if any(isinstance(p, ast.Starred) for p in parts):
+        parts = []
+    if isinstance(it, ast.Call) and isinstance(it.func, ast.Name) and it.args:
+        if it.func.id == "enumerate" and len(parts) == 2:
+            return _loop_taint(parts[1], it.args[0], hot, walk_vars, by_name=by_name)
+        if it.func.id == "zip" and len(parts) == len(it.args):
+            return {n for p, a in zip(parts, it.args) for n in _loop_taint(p, a, hot, walk_vars, by_name=by_name)}
+        if it.func.id in {"enumerate", "zip"}:
+            return names if any(hot(a) for a in it.args) else set()
+        if it.func.id in {"sorted", "reversed", "list", "tuple", "set"} and isinstance(it.args[0], (ast.Tuple, ast.List, ast.Set)):
+            return _loop_taint(target, it.args[0], hot, walk_vars, by_name=by_name)
+    if isinstance(it, (ast.Tuple, ast.List, ast.Set)):
+        out: set[str] = set()
+        for el in it.elts:
+            if parts and isinstance(el, (ast.Tuple, ast.List)) and len(el.elts) == len(parts):
+                for p, v in zip(parts, el.elts):
+                    if hot(v):
+                        out |= _names_in(p)
+            elif hot(el):
+                out |= names
+        return out
+    if hot(it):
+        return names
+    return {n for n in names if by_name and _is_data_name(n)}
 
 
 def _expr_tainted(
@@ -622,8 +754,11 @@ def _expr_tainted(
         return (_expr_tainted(node.left, tainted, sanitized, passthru_fns, walk_vars)
                 | _expr_tainted(node.right, tainted, sanitized, passthru_fns, walk_vars))
     if isinstance(node, ast.IfExp):
-        return (_expr_tainted(node.body, tainted, sanitized, passthru_fns, walk_vars)
-                | _expr_tainted(node.orelse, tainted, sanitized, passthru_fns, walk_vars))
+        checks = _checks_of(passthru_fns)
+        return (_expr_tainted(node.body, tainted, sanitized | _validated_when(node.test, True, checks=checks),
+                              passthru_fns, walk_vars)
+                | _expr_tainted(node.orelse, tainted, sanitized | _validated_when(node.test, False, checks=checks),
+                                passthru_fns, walk_vars))
     if isinstance(node, ast.BoolOp):
         hits = set()
         for v in node.values:
@@ -633,16 +768,15 @@ def _expr_tainted(
         inner_tainted = set(tainted)
         inner_sanitized = set(sanitized)
         for comp in node.generators:
-            targets_here = {n.id for n in _walk_no_nested_defs(comp.target) if isinstance(n, ast.Name)}
-            if not _is_constant_iterable(comp.iter, walk_vars) and _expr_tainted(
-                comp.iter, inner_tainted, inner_sanitized, passthru_fns, walk_vars
-            ):
-                inner_tainted |= targets_here
-                inner_sanitized -= targets_here
-            else:
-                inner_tainted -= targets_here
+            targets_here = _stored_names(comp.target)
+            hot = _loop_taint(
+                comp.target, comp.iter,
+                lambda n, t=inner_tainted, s=inner_sanitized: bool(_expr_tainted(n, t, s, passthru_fns, walk_vars)),
+                walk_vars, by_name=False)
+            inner_tainted = (inner_tainted - targets_here) | hot
+            inner_sanitized -= targets_here
             for cond in comp.ifs:  # `{k: v for k in names if RE.fullmatch(k)}` keeps only checked names
-                inner_sanitized |= _vars_validated_by_comp_if(cond)
+                inner_sanitized |= _validated_when(cond, True, checks=_checks_of(passthru_fns))
         if isinstance(node, ast.DictComp):
             return (
                 _expr_tainted(node.key, inner_tainted, inner_sanitized, passthru_fns, walk_vars)
@@ -735,6 +869,10 @@ def _join_tainted_rhs(
     walk_vars: set[str],
 ) -> tuple[int, set[str]] | None:
     node = _unwrap_path(node)
+    if isinstance(node, ast.Name):  # another name for a join
+        return joined_vars.get(node.id) if node.id not in sanitized else None
+    if isinstance(node, ast.JoinedStr):
+        return _join_tainted_fstring(node, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
         if _looks_numeric_div(node):
             return None
@@ -770,9 +908,9 @@ def _join_tainted_rhs(
                 inner = _join_tainted_rhs(node.args[0], tainted, sanitized, joined_vars, passthru_fns, walk_vars)
                 if inner:
                     return inner
-        elif cname in {"joinpath", "with_name"}:
+        elif cname in {"joinpath", "with_name", "with_stem"}:
             for arg in node.args:
-                if cname == "with_name" and isinstance(node.func, ast.Attribute):
+                if cname != "joinpath" and isinstance(node.func, ast.Attribute):
                     arg = _without_own_name(arg, node.func.value)
                 rhs = _expr_tainted(arg, tainted, sanitized, passthru_fns, walk_vars)
                 if rhs:
@@ -795,6 +933,35 @@ def _join_tainted_rhs(
             inner = _join_tainted_rhs(node.args[0], tainted, sanitized, joined_vars, passthru_fns, walk_vars)
             if inner:
                 return inner
+        elif isinstance(node.func, ast.Attribute) and (
+            cname == "with_suffix" or (cname == "replace" and len(node.args) >= 2)  # `str(p).replace("\\", "/")`
+        ):
+            return _join_tainted_rhs(node.func.value, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
+    return None
+
+
+def _join_tainted_fstring(
+    node: ast.JoinedStr,
+    tainted: set[str],
+    sanitized: set[str],
+    joined_vars: dict[str, tuple[int, set[str]]],
+    passthru_fns: dict[str, set[int | str]],
+    walk_vars: set[str],
+) -> tuple[int, set[str]] | None:
+    """`f"{root}/{name}"`: a tainted value after a separator, or a string that starts with an unchecked join."""
+    past_separator = False
+    for i, part in enumerate(node.values):
+        if isinstance(part, ast.Constant):
+            past_separator = past_separator or "/" in str(part.value)
+        elif isinstance(part, ast.FormattedValue):
+            if past_separator:
+                rhs = _expr_tainted(part.value, tainted, sanitized, passthru_fns, walk_vars)
+                if rhs:
+                    return node.lineno, rhs
+            elif i == 0:
+                inner = _join_tainted_rhs(part.value, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
+                if inner:
+                    return inner
     return None
 
 
@@ -812,217 +979,7 @@ def _positional_args(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.arg
     return args
 
 
-def _vars_validated_by_comp_if(cond: ast.AST, resolved: Set[str] = frozenset()) -> set[str]:
-    """Variables guaranteed safe by a comprehension `if <cond>` filter (respecting polarity & conjunctions)."""
-    out = _vars_validated_by_positive_cond(cond, resolved)
-    for term in _and_terms(cond):
-        if isinstance(term, ast.Call):
-            cname = _call_name(term)
-            if cname == "fullmatch":
-                out |= _fullmatch_arg(term)
-            elif cname in RAISING_SANITIZERS or (cname in POSITIVE_SAFE_PREDICATES and cname != "is_relative_to"):
-                for a in term.args:
-                    if isinstance(a, ast.Name):
-                        out.add(a.id)
-        elif isinstance(term, ast.UnaryOp) and isinstance(term.op, ast.Not) and isinstance(term.operand, ast.Call):
-            call = term.operand
-            if _call_name(call) in POSITIVE_UNSAFE_PREDICATES:
-                for a in call.args:
-                    if isinstance(a, ast.Name):
-                        out.add(a.id)
-    return out
-
-
 _TRY_TYPES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
-
-
-def _fn_uses_param_as_fs_sink(
-    fn: ast.FunctionDef | ast.AsyncFunctionDef, param_name: str, sink_fns: dict[str, set[int]]
-) -> bool:
-    def _expr_uses_sink(expr: ast.AST, aliases: set[str]) -> bool:
-        for node in _walk_no_nested_defs(expr):
-            if not isinstance(node, ast.Call):
-                continue
-            cname = _call_name(node)
-            if cname in ALL_SANITIZER_NAMES:
-                continue
-            if _is_fs_method_call(node):
-                recv = _unwrap_path(node.func.value, unwrap_str=False)
-                if isinstance(recv, ast.Name) and recv.id in aliases:
-                    return True
-            if _is_fs_func_call(node):
-                check_args = list(node.args[:2]) + [
-                    kw.value for kw in node.keywords if kw.arg in {"file", "path", "src", "dst"}
-                ]
-                for a in check_args:
-                    u = _unwrap_path(a)
-                    if isinstance(u, ast.Name) and u.id in aliases:
-                        return True
-            elif cname in sink_fns:
-                for idx in sink_fns[cname]:
-                    if idx < len(node.args):
-                        u = _unwrap_path(node.args[idx])
-                        if isinstance(u, ast.Name) and u.id in aliases:
-                            return True
-        return False
-
-    def _is_relative_to_check(expr: ast.AST, resolved: set[str]) -> str | None:
-        if isinstance(expr, ast.Call) and _call_name(expr) == "relative_to" and isinstance(expr.func, ast.Attribute):
-            if not any(kw.arg == "walk_up" for kw in expr.keywords):
-                return _is_resolved_path(expr.func.value, resolved)
-        return None
-
-    def _scan_block(
-        stmts: list[ast.stmt], validated: bool, aliases: set[str], resolved: set[str]
-    ) -> tuple[bool, bool, set[str], set[str]]:
-        """Return (found_sink, validated_after, aliases_after, resolved_after)."""
-        aliases = set(aliases)
-        resolved = set(resolved)
-        for stmt in stmts:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-                continue
-            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                val = stmt.value
-                if val is not None:
-                    if not validated and _expr_uses_sink(val, aliases):
-                        return True, validated, aliases, resolved
-                    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                    tnames = [t.id for t in targets if isinstance(t, ast.Name)]
-                    if isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute) and val.func.attr == "resolve":
-                        resolved.update(tnames)
-                    else:
-                        resolved.difference_update(tnames)
-                    if _is_direct_raising_sanitizer(val):
-                        if any(isinstance(a, ast.Name) and a.id in aliases for a in val.args):
-                            if any(n in aliases for n in tnames):
-                                validated = True
-                        aliases.difference_update(tnames)
-                    else:
-                        unwrapped = _unwrap_path(val)
-                        if isinstance(unwrapped, ast.Name) and unwrapped.id in aliases:
-                            aliases.update(tnames)
-                        else:
-                            aliases.difference_update(tnames)
-                        if not validated and _is_relative_to_check(val, resolved) in aliases:
-                            validated = True
-                continue
-            if isinstance(stmt, ast.AugAssign):
-                if not validated and _expr_uses_sink(stmt.value, aliases):
-                    return True, validated, aliases, resolved
-                continue
-            if isinstance(stmt, ast.Expr):
-                val = stmt.value
-                if isinstance(val, ast.Call) and _call_name(val) in RAISING_SANITIZERS:
-                    if any(isinstance(a, ast.Name) and a.id in aliases for a in val.args):
-                        validated = True
-                        continue
-                if not validated and _is_relative_to_check(val, resolved) in aliases:
-                    validated = True
-                    continue
-                if not validated and _expr_uses_sink(val, aliases):
-                    return True, validated, aliases, resolved
-                continue
-            if isinstance(stmt, ast.If):
-                pos_guarded = _vars_validated_by_positive_cond(stmt.test, resolved)
-                test_validated = validated or bool(pos_guarded & aliases)
-                if not test_validated and _expr_uses_sink(stmt.test, aliases):
-                    return True, validated, aliases, resolved
-                found, _, b_aliases, b_res = _scan_block(stmt.body, test_validated, aliases, resolved)
-                if found:
-                    return True, validated, aliases, resolved
-                body_exits = _body_exits(stmt.body)
-                if stmt.orelse:
-                    found, _, e_aliases, e_res = _scan_block(stmt.orelse, validated, aliases, resolved)
-                    if found:
-                        return True, validated, aliases, resolved
-                    else_exits = _body_exits(stmt.orelse)
-                    if not body_exits:
-                        aliases |= b_aliases
-                    if not else_exits:
-                        aliases |= e_aliases
-                    if body_exits and not else_exits:
-                        resolved &= e_res
-                    elif else_exits and not body_exits:
-                        resolved &= b_res
-                    elif not body_exits and not else_exits:
-                        resolved &= b_res & e_res
-                else:
-                    if not body_exits:
-                        aliases |= b_aliases
-                        resolved &= b_res
-                if body_exits and (_vars_validated_by_rejecting_if(stmt.test, resolved) & aliases):
-                    validated = True
-                continue
-            if isinstance(stmt, _TRY_TYPES):
-                found, body_val, body_aliases, body_resolved = _scan_block(stmt.body, validated, aliases, resolved)
-                if found:
-                    return True, validated, aliases, resolved
-                aliases = aliases | body_aliases
-                resolved &= body_resolved
-                # The body's check may be what raised, so a handler and `finally` have only what held before the
-                # `try`. `else` runs once the whole body has passed.
-                for block, block_val, block_res in (
-                    *((h.body, validated, resolved) for h in stmt.handlers),
-                    (stmt.orelse, body_val, body_resolved),
-                    (stmt.finalbody, validated, resolved),
-                ):
-                    found, _, _, _ = _scan_block(block, block_val, aliases, block_res)
-                    if found:
-                        return True, validated, aliases, resolved
-                validated = validated or (body_val and all(_body_exits(h.body) for h in stmt.handlers))
-                continue
-            if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
-                if not validated and _expr_uses_sink(stmt.subject, aliases):
-                    return True, validated, aliases, resolved
-                for case in stmt.cases:
-                    if case.guard is not None and not validated and _expr_uses_sink(case.guard, aliases):
-                        return True, validated, aliases, resolved
-                    found, _, c_aliases, _ = _scan_block(case.body, validated, aliases, resolved)
-                    if found:
-                        return True, validated, aliases, resolved
-                    aliases |= c_aliases
-                continue
-            if isinstance(stmt, (ast.For, ast.AsyncFor)):
-                if not validated and _expr_uses_sink(stmt.iter, aliases):
-                    return True, validated, aliases, resolved
-                found, _, b_aliases, _ = _scan_block(stmt.body, validated, aliases, resolved)
-                if found:
-                    return True, validated, aliases, resolved
-                aliases |= b_aliases
-                found, _, e_aliases, _ = _scan_block(stmt.orelse, validated, aliases, resolved)
-                if found:
-                    return True, validated, aliases, resolved
-                aliases |= e_aliases
-                continue
-            if isinstance(stmt, ast.While):
-                if not validated and _expr_uses_sink(stmt.test, aliases):
-                    return True, validated, aliases, resolved
-                found, _, b_aliases, _ = _scan_block(stmt.body, validated, aliases, resolved)
-                if found:
-                    return True, validated, aliases, resolved
-                aliases |= b_aliases
-                found, _, e_aliases, _ = _scan_block(stmt.orelse, validated, aliases, resolved)
-                if found:
-                    return True, validated, aliases, resolved
-                aliases |= e_aliases
-                continue
-            if isinstance(stmt, (ast.With, ast.AsyncWith)):
-                for item in stmt.items:
-                    if not validated and _expr_uses_sink(item.context_expr, aliases):
-                        return True, validated, aliases, resolved
-                found, _, b_aliases, _ = _scan_block(stmt.body, validated, aliases, resolved)
-                if found:
-                    return True, validated, aliases, resolved
-                aliases |= b_aliases
-                continue
-            if not validated:
-                for child in ast.iter_child_nodes(stmt):
-                    if isinstance(child, ast.expr) and _expr_uses_sink(child, aliases):
-                        return True, validated, aliases, resolved
-        return False, validated, aliases, resolved
-
-    found, _, _, _ = _scan_block(fn.body, False, {param_name}, set())
-    return found
 
 
 def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -1219,7 +1176,28 @@ def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef,
         return guarded, resolved
 
     _walk(fn.body, set(), set())
-    return out
+    return {p for p in out if _rebound(fn, p) or _returned_unchecked(fn, p, passthru_fns or {})}
+
+
+def _rebound(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str, *, own_value_only: bool = False) -> bool:
+    """Whether *fn* stores anything in *name* but its own resolved value, or (without *own_value_only*) a constant or a sanitizer's result."""
+    kept: set[int] = set()
+    body = _walk_no_nested_defs(fn)[1:]
+    for n in body:
+        if isinstance(n, ast.Assign) and len(n.targets) == 1 and isinstance(n.targets[0], ast.Name):
+            src = _unwrap_path(n.value)
+            safe = not own_value_only and (_is_constant_expr(n.value) or _is_direct_raising_sanitizer(n.value))
+            if safe or (isinstance(src, ast.Name) and src.id == name):
+                kept.add(id(n.targets[0]))
+    return any(isinstance(n, ast.Name) and n.id == name and isinstance(n.ctx, ast.Store) and id(n) not in kept
+               or name in (getattr(n, "name", None), getattr(n, "rest", None)) for n in body)
+
+
+def _returned_unchecked(fn: ast.FunctionDef | ast.AsyncFunctionDef, name: str,
+                        helpers: dict[str, set[int | str]]) -> bool:
+    a = _FnAnalyzer(fn, helpers, {}, {}, emit=False, follow=True)
+    a.run()
+    return any(v is not None and name in _names_in(v) and name in st.joined for v, st in a.returned)
 
 
 def _fn_passthru_params(fn: ast.FunctionDef | ast.AsyncFunctionDef,
@@ -1263,21 +1241,17 @@ def _return_joined(
         inner_sanitized = set(sanitized)
         inner_joined = dict(joined_vars)
         for comp in val.generators:
-            targets_here = {n.id for n in _walk_no_nested_defs(comp.target) if isinstance(n, ast.Name)}
-            if not _is_constant_iterable(comp.iter, walk_vars) and _expr_tainted(
-                comp.iter, inner_tainted, inner_sanitized, passthru_fns, walk_vars
-            ):
-                inner_tainted |= targets_here
-                inner_sanitized -= targets_here
-            else:
-                inner_tainted -= targets_here
+            targets_here = _stored_names(comp.target)
+            hot = _loop_taint(
+                comp.target, comp.iter,
+                lambda n, t=inner_tainted, s=inner_sanitized: bool(_expr_tainted(n, t, s, passthru_fns, walk_vars)),
+                walk_vars, by_name=False)
+            inner_tainted = (inner_tainted - targets_here) | hot
+            inner_sanitized -= targets_here
             for name in targets_here:  # the target is a loop element now, not the outer join of that name
                 inner_joined.pop(name, None)
             for cond in comp.ifs:
-                validated = _vars_validated_by_comp_if(cond)
-                if validated:
-                    inner_tainted -= validated
-                    inner_sanitized |= validated
+                inner_sanitized |= _validated_when(cond, True, checks=_checks_of(passthru_fns))
         if isinstance(val, ast.DictComp):
             return (
                 _join_tainted_rhs(val.key, inner_tainted, inner_sanitized, inner_joined, passthru_fns, walk_vars)
@@ -1300,194 +1274,337 @@ def _builder_key(call: ast.Call, current_class: str | None) -> tuple[str | None,
     return ("*", _call_name(call))
 
 
+@dataclass
+class _State:
+    """What holds at one point of a function, on every path that reaches it.
+
+    A path's state is only what is still unchecked, so a check removes a name and a merge is a union: a name is safe
+    after a branch only when it is safe at the end of each branch that falls through.
+    """
+    tainted: set[str]
+    joined: dict[str, tuple[int, set[str]]]  # an unchecked join: its line and the names that make it unsafe
+    builders: dict[str, tuple[str | None, str]]  # the result of a path-builder helper
+    resolved: set[str]  # assigned from a `.resolve()`
+    links: dict[str, str]  # `q = p.resolve()`: q -> p, two spellings of one file
+    fixed: set[str]  # collections holding only constants, or the entry names `os.walk` gave
+
+    def copy(self) -> _State:
+        return _State(set(self.tainted), dict(self.joined), dict(self.builders), set(self.resolved), dict(self.links),
+                      set(self.fixed))
+
+    def checked(self, names: set[str]) -> _State:
+        """This state once *names* have passed a check. A check on `p.resolve()` is one on `p`, and the reverse."""
+        out = self.copy()
+        same = {self.links.get(n, n) for n in names}
+        for n in names | same | {q for q, p in self.links.items() if p in same}:
+            out.tainted.discard(n)
+            out.joined.pop(n, None)
+            out.builders.pop(n, None)
+        return out
+
+    def rebind(self, names: set[str]) -> None:
+        """Forget what is known of *names*, which are about to hold something else."""
+        for n in names:
+            self.tainted.discard(n)
+            self.joined.pop(n, None)
+            self.builders.pop(n, None)
+            self.resolved.discard(n)
+            self.fixed.discard(n)
+        self.links = {q: p for q, p in self.links.items() if q not in names and p not in names}
+
+
+def _merge(*states: _State | None) -> _State | None:
+    """The state where the paths in *states* meet; None (a path that returned or raised) does not take part."""
+    live = [s for s in states if s is not None]
+    if not live:
+        return None
+    out = live[0].copy()
+    for s in live[1:]:
+        out.tainted |= s.tainted
+        for n, (line, why) in s.joined.items():
+            was = out.joined.get(n)
+            out.joined[n] = (line, why) if was is None else (was[0], was[1] | why) if was[0] == line else was
+        out.builders = {**s.builders, **out.builders}
+        out.resolved &= s.resolved
+        out.fixed &= s.fixed
+        out.links = {q: p for q, p in out.links.items() if s.links.get(q) == p}
+    return out
+
+
+def _is_suppress(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and _call_name(node) == "suppress"
+
+
+def _literal_pattern(pattern: ast.AST) -> bool:
+    """A `case` pattern that matches only constants: `"a"`, `"a" | "b"`."""
+    if isinstance(pattern, ast.MatchOr):
+        return all(_literal_pattern(p) for p in pattern.patterns)
+    return isinstance(pattern, ast.MatchValue) and _is_constant_expr(pattern.value)
+
+
 class _FnAnalyzer:
-    """Statement-order, single-pass analyzer for one function (never descends into nested defs)."""
+    """Walks one function's statements in order, with one state per path (never descends into nested defs).
+
+    With *follow*, the parameters are what is followed, each as a join its caller did not check: `sunk` then holds the
+    ones that reach the filesystem unchecked, and `returned` what is known of them where the function returns.
+    """
 
     def __init__(
         self,
         fn: ast.FunctionDef | ast.AsyncFunctionDef,
         passthru_fns: dict[str, set[int | str]],
-        sink_fns: dict[str, set[int]],
-        path_builders: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int, set[str]]]],
+        sink_fns: dict[str, set[int | str]],
+        path_builders: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int, set[str], bool]]],
         *,
         emit: bool,
         current_class: str | None = None,
+        follow: bool = False,
     ) -> None:
         self.fn = fn
         self.passthru_fns = passthru_fns
+        self.checks = _checks_of(passthru_fns)
         self.sink_fns = sink_fns
         self.path_builders = path_builders
         self.emit = emit
         self.current_class = current_class
-        self.tainted: set[str] = {a.arg for a in _all_args(fn) if _is_data_param(a)}
-        self.sanitized: set[str] = set()
-        self.joined_vars: dict[str, tuple[int, set[str]]] = {}
-        self.builder_vars: dict[str, tuple[str | None, str]] = {}
-        self.walk_vars: set[str] = set()
-        self.resolved: set[str] = set()  # names assigned from a `.resolve()`
-        self.contained: set[str] = set()  # names a `p.relative_to(root)` held under a root
+        self.follow = follow
+        start = _State({a.arg for a in _all_args(fn) if _is_data_param(a)}, {}, {}, set(), {}, set())
+        if follow:  # `<name>`: no variable is called that
+            start = _State(set(), {a.arg: (fn.lineno, {f"<{a.arg}>"}) for a in _all_args(fn)}, {}, set(), {}, set())
+        self.st: _State | None = start  # None where no path goes
+        self.may_raise: list[list[_State]] = []  # per open `try` body: the state before each statement that could raise
+        self.loops: list[tuple[list[_State], list[_State]]] = []  # per open loop: the states at its breaks and continues
         self.returned_join: tuple[int, set[str]] | None = None
+        self.returned: list[tuple[ast.expr | None, _State]] = []
+        self.string_joins: set[int] = set()  # lines whose join is an f-string: a path only once something opens it
         self.findings: list[tuple[int, str]] = []
+        self.sunk: set[str] = set()
+        self.has_walrus = any(isinstance(n, ast.NamedExpr) for n in _walk_no_nested_defs(fn))
         self.builders_used: set[tuple[str | None, str]] = set()
 
     def run(self) -> None:
         self._exec_block(self.fn.body)
 
+    # ── expressions against the current state ──
+
+    def _hot(self, node: ast.AST) -> set[str]:
+        assert self.st is not None
+        return _expr_tainted(node, self.st.tainted, set(), self.passthru_fns, self.st.fixed)
+
+    def _join(self, node: ast.AST) -> tuple[int, set[str]] | None:
+        assert self.st is not None
+        return _join_tainted_rhs(node, self.st.tainted, set(), self.st.joined, self.passthru_fns, self.st.fixed)
+
+    def _known(self, test: ast.AST, truth: bool) -> set[str]:
+        assert self.st is not None
+        return _validated_when(test, truth, self.st.resolved, self.checks)
+
+    # ── statements ──
+
     def _exec_block(self, stmts: list[ast.stmt]) -> None:
         for stmt in stmts:
+            if self.st is None:
+                return
+            for seen in self.may_raise:
+                seen.append(self.st.copy())
             self._exec_stmt(stmt)
 
+    def _run_from(self, state: _State | None, stmts: list[ast.stmt]) -> _State | None:
+        """The state after *stmts* run from *state*; the current one is left as it was."""
+        saved, self.st = self.st, state.copy() if state is not None else None
+        self._exec_block(stmts)
+        saved, self.st = self.st, saved
+        return saved
+
     def _exec_stmt(self, stmt: ast.stmt) -> None:
+        assert self.st is not None
         if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return
         if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-            val = stmt.value
-            if val is not None:
-                self._note_relative_to(val)
-                self._scan_expr(val)
-                targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-                self._handle_assign(targets, val)
-            return
-        if isinstance(stmt, ast.Expr):
-            # Standalone `safe_name(x)` statement
-            if isinstance(stmt.value, ast.Call) and _call_name(stmt.value) in {"safe_name", "safe_basename"}:
-                for a in stmt.value.args[:1]:
-                    if isinstance(a, ast.Name):
-                        self.sanitized.add(a.id)
-                        self.tainted.discard(a.id)
-            self._note_relative_to(stmt.value)
-            self._scan_expr(stmt.value)
-            return
-        if isinstance(stmt, ast.Return):
             if stmt.value is not None:
                 self._scan_expr(stmt.value)
-                ret = _return_joined(
-                    stmt.value, self.tainted, self.sanitized, self.joined_vars, self.passthru_fns, self.walk_vars
-                )
-                if ret and self.returned_join is None:
-                    self.returned_join = ret
-            return
-        if isinstance(stmt, ast.AugAssign):
+                self._note_raising_check(stmt.value)
+                self._handle_assign(stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target], stmt.value)
+        elif isinstance(stmt, ast.Expr):
+            self._scan_expr(stmt.value)
+            self._note_raising_check(stmt.value)
+            if _is_process_exit(stmt.value):
+                self.st = None
+        elif isinstance(stmt, ast.Return):
+            self._exec_return(stmt)
+        elif isinstance(stmt, ast.Raise):
+            for child in ast.iter_child_nodes(stmt):
+                self._scan_expr(child)
+            self.st = None
+        elif isinstance(stmt, (ast.Break, ast.Continue)):
+            if self.loops:
+                self.loops[-1][isinstance(stmt, ast.Continue)].append(self.st)
+            self.st = None
+        elif isinstance(stmt, ast.AugAssign):
             self._scan_expr(stmt.value)
             synth = ast.copy_location(ast.BinOp(left=stmt.target, op=stmt.op, right=stmt.value), stmt)
             self._handle_assign([stmt.target], synth)
-            return
-        if isinstance(stmt, ast.If):
-            # If the condition itself contains both a sink and a positive guard (e.g. `if p.is_file() and inside(p):`),
-            # recognise the positive guard before scanning the condition's calls.
-            pos_guarded = _vars_validated_by_positive_cond(stmt.test, self.resolved)
-            saved_san = set(self.sanitized)
-            saved_contained = set(self.contained)
-            resolved = set(self.resolved)
-            added_by_pos = pos_guarded - saved_san
-            if pos_guarded:
-                self.sanitized |= pos_guarded
-            self._scan_expr(stmt.test)
-            self._exec_block(stmt.body)
-            body_san = set(self.sanitized) - added_by_pos
-            body_exits = _body_exits(stmt.body)
-            if stmt.orelse:
-                self.sanitized = set(saved_san)
-                self.contained = set(saved_contained)
-                self._exec_block(stmt.orelse)
-                else_san = set(self.sanitized)
-                else_exits = _body_exits(stmt.orelse)
-                if body_exits and not else_exits:
-                    self.sanitized = else_san
-                elif else_exits and not body_exits:
-                    self.sanitized = body_san
-                elif not body_exits and not else_exits:
-                    self.sanitized = body_san & else_san
-                else:
-                    self.sanitized = saved_san
-            else:
-                self.sanitized = saved_san if body_exits else (saved_san & body_san)
-            self.contained &= self.sanitized
-            self.resolved &= resolved
-            # Dominating rejecting guard: `if <bad>: raise/return/continue/break` (with no falling-through else)
-            if body_exits:
-                validated = _vars_validated_by_rejecting_if(stmt.test, resolved)
-                self.sanitized |= validated
-                for v in validated:
-                    self.tainted.discard(v)
-                    self.joined_vars.pop(v, None)
-            return
-        if isinstance(stmt, (ast.For, ast.AsyncFor)):
+        elif isinstance(stmt, ast.If):
+            self._exec_if(stmt)
+        elif isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+            self._exec_loop(stmt)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            self._exec_with(stmt)
+        elif isinstance(stmt, _TRY_TYPES):
+            self._exec_try(stmt)
+        elif isinstance(stmt, ast.Match):
+            self._exec_match(stmt)
+        else:  # Assert, Delete, ...
+            for child in ast.iter_child_nodes(stmt):
+                if isinstance(child, ast.expr):
+                    self._scan_expr(child)
+
+    def _exec_return(self, stmt: ast.Return) -> None:
+        assert self.st is not None
+        if stmt.value is not None:
+            self._scan_expr(stmt.value)
+            ret = _return_joined(stmt.value, self.st.tainted, set(), self.st.joined, self.passthru_fns, self.st.fixed)
+            if ret and isinstance(stmt.value, ast.JoinedStr):
+                self.string_joins.add(ret[0])
+            if ret and self.returned_join is None:
+                self.returned_join = ret
+        self.returned.append((stmt.value, self.st))
+        self.st = None
+
+    def _exec_if(self, stmt: ast.If) -> None:
+        assert self.st is not None
+        # `if p.is_file() and inside(p):` holds the guard and a probe of the same path: read the guard first.
+        self._scan_expr(stmt.test, self._known(stmt.test, True))
+        body = self._run_from(self.st.checked(self._known(stmt.test, True)), stmt.body)
+        orelse = self._run_from(self.st.checked(self._known(stmt.test, False)), stmt.orelse)
+        self.st = _merge(body, orelse)
+
+    def _exec_loop(self, stmt: ast.For | ast.AsyncFor | ast.While) -> None:
+        assert self.st is not None
+        is_while = isinstance(stmt, ast.While)
+        if not is_while:
             self._scan_expr(stmt.iter)
-            # Detect `for dirpath, dirnames, filenames in os.walk(...)`
-            if isinstance(stmt.iter, ast.Call) and _call_name(stmt.iter) == "walk":
-                if isinstance(stmt.target, ast.Tuple) and len(stmt.target.elts) == 3:
-                    for el in stmt.target.elts[1:]:
-                        if isinstance(el, ast.Name):
-                            self.walk_vars.add(el.id)
-            elif not _is_constant_iterable(stmt.iter, self.walk_vars):
-                iter_tainted = bool(
-                    _expr_tainted(stmt.iter, self.tainted, self.sanitized, self.passthru_fns, self.walk_vars)
-                )
-                for n in _walk_no_nested_defs(stmt.target):
-                    if isinstance(n, ast.Name) and (iter_tainted or _is_data_name(n.id)):
-                        self.sanitized.discard(n.id)
-                        self.tainted.add(n.id)
+        breaks: list[_State] = []
+        entry = self.st
+        while True:  # until a further turn adds nothing: a state only grows, so this ends
+            self.st = entry.copy()
+            continues: list[_State] = []
+            if is_while:
+                self._scan_expr(stmt.test, self._known(stmt.test, True))
+                self.st = self.st.checked(self._known(stmt.test, True))
+            else:
+                self._bind_target(stmt)
+            self.loops.append((breaks, continues))
             self._exec_block(stmt.body)
-            self._exec_block(stmt.orelse)
+            self.loops.pop()
+            again = _merge(entry, self.st, *continues)
+            assert again is not None
+            if again.tainted == entry.tainted and again.joined.keys() == entry.joined.keys() \
+                    and again.builders.keys() == entry.builders.keys() and again.resolved == entry.resolved \
+                    and again.links == entry.links and again.fixed == entry.fixed:
+                break
+            entry = again
+        done: _State | None = entry
+        if is_while:
+            forever = isinstance(stmt.test, ast.Constant) and bool(stmt.test.value)
+            self.st = entry
+            done = None if forever else entry.checked(self._known(stmt.test, False))
+        self.st = _merge(self._run_from(done, stmt.orelse), *breaks)
+
+    def _bind_target(self, stmt: ast.For | ast.AsyncFor) -> None:
+        assert self.st is not None
+        if isinstance(stmt.iter, ast.Call) and _call_name(stmt.iter) == "walk":
+            # `for dirpath, dirnames, filenames in os.walk(...)`: the entry names come from the disk
+            entries: set[str] = set()
+            if isinstance(stmt.target, ast.Tuple) and len(stmt.target.elts) == 3:
+                entries = {el.id for el in stmt.target.elts[1:] if isinstance(el, ast.Name)}
+            self.st.rebind(_stored_names(stmt.target))
+            self.st.fixed |= entries
             return
-        if isinstance(stmt, ast.While):
-            self._scan_expr(stmt.test)
+        hot = _loop_taint(stmt.target, stmt.iter, lambda n: bool(self._hot(n) or self._join(n)), self.st.fixed,
+                          by_name=not self.follow)
+        self.st.rebind(_stored_names(stmt.target))
+        self.st.tainted |= hot
+
+    def _exec_with(self, stmt: ast.With | ast.AsyncWith) -> None:
+        assert self.st is not None
+        for item in stmt.items:
+            self._scan_expr(item.context_expr)
+            if item.optional_vars is not None:
+                self._handle_assign([item.optional_vars], item.context_expr)
+        if not any(_is_suppress(item.context_expr) for item in stmt.items):
             self._exec_block(stmt.body)
-            self._exec_block(stmt.orelse)
             return
-        if isinstance(stmt, (ast.With, ast.AsyncWith)):
-            for item in stmt.items:
-                self._scan_expr(item.context_expr)
-            self._exec_block(stmt.body)
-            return
-        if isinstance(stmt, _TRY_TYPES):
-            pre_sanitized, pre_tainted, pre_joined = set(self.sanitized), set(self.tainted), dict(self.joined_vars)
-            self._exec_block(stmt.body)
-            self._exec_block(stmt.orelse)  # runs only when the body finished, so it sees the body's checks
-            body = (set(self.sanitized), set(self.tainted), dict(self.joined_vars), set(self.contained))
-            # A check in the body proves nothing on a path an exception took out of it: `if not inside(p): raise`
-            # under `except ValueError: pass` reaches the code after the try unchecked. A handler starts without
-            # what the body validated, and one that falls through carries that state past the try.
-            gained = body[0] - pre_sanitized
-            fell_through = []
-            for h in stmt.handlers:
-                self.sanitized = body[0] - gained
-                self.tainted = body[1] | (pre_tainted & gained)
-                self.joined_vars = {**{k: v for k, v in pre_joined.items() if k in gained}, **body[2]}
-                self.contained = body[3] - gained
-                self._exec_block(h.body)
-                if not _body_exits(h.body):
-                    fell_through.append((self.sanitized, self.tainted, self.joined_vars, self.contained))
-            self.sanitized, self.tainted, self.joined_vars, self.contained = body
-            for sanitized, tainted, joined, contained in fell_through:
-                self.sanitized &= sanitized
-                self.tainted |= tainted
-                self.joined_vars = {**joined, **self.joined_vars}
-                self.contained &= contained
+        seen: list[_State] = []  # `with suppress(ValueError):` goes on from wherever its body raised
+        self.may_raise.append(seen)
+        self._exec_block(stmt.body)
+        self.may_raise.pop()
+        self.st = _merge(self.st, *seen)
+
+    def _exec_try(self, stmt: ast.Try) -> None:
+        assert self.st is not None
+        entry = self.st
+        in_body: list[_State] = []
+        self.may_raise.append(in_body)
+        self._exec_block(stmt.body)
+        self.may_raise.pop()
+        raised = _merge(entry, *in_body)
+        in_rest: list[_State] = []
+        self.may_raise.append(in_rest)
+        ends = [self._run_from(self.st, stmt.orelse)]  # runs only when the body finished, so it sees the body's checks
+        for h in stmt.handlers:
+            ends.append(self._run_from(raised, h.body))
+        self.may_raise.pop()
+        self.st = _merge(*ends)
+        if stmt.finalbody:
+            # It also runs on the way out of a return or a raise, from anywhere in the blocks above.
+            self._run_from(_merge(raised, *in_rest), stmt.finalbody)
             self._exec_block(stmt.finalbody)
-            return
-        if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
-            self._scan_expr(stmt.subject)
-            for case in stmt.cases:
-                if case.guard is not None:
-                    self._scan_expr(case.guard)
-                self._exec_block(case.body)
-            return
-        # Other statements (Raise, Assert, AugAssign, etc.)
-        for child in ast.iter_child_nodes(stmt):
-            if isinstance(child, ast.expr):
-                self._scan_expr(child)
 
-    def _note_relative_to(self, val: ast.AST) -> None:
-        """`p.relative_to(root)` raises for a resolved `p` outside *root*."""
-        if isinstance(val, ast.Call) and _call_name(val) == "relative_to" and isinstance(val.func, ast.Attribute):
-            var = _is_resolved_path(val.func.value, self.resolved)
-            if var and var not in self.sanitized and not any(kw.arg == "walk_up" for kw in val.keywords):
-                self.sanitized.add(var)
-                self.contained.add(var)
+    def _exec_match(self, stmt: ast.Match) -> None:
+        assert self.st is not None
+        self._scan_expr(stmt.subject)
+        subject = stmt.subject.id if isinstance(stmt.subject, ast.Name) else None
+        entry = self.st
+        hot = bool(self._hot(stmt.subject) or self._join(stmt.subject))
+        ends: list[_State | None] = []
+        exhaustive = False
+        for case in stmt.cases:
+            self.st = entry.copy()
+            if subject and _literal_pattern(case.pattern):
+                self.st = self.st.checked({subject})
+            bound = {name for n in ast.walk(case.pattern)
+                     if (name := getattr(n, "name", None) or getattr(n, "rest", None))}
+            self.st.rebind(bound)
+            if hot:
+                self.st.tainted |= bound
+            if case.guard is not None:
+                self._scan_expr(case.guard, self._known(case.guard, True))
+                self.st = self.st.checked(self._known(case.guard, True))
+            elif isinstance(case.pattern, ast.MatchAs) and case.pattern.pattern is None:
+                exhaustive = True
+            self._exec_block(case.body)
+            ends.append(self.st)
+        self.st = _merge(*ends, None if exhaustive else entry)
 
-    def _handle_assign(self, targets: list[ast.AST], val: ast.AST) -> None:
+    def _note_raising_check(self, val: ast.AST) -> None:
+        """A call that returns only for a safe value: `safe_name(x)`, `p.relative_to(root)` on a resolved `p`, or a
+        same-file helper that raises."""
+        assert self.st is not None
+        if not isinstance(val, ast.Call):
+            return
+        cname = _call_name(val)
+        check = _own_check(val, self.checks)
+        if check is not None and not check.boolean:
+            self.st = self.st.checked(_helper_checked_arg(val, check))
+        elif cname in {"safe_name", "safe_basename"}:
+            self.st = self.st.checked({a.id for a in val.args[:1] if isinstance(a, ast.Name)})
+        elif cname == "relative_to" and isinstance(val.func, ast.Attribute):
+            var = _is_resolved_path(val.func.value, self.st.resolved)
+            if var and not any(kw.arg == "walk_up" for kw in val.keywords):
+                self.st = self.st.checked({var})
+
+    def _handle_assign(self, targets: list[ast.expr], val: ast.expr) -> None:
         if (
             len(targets) == 1
             and isinstance(targets[0], (ast.Tuple, ast.List))
@@ -1498,96 +1615,101 @@ class _FnAnalyzer:
             for t_el, v_el in zip(targets[0].elts, val.elts):
                 self._handle_assign([t_el], v_el)
             return
-        names = [n.id for t in targets for n in _walk_no_nested_defs(t) if isinstance(n, ast.Name)]
-        if not names:
-            return
-        if isinstance(val, ast.Call) and isinstance(val.func, ast.Attribute) and val.func.attr == "resolve":
-            self.resolved.update(names)
-        else:
-            self.resolved.difference_update(names)
-        if _is_direct_raising_sanitizer(val):
-            for n in names:
-                self.sanitized.add(n)
-                self.tainted.discard(n)
-                self.joined_vars.pop(n, None)
-                self.builder_vars.pop(n, None)
-            return
-        if isinstance(val, ast.Call) and _call_name(val) in self.path_builders:
-            key = _builder_key(val, self.current_class)
-            for n in names:
-                self.sanitized.discard(n)
-                self.joined_vars.pop(n, None)
-                self.builder_vars[n] = key
-            return
-        jt = _join_tainted_rhs(val, self.tainted, self.sanitized, self.joined_vars, self.passthru_fns, self.walk_vars)
-        if jt:
-            for n in names:
-                self.sanitized.discard(n)
-                self.builder_vars.pop(n, None)
-                self.joined_vars[n] = jt
-                self.tainted.add(n)
-            return
-        if _expr_tainted(val, self.tainted, self.sanitized, self.passthru_fns, self.walk_vars):
-            for n in names:
-                self.sanitized.discard(n)
-                self.joined_vars.pop(n, None)
-                self.builder_vars.pop(n, None)
-                self.tainted.add(n)
-            return
-        # Named diff/patch containers derived from non-constant runtime sources (`changed = sorted(...)`)
-        for n in names:
-            if not _is_constant_expr(val) and n in {"changed", "applied", "rel_paths"}:
-                self.sanitized.discard(n)
-                self.joined_vars.pop(n, None)
-                self.builder_vars.pop(n, None)
-                self.tainted.add(n)
+        st = self.st
+        assert st is not None
+        names = {n for t in targets for n in _stored_names(t)}
+        is_resolved, source = _resolve_source(val, self.passthru_fns)
+        jt = None
+        hot = False
+        builder = None
+        if not _is_direct_raising_sanitizer(val):
+            if isinstance(val, ast.Call) and _call_name(val) in self.path_builders:
+                builder = _builder_key(val, self.current_class)
+            elif isinstance(val, ast.Name) and val.id in st.builders:
+                builder = st.builders[val.id]
             else:
-                self.tainted.discard(n)
-                self.joined_vars.pop(n, None)
-                self.builder_vars.pop(n, None)
+                jt = self._join(val)
+                # Named diff/patch containers derived from non-constant runtime sources (`changed = sorted(...)`)
+                hot = bool(jt or self._hot(val))
+        for t in targets:  # `d[k] = tainted` adds to `d`; it does not replace it
+            base = t.value if isinstance(t, ast.Subscript) else None
+            if isinstance(base, ast.Name):
+                st.fixed.discard(base.id)
+                if hot:
+                    st.tainted.add(base.id)
+        fixed = _is_fixed_collection(val, st.fixed)
+        st.rebind(names)
+        st.fixed |= names if fixed else set()
+        if is_resolved:
+            st.resolved |= names
+            if source is not None and source not in names:
+                st.links.update(dict.fromkeys(names, source))
+        for n in names:
+            if builder is not None:
+                st.builders[n] = builder
+            elif jt:
+                st.joined[n] = jt
+                st.tainted.add(n)
+                if isinstance(val, ast.JoinedStr):
+                    self.string_joins.add(jt[0])
+            elif hot or (not self.follow and n in {"changed", "applied", "rel_paths"} and not _is_constant_expr(val)
+                         and not _is_direct_raising_sanitizer(val)):
+                st.tainted.add(n)
 
-    def _scan_expr(self, expr: ast.AST) -> None:
-        if not self.emit:
-            return
-        self._visit_expr(expr)
+    # ── sinks ──
+
+    def _scan_expr(self, expr: ast.AST, checked: Set[str] = frozenset()) -> None:
+        """Report the sinks in *expr*, reading *checked* as safe throughout, then apply its `:=` bindings."""
+        assert self.st is not None
+        if self.emit:
+            saved = self.st
+            self.st = saved.checked(set(checked)) if checked else saved
+            self._visit_expr(expr)
+            self.st = saved
+        if self.st.fixed:  # `files.append(name)`: no longer only constants
+            self.st.fixed -= {
+                n.func.value.id for n in _walk_no_nested_defs(expr)
+                if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and isinstance(n.func.value, ast.Name)
+                and n.func.attr in {"append", "extend", "insert", "add", "update", "setdefault"}}
+        for n in _walk_no_nested_defs(expr) if self.has_walrus else ():
+            if isinstance(n, ast.NamedExpr):
+                self._handle_assign([n.target], n.value)
+
+    def _visit_checked(self, node: ast.AST, names: set[str]) -> None:
+        assert self.st is not None
+        saved, self.st = self.st, self.st.checked(names)
+        self._visit_expr(node)
+        self.st = saved
 
     def _visit_expr(self, node: ast.AST) -> None:
+        assert self.st is not None
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             return
         if isinstance(node, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            saved_t = set(self.tainted)
-            saved_s = set(self.sanitized)
-            saved_j = dict(self.joined_vars)
-            try:
-                for comp in node.generators:
-                    self._visit_expr(comp.iter)
-                    targets_here = {n.id for n in _walk_no_nested_defs(comp.target) if isinstance(n, ast.Name)}
-                    if not _is_constant_iterable(comp.iter, self.walk_vars) and _expr_tainted(
-                        comp.iter, self.tainted, self.sanitized, self.passthru_fns, self.walk_vars
-                    ):
-                        self.tainted |= targets_here
-                        self.sanitized -= targets_here
-                    else:
-                        self.tainted -= targets_here
-                    for name in targets_here:  # the target is a loop element now, not the outer join of that name
-                        self.joined_vars.pop(name, None)
-                    for cond in comp.ifs:
-                        validated = _vars_validated_by_comp_if(cond, self.resolved)
-                        if validated:
-                            self.tainted -= validated
-                            self.sanitized |= validated
-                        self._visit_expr(cond)
-                if isinstance(node, ast.DictComp):
-                    self._visit_expr(node.key)
-                    self._visit_expr(node.value)
-                else:
-                    self._visit_expr(node.elt)
-            finally:
-                self.tainted = saved_t
-                self.sanitized = saved_s
-                self.joined_vars = saved_j
+            saved, self.st = self.st, self.st.copy()
+            for comp in node.generators:
+                self._visit_expr(comp.iter)
+                hot = _loop_taint(comp.target, comp.iter, lambda n: bool(self._hot(n)), self.st.fixed, by_name=False)
+                self.st.rebind(_stored_names(comp.target))
+                self.st.tainted |= hot
+                for cond in comp.ifs:
+                    self.st = self.st.checked(self._known(cond, True))
+                    self._visit_expr(cond)
+            for part in (node.key, node.value) if isinstance(node, ast.DictComp) else (node.elt,):
+                self._visit_expr(part)
+            self.st = saved
             return
-
+        if isinstance(node, ast.IfExp):
+            self._visit_checked(node.test, self._known(node.test, True))
+            self._visit_checked(node.body, self._known(node.test, True))
+            self._visit_checked(node.orelse, self._known(node.test, False))
+            return
+        if isinstance(node, ast.BoolOp):  # each operand runs only when the ones before it came out true (`and`) or false
+            known: set[str] = set()
+            for v in node.values:
+                self._visit_checked(v, known)
+                known |= self._known(v, isinstance(node.op, ast.And))
+            return
         if isinstance(node, ast.Call):
             self._check_call(node)
         for child in ast.iter_child_nodes(node):
@@ -1602,41 +1724,117 @@ class _FnAnalyzer:
             recv = _unwrap_path(node.func.value, unwrap_str=False)
             if isinstance(recv, ast.Call) and _call_name(recv) == "str":
                 return
-            jt = _join_tainted_rhs(recv, self.tainted, self.sanitized, self.joined_vars, self.passthru_fns, self.walk_vars)
-            if jt:
-                self.findings.append((jt[0], f"unchecked join({', '.join(sorted(jt[1]))}) reaches .{cname}()"))
-            elif isinstance(recv, ast.Name) and recv.id in self.joined_vars and recv.id not in self.sanitized:
-                ln, why = self.joined_vars[recv.id]
-                self.findings.append((ln, f"{recv.id}({', '.join(sorted(why))}) reaches .{cname}()"))
-            elif isinstance(recv, ast.Call) and _call_name(recv) in self.path_builders:
-                self.builders_used.add(_builder_key(recv, self.current_class))
-            elif isinstance(recv, ast.Name) and recv.id in self.builder_vars:
-                self.builders_used.add(self.builder_vars[recv.id])
+            self._check_path(recv, f".{cname}()")
+            if cname in {"replace", "rename"}:  # `tmp.replace(path)` writes `path`
+                for target in [*node.args[:1], *(kw.value for kw in node.keywords if kw.arg == "target")]:
+                    self._check_path(_unwrap_path(target), f".{cname}()")
 
         # Not `elif`: `os.unlink(p)` has the name of a Path method, but its path is the argument
         if _is_fs_func_call(node):
-            args_to_check = list(node.args[:2]) + [
-                kw.value for kw in node.keywords if kw.arg in {"file", "path", "src", "dst"}
-            ]
-            for raw_arg in args_to_check:
-                self._check_sink_arg(raw_arg, cname)
-        elif cname in self.sink_fns and node.args:
-            for idx in self.sink_fns[cname]:
-                if idx < len(node.args):
-                    self._check_sink_arg(node.args[idx], cname)
+            args = [*node.args[:2], *(kw.value for kw in node.keywords if kw.arg in {"file", "path", "src", "dst"})]
+        elif cname in self.sink_fns:
+            params = self.sink_fns[cname]
+            args = [a for i, a in enumerate(node.args) if i in params]
+            args += [kw.value for kw in node.keywords if kw.arg in params]
+        else:
+            return
+        for arg in args:
+            self._check_path(_unwrap_path(arg), f"{cname}()")
 
-    def _check_sink_arg(self, raw_arg: ast.AST, cname: str) -> None:
-        arg = _unwrap_path(raw_arg)
-        jt = _join_tainted_rhs(arg, self.tainted, self.sanitized, self.joined_vars, self.passthru_fns, self.walk_vars)
+    def _check_path(self, node: ast.AST, sink: str) -> None:
+        """Report *node*, the path a call to *sink* takes, when it is an unchecked join."""
+        assert self.st is not None
+        jt = self._join(node)
         if jt:
-            self.findings.append((jt[0], f"unchecked join({', '.join(sorted(jt[1]))}) reaches {cname}()"))
-        elif isinstance(arg, ast.Name) and arg.id in self.joined_vars and arg.id not in self.sanitized:
-            ln, why = self.joined_vars[arg.id]
-            self.findings.append((ln, f"{arg.id}({', '.join(sorted(why))}) reaches {cname}()"))
-        elif isinstance(arg, ast.Call) and _call_name(arg) in self.path_builders:
-            self.builders_used.add(_builder_key(arg, self.current_class))
-        elif isinstance(arg, ast.Name) and arg.id in self.builder_vars:
-            self.builders_used.add(self.builder_vars[arg.id])
+            if self.follow:
+                self.sunk |= {why[1:-1] for why in jt[1] if why.startswith("<")}
+                return
+            label = node.id if isinstance(node, ast.Name) else "unchecked join"
+            self.findings.append((jt[0], f"{label}({', '.join(sorted(jt[1]))}) reaches {sink}"))
+        elif isinstance(node, ast.Call) and _call_name(node) in self.path_builders:
+            self.builders_used.add(_builder_key(node, self.current_class))
+        elif isinstance(node, ast.Name) and node.id in self.st.builders:
+            self.builders_used.add(self.st.builders[node.id])
+
+
+def _calls_in(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.Call]:
+    return [n for n in _walk_no_nested_defs(fn) if isinstance(n, ast.Call)]
+
+
+def _sunk_params(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, sink_fns: dict[str, set[int | str]],
+    helpers: dict[str, set[int | str]] | None = None,
+) -> set[str]:
+    """The parameters *fn* hands to the filesystem, whole or as the start of a path, where it has not checked them."""
+    if not any(_is_fs_method_call(c) or _is_fs_func_call(c) or _call_name(c) in sink_fns for c in _calls_in(fn)):
+        return set()
+    a = _FnAnalyzer(fn, helpers if helpers is not None else {}, sink_fns, {}, emit=True, follow=True)
+    a.run()
+    return a.sunk
+
+
+def _is_resolver(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
+    """A helper that only resolves its first parameter (`_settled`, which resolves until nothing changes): each value it
+    returns is a `.resolve()` of that parameter, or of a result of an earlier turn, or None."""
+    args = _positional_args(fn)
+    if not args:
+        return False
+    chain = {args[0].arg}
+    resolved: set[str] = set()
+    body = [n for s in fn.body for n in _walk_no_nested_defs(s)]
+    for _ in range(3):
+        for n in body:
+            if isinstance(n, ast.Assign):
+                src = _unwrap_path(n.value)
+                if isinstance(src, ast.Name) and src.id in chain:
+                    names = {t.id for t in n.targets if isinstance(t, ast.Name)}
+                    chain |= names
+                    if _resolve_source(n.value)[0]:
+                        resolved |= names
+    for n in body:  # nothing else may be stored in a name the result can come from
+        if isinstance(n, ast.Assign) and not (isinstance(s := _unwrap_path(n.value), ast.Name) and s.id in chain):
+            resolved -= {x for t in n.targets for x in _stored_names(t)}
+        elif isinstance(n, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr, ast.For)):
+            resolved -= _stored_names(n.target)
+    values = [n.value for n in body if isinstance(n, ast.Return) and n.value is not None
+              and not (isinstance(n.value, ast.Constant) and n.value.value is None)]
+
+    def is_resolved(v: ast.expr) -> bool:
+        ok, src = _resolve_source(v)
+        return (ok and src in chain) or (isinstance(v, ast.Name) and v.id in resolved)
+
+    return bool(values) and all(is_resolved(v) for v in values)
+
+
+def _containment_check(
+    fn: ast.FunctionDef | ast.AsyncFunctionDef, helpers: dict[str, set[int | str]]
+) -> _Check | None:
+    """What *fn* checks, when its body holds a parameter under a root: True (or a containment test) is returned only
+    where the parameter was checked, or the function raises everywhere it was not."""
+    checks = {"is_relative_to", "relative_to", "fullmatch", *ALL_SANITIZER_NAMES, *_checks_of(helpers)}
+    if not any(_call_name(c) in checks for c in _calls_in(fn)) and not any(
+            isinstance(n, ast.Compare) for n in _walk_no_nested_defs(fn)):
+        return None
+    a = _FnAnalyzer(fn, helpers, {}, {}, emit=False, follow=True)
+    a.run()
+    ends = [*a.returned, *([(None, a.st)] if a.st is not None else [])]
+    if not ends:  # it only raises
+        return None
+    truthy = [(v, st) for v, st in ends if v is not None and not (isinstance(v, ast.Constant) and not v.value)]
+    positional = [a.arg for a in _positional_args(fn)]
+    for name in (a.arg for a in _all_args(fn)):
+        if _rebound(fn, name, own_value_only=True):  # what is checked would no longer be the caller's value
+            continue
+        index = positional.index(name) if name in positional else None
+        if all(name not in st.joined for _, st in ends):
+            return _Check(index, name, boolean=False)
+        if truthy and all(
+            isinstance(v, (ast.Constant, ast.Compare, ast.BoolOp, ast.UnaryOp, ast.Call))
+            and name not in st.checked(_validated_when(v, True, st.resolved, a.checks)).joined
+            for v, st in truthy
+        ):
+            return _Check(index, name, boolean=True)
+    return None
 
 
 def _collect_funcs(tree: ast.AST) -> list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, str | None]]:
@@ -1667,9 +1865,18 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
     funcs = [fn for fn, _ in func_entries]
     fn_class = {fn: cls for fn, cls in func_entries}
 
-    # Pass 1: taint-passthrough helpers (until no helper gains a parameter: one that returns another's result
-    # is a passthrough once that one is, wherever it is defined) & sink-parameter helpers (2 rounds)
-    passthru_fns: dict[str, set[int | str]] = {}
+    # Pass 1: what the module's helpers do: which only resolve, which check containment (twice: one may call another),
+    # which pass a parameter through (until none gains one: a helper that returns another's result is a passthrough once
+    # that one is, wherever it is defined) and which take one to the filesystem.
+    by_name: dict[str, list[ast.FunctionDef | ast.AsyncFunctionDef]] = {}
+    for fn in funcs:
+        by_name.setdefault(fn.name, []).append(fn)
+    passthru_fns = _Helpers()
+    passthru_fns.resolvers = {name for name, defs in by_name.items() if all(_is_resolver(fn) for fn in defs)}
+    for _ in range(2):
+        found = {name: {_containment_check(fn, passthru_fns) for fn in defs} for name, defs in by_name.items()}
+        passthru_fns.checks = {name: check for name, checks in found.items()  # of several defs, all must agree
+                               if len(checks) == 1 and (check := next(iter(checks))) is not None}
     grew = True
     while grew:
         grew = False
@@ -1679,22 +1886,26 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
                 passthru_fns.setdefault(fn.name, set()).update(pts)
                 grew = True
 
-    sink_fns: dict[str, set[int]] = {}
+    sink_fns: dict[str, set[int | str]] = {}
     for _ in range(2):
         for fn in funcs:
-            pargs = _positional_args(fn)
-            idxs = {i for i, a in enumerate(pargs) if _fn_uses_param_as_fs_sink(fn, a.arg, sink_fns)}
-            if idxs:
-                sink_fns.setdefault(fn.name, set()).update(idxs)
+            positional = [a.arg for a in _positional_args(fn)]
+            by_position_only = {a.arg for a in fn.args.posonlyargs}
+            params: set[int | str] = set()
+            for name in _sunk_params(fn, sink_fns, passthru_fns):
+                params |= {positional.index(name)} if name in positional else set()
+                params |= {name} if name not in by_position_only else set()
+            if params:
+                sink_fns.setdefault(fn.name, set()).update(params)
 
     # Pass 2: path-builder helpers returning unchecked joins (list per name so methods don't clobber each other)
-    path_builders: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int, set[str]]]] = {}
+    path_builders: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int, set[str], bool]]] = {}
     for fn in funcs:
         a = _FnAnalyzer(fn, passthru_fns, sink_fns, {}, emit=False, current_class=fn_class.get(fn))
         a.run()
         if a.returned_join is not None:
             ln, why = a.returned_join
-            path_builders.setdefault(fn.name, []).append((fn, ln, why))
+            path_builders.setdefault(fn.name, []).append((fn, ln, why, ln in a.string_joins))
 
     # Pass 3: collect all direct sink findings and all path-builder usages across the whole module
     findings: list[Finding] = []
@@ -1717,10 +1928,10 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
     # Pass 4 (after every caller has been visited): emit findings for path-builder helpers
     for fn_name, entries in path_builders.items():
         name_hints_path = any(k in fn_name.lower() for k in ("path", "file", "dir", "worktree", "trace"))
-        for fn, ln, why in entries:
+        for fn, ln, why, is_string in entries:
             cls = fn_class.get(fn)
             if (
-                name_hints_path
+                (name_hints_path and not is_string)
                 or (cls, fn_name) in builders_used_in_sink
                 or ("*", fn_name) in builders_used_in_sink
             ):

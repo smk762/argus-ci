@@ -1254,10 +1254,10 @@ def _return_joined(
                 inner_sanitized |= _validated_when(cond, True, checks=_checks_of(passthru_fns))
         if isinstance(val, ast.DictComp):
             return (
-                _join_tainted_rhs(val.key, inner_tainted, inner_sanitized, inner_joined, passthru_fns, walk_vars)
-                or _join_tainted_rhs(val.value, inner_tainted, inner_sanitized, inner_joined, passthru_fns, walk_vars)
+                _return_joined(val.key, inner_tainted, inner_sanitized, inner_joined, passthru_fns, walk_vars)
+                or _return_joined(val.value, inner_tainted, inner_sanitized, inner_joined, passthru_fns, walk_vars)
             )
-        return _join_tainted_rhs(val.elt, inner_tainted, inner_sanitized, inner_joined, passthru_fns, walk_vars)
+        return _return_joined(val.elt, inner_tainted, inner_sanitized, inner_joined, passthru_fns, walk_vars)
     return None
 
 
@@ -1792,8 +1792,10 @@ def _is_resolver(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
                     if _resolve_source(n.value)[0]:
                         resolved |= names
     for n in body:  # nothing else may be stored in a name the result can come from
-        if isinstance(n, ast.Assign) and not (isinstance(s := _unwrap_path(n.value), ast.Name) and s.id in chain):
-            resolved -= {x for t in n.targets for x in _stored_names(t)}
+        if isinstance(n, ast.Assign):
+            ok, s = _resolve_source(n.value)
+            if not (ok and s in chain):
+                resolved -= {x for t in n.targets for x in _stored_names(t)}
         elif isinstance(n, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr, ast.For)):
             resolved -= _stored_names(n.target)
     values = [n.value for n in body if isinstance(n, ast.Return) and n.value is not None

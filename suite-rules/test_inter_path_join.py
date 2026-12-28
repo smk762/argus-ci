@@ -1334,6 +1334,63 @@ class OracleTest(unittest.TestCase):
             with self.subTest(helper):
                 self.assertTrue(ipj.analyze_source(f"{helper}def f(root, name):\n    {call}\n"))
 
+    def test_comprehension_return_follows_joined_aliases_tuples_and_sanitizers(self):
+        alias = (
+            "def list_paths(root, name, items):\n"
+            "    joined = root / name\n"
+            "    return [joined for _ in items]\n"
+        )
+        self.assertTrue(ipj.analyze_source(alias))
+        nested_tuple = (
+            "def list_paths(root, name, items):\n"
+            "    joined = root / name\n"
+            "    return [(joined, 'meta') for _ in items]\n"
+        )
+        self.assertTrue(ipj.analyze_source(nested_tuple))
+        dict_comp = (
+            "def map_paths(root, name, items):\n"
+            "    joined = root / name\n"
+            "    return {k: joined for k in items}\n"
+        )
+        self.assertTrue(ipj.analyze_source(dict_comp))
+        sanitized = (
+            "def list_paths(root, name, items):\n"
+            "    return [safe_join(root, name) for _ in items]\n"
+        )
+        self.assertEqual(ipj.analyze_source(sanitized), [])
+
+    def test_resolver_helper_drops_resolved_on_reassignment_from_chain(self):
+        bad_resolver = (
+            "def fake_resolve(p):\n"
+            "    r = p.resolve()\n"
+            "    r = p\n"
+            "    return r\n"
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    r = fake_resolve(p)\n"
+            "    if not r.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(bad_resolver))
+        good_resolver = (
+            "def settled(p):\n"
+            "    cur = p\n"
+            "    for _ in range(3):\n"
+            "        nxt = cur.resolve()\n"
+            "        if nxt == cur:\n"
+            "            return nxt\n"
+            "        cur = nxt\n"
+            "    return cur.resolve()\n"
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    r = settled(p)\n"
+            "    if not r.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertEqual(ipj.analyze_source(good_resolver), [])
+
 
 if __name__ == "__main__":
     unittest.main()

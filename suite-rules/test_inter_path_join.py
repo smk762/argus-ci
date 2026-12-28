@@ -1399,6 +1399,22 @@ class OracleTest(unittest.TestCase):
         or_expr = ast.parse("p == root or root in p.parents", mode="eval").body
         self.assertEqual(ipj._inside_root(or_expr, {"p"}), "p")
 
+    def test_return_joined_unwraps_set_dict_and_starred(self):
+        for ret in ("{p}", "{'k': p}", "{p: 1}", "[*p]", "(prefix, *p)", "{**p}"):
+            with self.subTest(ret=ret):
+                src = (
+                    "def build_paths(root, name, prefix):\n"
+                    "    p = root / name\n"
+                    f"    return {ret}\n"
+                )
+                self.assertTrue(ipj.analyze_source(src))
+        safe = (
+            "def build_paths(root, name):\n"
+            "    p = safe_join(root, name)\n"
+            "    return {'k': p}\n"
+        )
+        self.assertEqual(ipj.analyze_source(safe), [])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1233,11 +1233,20 @@ def _return_joined(
         return jt
     if isinstance(val, ast.Name) and val.id in joined_vars and val.id not in sanitized:
         return joined_vars[val.id]
-    if isinstance(val, (ast.Tuple, ast.List)):
+    if isinstance(val, ast.Starred):
+        return _return_joined(val.value, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
+    if isinstance(val, (ast.Tuple, ast.List, ast.Set)):
         for el in val.elts:
             sub = _return_joined(el, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
             if sub:
                 return sub
+    if isinstance(val, ast.Dict):
+        for k, v in zip(val.keys, val.values):
+            for part in (k, v):
+                if part is not None:
+                    sub = _return_joined(part, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
+                    if sub:
+                        return sub
     if isinstance(val, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
         inner_tainted = set(tainted)
         inner_sanitized = set(sanitized)

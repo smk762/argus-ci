@@ -665,10 +665,11 @@ def _shell_c_script(argv: list[str]) -> str | None:
     if not argv or PurePosixPath(argv[0]).name not in {"sh", "bash", "dash", "ash", "zsh"}:
         return None
     i = 1
+    seen_c = False
     while i < len(argv):
         tok = argv[i]
         if tok == "--":
-            return None
+            return argv[i + 1] if seen_c and i + 1 < len(argv) else None
         if tok in {"--rcfile", "--init-file"}:
             i += 2
             continue
@@ -676,12 +677,11 @@ def _shell_c_script(argv: list[str]) -> str | None:
             i += 1
             continue
         if not tok.startswith(("-", "+")) or len(tok) == 1:
-            return None
+            return tok if seen_c else None
         flags = tok[1:]
         o_count = sum(1 for ch in flags if ch in ("o", "O"))
         if tok.startswith("-") and "c" in flags:
-            target = i + 1 + o_count
-            return argv[target] if target < len(argv) else None
+            seen_c = True
         i += 1 + o_count
     return None
 

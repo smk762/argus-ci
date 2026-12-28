@@ -495,6 +495,20 @@ class PastMistakes(unittest.TestCase):
         run = r'RUN ["sh", "-c", "export\tU=app; useradd $U"]'
         self.assertEqual(created_users(run, {"U": "root"}), [("$U", None)])
 
+    def test_shell_c_script_skips_options_and_double_dash_after_c(self):
+        import check_dockerfile_user
+
+        for argv in (
+            ["sh", "-c", "--", "useradd app"],
+            ["sh", "-c", "-e", "useradd app"],
+            ["bash", "-c", "-o", "pipefail", "useradd app"],
+            ["bash", "-c", "--rcfile", "/dev/null", "useradd app"],
+        ):
+            with self.subTest(argv=argv):
+                self.assertEqual(check_dockerfile_user._shell_c_script(argv), "useradd app")
+        self.assertIsNone(check_dockerfile_user._shell_c_script(["sh", "-c", "--"]))
+        self.assertIsNone(check_dockerfile_user._shell_c_script(["sh", "-e", "--", "-c", "useradd app"]))
+
 
 if __name__ == "__main__":
     unittest.main()

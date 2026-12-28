@@ -92,7 +92,8 @@ def run_mypy(root: Path, paths: list[str]) -> tuple[int, str]:
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError(f"cannot run mypy: {exc}") from exc
     # Checked first: `python -m mypy` with no mypy exits 1, the same code as "type errors found".
-    if "No module named mypy" in done.stderr:
+    # The whole name: `No module named mypy_extensions` is a broken install, and says so below.
+    if re.search(r"No module named mypy\s*$", done.stderr, re.MULTILINE):
         raise ValueError(f"mypy is not installed for {sys.executable}: pip install mypy=={MYPY}")
     if done.returncode not in (0, 1) or (done.returncode == 1 and not done.stdout.strip()):
         raise ValueError(f"mypy exited {done.returncode}:\n{done.stdout}{done.stderr}".rstrip())
@@ -162,16 +163,19 @@ def file_at(root: Path, ref: str, path: str) -> str | None:
     _ref(ref)
     if _git(root, "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").returncode != 0:
         raise ValueError(f"cannot resolve {ref!r} in {root}")
-    listed = _git(root, "ls-tree", "-z", "--full-tree", ref, "--", path)
+    listed = _git(root, "ls-tree", "-z", "--full-tree", ref, "--", f":(literal){path}")
     if listed.returncode != 0:
         raise ValueError(f"cannot list {path} at {ref!r}: {listed.stderr.decode('utf-8', 'replace').strip()}")
     entries = [entry for entry in listed.stdout.split(b"\0") if entry]
     if not entries:
         return None
-    mode, kind = entries[0].split(None, 2)[:2]
-    if len(entries) != 1 or kind != b"blob" or mode == b"120000":
+    if len(entries) != 1 or b"\t" not in entries[0]:
         raise ValueError(f"{path} at {ref!r} is not a regular file")
-    show = _git(root, "show", f"{ref}:{path}")
+    meta, listed_path = entries[0].split(b"\t", 1)
+    mode, kind, oid = meta.split(None, 2)
+    if listed_path != path.encode("utf-8") or kind != b"blob" or mode not in (b"100644", b"100755"):
+        raise ValueError(f"{path} at {ref!r} is not a regular file")
+    show = _git(root, "cat-file", "blob", oid.decode("ascii"))
     if show.returncode != 0:
         raise ValueError(f"cannot read {path} at {ref!r}: {show.stderr.decode('utf-8', 'replace').strip()}")
     try:

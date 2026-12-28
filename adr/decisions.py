@@ -39,7 +39,7 @@ import re
 import subprocess
 import sys
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
 
 ADR_FILE = re.compile(r"^docs/adr/\d{4}-[a-z0-9-]+\.md$")
@@ -158,7 +158,7 @@ def _show(value: _Value) -> str:
         return "{" + _show_pairs(value) + "}"
     if isinstance(value, list):
         return "[" + ", ".join(_show(v) for v in value) + "]"
-    return value
+    return str(value)
 
 
 def _show_pairs(mapping: dict[str, _Value]) -> str:
@@ -369,8 +369,12 @@ def _without(items: list[int], others: list[int]) -> list[int]:
     return out
 
 
+def _is_schema(path: str) -> bool:
+    return path.endswith(".json") and "schema" in PurePosixPath(path).name
+
+
 def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
-    if not (path.endswith(".json") and "schema" in PurePosixPath(path).name) or old is None or new is None:
+    if not _is_schema(path) or old is None or new is None:
         return []
     before, after = _versions(old), _versions(new)
     bumped = {}
@@ -392,6 +396,19 @@ def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
         return leaf if leaves.count(leaf) == 1 else where.lstrip("/")
 
     return [f"{path}: `{name(w)}` major version {a} -> {b}" for w, (a, b) in sorted(bumped.items())]
+
+
+def wire_schema_renames(changes: list[Change]) -> list[str]:
+    """Compare deleted and added schema files in the same directory so a renamed schema cannot hide a major bump."""
+    deleted = [(p, old) for p, old, new in changes if relevant(p) and _is_schema(p) and old is not None and new is None]
+    added = [(p, new) for p, old, new in changes if relevant(p) and _is_schema(p) and old is None and new is not None]
+    out: list[str] = []
+    for dp, old in deleted:
+        d_dir = PurePosixPath(dp).parent
+        for ap, new in added:
+            if PurePosixPath(ap).parent == d_dir:
+                out.extend(wire_schema(ap, old, new))
+    return out
 
 
 def _module(path: str) -> str | None:
@@ -438,16 +455,32 @@ def _all(text: str | None) -> set[str] | None:
                                  else names(ast.List([e], ast.Load())) or set() for e in node.elts))
         return names(node) or set()
 
+    def statements(body: list[ast.stmt], nested: bool = False) -> Iterator[tuple[ast.stmt, bool]]:
+        """Each module-level statement in source order, with whether it sits in an `if`, `try`, `with`, loop or
+        `match`. A function's or class's own `__all__` is not the module's."""
+        for stmt in body:
+            yield stmt, nested
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                continue
+            blocks = [getattr(stmt, "body", []), *(h.body for h in getattr(stmt, "handlers", [])),
+                      getattr(stmt, "orelse", []), getattr(stmt, "finalbody", []),
+                      *(c.body for c in getattr(stmt, "cases", []))]
+            for block in blocks:
+                if isinstance(block, list):  # an `ast.IfExp`'s body is an expression, but that is no statement
+                    yield from statements(block, True)
+
     exports: set[str] | None = None
-    # Every top-level assignment, `+=`, `.extend()`, `.append()`, `.insert()` and `.remove()`, in order. A mutation
+    # Every module-level assignment, `+=`, `.extend()`, `.append()`, `.insert()` and `.remove()`, in order. A mutation
     # that can't be followed (`+= sub.__all__`, `.clear()`) keeps the names read so far: names dropped from the
-    # literal assignment are still removals.
-    for node in tree.body:
+    # literal assignment are still removals. One in a block (`if sys.platform == ...: __all__ += [...]`,
+    # `try: ... except ImportError: __all__ = [...]`) may or may not run, so it only adds: a name some branch exports
+    # is exported, and a later change that drops it is a removal.
+    for node, nested in statements(tree.body):
         if isinstance(node, (ast.Assign, ast.AnnAssign)):
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
             if any(is_all(t) for t in targets) and node.value is not None:  # `__all__: list[str]` declares only
                 if (value := names(node.value)) is not None:
-                    exports = value
+                    exports = value | exports if nested and exports is not None else value
                 elif exports is None or not any(is_all(n) for n in ast.walk(node.value)):
                     return None  # a non-literal replacement makes the export set unknown
                 else:
@@ -467,7 +500,7 @@ def _all(text: str | None) -> set[str] | None:
                 exports |= added
             elif text is not None and (call.func.attr, len(call.args)) in (("append", 1), ("insert", 2)):
                 exports.add(text)
-            elif text is not None and (call.func.attr, len(call.args)) == ("remove", 1):
+            elif text is not None and (call.func.attr, len(call.args)) == ("remove", 1) and not nested:
                 exports.discard(text)
     return exports
 
@@ -515,9 +548,9 @@ def _nevers(text: str | None, *, any_heading: bool = False) -> list[str]:
         if re.match(r"^#{1,6}\s", line):
             inside, after_row = any_heading or "must never happen" in line.lower(), False
             continue
-        if not (inside and line.startswith("|")):
+        if not (inside and line.lstrip().startswith("|")):
             after_row = False
-        elif re.match(r"^\|[\s:|-]+\|?\s*$", line):
+        elif re.match(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$", line):
             if after_row:
                 rows.pop()  # the row before each table's `|---|` is its header
             after_row = False
@@ -609,6 +642,7 @@ def relevant(path: str) -> bool:
 def triggers(changes: list[Change], repo: str | None = None) -> list[str]:
     library = is_library(repo)
     out = must_never(changes)
+    out += wire_schema_renames(changes)
     for path, old, new in changes:
         if relevant(path):
             out += [t for d in DETECTORS for t in d(path, old, new)]
@@ -680,7 +714,7 @@ def dir_changes(base: Path, head: Path) -> list[Change]:
         out: dict[str, bytes] = {}
         for dirpath, dirnames, filenames in os.walk(d):  # os.walk doesn't descend into a symlinked directory
             for name in filenames + [n for n in dirnames if os.path.islink(os.path.join(dirpath, n))]:
-                p = Path(dirpath, name)
+                p = Path(dirpath, name)  # nosemgrep: inter-path-join name is os.walk's own entry in dirpath
                 out[p.relative_to(d).as_posix()] = (os.fsencode(os.readlink(p)) if p.is_symlink()
                                                     else p.read_bytes())
         return out

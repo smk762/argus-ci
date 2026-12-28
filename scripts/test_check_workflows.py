@@ -67,6 +67,19 @@ class Hygiene(unittest.TestCase):
         self.assertEqual(len(hygiene("w", yaml.safe_load("on: [push]\n"))), 1)
         self.assertEqual(len(hygiene("w", yaml.safe_load("on:\n  pull_request_target:\npermissions: {}\n"))), 1)
 
+    def test_a_top_level_write_grant_is_refused(self):
+        for grant, named in (("write-all", "`write-all`"), ("{contents: write}", "`contents: write`"),
+                             ("{contents: read, id-token: write}", "`id-token: write`")):
+            with self.subTest(grant):
+                errors = hygiene("w", yaml.safe_load(f"on: [push]\npermissions: {grant}\n"))
+                self.assertEqual(len(errors), 1, errors)
+                self.assertIn(named, errors[0])
+        for fine in ("{}", "read-all", "{contents: read, issues: none}"):
+            with self.subTest(fine):
+                self.assertEqual(hygiene("w", yaml.safe_load(f"on: [push]\npermissions: {fine}\n")), [])
+        job = "on: [push]\npermissions: {contents: read}\njobs:\n  a:\n    permissions: {contents: write}\n"
+        self.assertEqual(hygiene("w", yaml.safe_load(job)), [])
+
     def test_third_party_actions_must_be_sha_pinned(self):
         sha = "3d3c42e5aac5ba805825da76410c181273ba90b1"
         digest = "sha256:" + "a" * 64
@@ -111,6 +124,26 @@ class Hygiene(unittest.TestCase):
         self.assertEqual(pin_errors(after), [])
         self.assertEqual(main(["--pins", str(before)]), 1)
         self.assertEqual(main(["--pins", str(after)]), 0)
+
+
+class ScriptRefs(unittest.TestCase):
+    """A checkout of argus-ci's scripts is at the called commit, and falls back to nothing (ADR-0015)."""
+
+    def found(self, ref: str) -> list[str]:
+        step = {"uses": "actions/checkout@" + "a" * 40, "with": {"repository": "smk762/argus-ci", "ref": ref}}
+        return check_workflows.loose_script_refs("w.yml", {"jobs": {"j": {"steps": [step]}}})
+
+    def test_only_the_failing_fallback_passes(self):
+        good = "job.workflow_sha || 'job.workflow_sha-is-empty' }}"
+        self.assertEqual(self.found("${{ " + good), [])
+        self.assertEqual(self.found("${{ inputs.rules-ref || " + good), [])
+        for ref in ("${{ job.workflow_sha || 'v1' }}", "${{ job.workflow_sha }}", "v1", "", "dev"):
+            self.assertEqual(len(self.found(ref)), 1, ref)
+
+    def test_this_repos_workflows_pass(self):
+        root = Path(__file__).resolve().parent.parent / ".github/workflows"
+        docs = [yaml.safe_load(p.read_text(encoding="utf-8")) for p in root.glob("*.yml")]
+        self.assertEqual([m for d in docs for m in check_workflows.loose_script_refs("w", d)], [])
 
 
 if __name__ == "__main__":

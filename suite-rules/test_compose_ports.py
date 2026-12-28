@@ -157,5 +157,12 @@ class Scan(unittest.TestCase):
             self.assertEqual(rebuilt.line, 7)
 
 
+    def test_silence_regex_does_not_match_hyphenated_prefix(self):
+        for comment, waived in (("# nosemgrep: compose-loopback reason", True),
+                                ("# nosemgrep: compose-loopback-extra reason", False),
+                                ("# nosemgrep: compose-loopback.sub reason", False)):
+            self.assertIs(compose_ports.silenced([comment], "compose-loopback", 1), waived, comment)
+
+
 if __name__ == "__main__":
     unittest.main()

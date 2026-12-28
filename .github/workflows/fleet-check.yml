@@ -1,0 +1,26 @@
+name: fleet-check
+
+# Every repo on the suite map (argus-cortex SUITE.md) calls suite-check.yml, and suite-rules.yml when it has Python or
+# compose files, no more than one release behind (scripts/check_fleet.py). A repo can't report a caller it never added.
+# The token reads public repos only: a private one is named in a warning.
+
+on:
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fleet:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the release tags
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project --with pyyaml==6.0.4 python scripts/check_fleet.py

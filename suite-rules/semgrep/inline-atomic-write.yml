@@ -1,0 +1,25 @@
+rules:
+  - id: inline-atomic-write
+    languages: [python]
+    severity: WARNING
+    message: >-
+      A temporary file is written and renamed over its target by hand. Use argus_cortex.fs.write_atomic, which also
+      flushes it to disk, uses a name no other writer shares, keeps the mode private and removes it on failure.
+    metadata:
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude: ["argus_cortex/", "tests/", "test_*.py", "*_test.py", "conftest.py"]
+    # Only text or bytes in hand: a file another program or library wrote (ffmpeg, PIL, a download) isn't write_atomic's.
+    patterns:
+      - pattern-either:
+          - pattern: os.replace($TMP, ...)
+          - pattern: os.rename($TMP, ...)
+          - pattern: $TMP.replace($DST)
+          - pattern: $TMP.rename($DST)
+      - pattern-either:
+          - pattern-inside: |
+              $TMP.write_text(...)
+              ...
+          - pattern-inside: |
+              $TMP.write_bytes(...)
+              ...

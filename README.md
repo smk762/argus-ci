@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   ci:
-    uses: smk762/argus-ci/.github/workflows/python-ci.yml@<sha> # v1.5.0
+    uses: smk762/argus-ci/.github/workflows/python-ci.yml@<sha> # v1.5.1
     with:
       test-extras: "dev,server,cli"        # extras for the test install
       post-test: "uv run --no-sync argus-curator schema --check"  # optional
@@ -52,6 +52,7 @@ jobs:
 | `typecheck-paths` | `src/`               | Paths mypy checks. The repo's own mypy config (`[tool.mypy]`, `mypy.ini`) applies. |
 | `cov-fail-under`  | `0`                  | Fail the tests below this total coverage percent (pytest-cov, over `src/` when it exists). `0` is off. |
 | `test-workers`    | `0`                  | Run pytest in this many processes (pytest-xdist). `0` is one process. See below. |
+| `base-import`     | `""`                 | Modules to import after an install with no extras, e.g. `argus_curator argus_curator.cli`. See below. |
 
 ### Type check and coverage floor
 
@@ -77,6 +78,13 @@ the repo's own pytest-xdist when its extras bring one, else a pinned one. Suites
 times sooner; one of a few seconds gains nothing. Before turning it on, run `pytest -n 4` and compare the passed and
 skipped counts with a plain run: a test that shares a port, a fixed path or a name that changes between runs fails.
 
+### Optional dependencies stay optional
+
+`base-import: "argus_curator argus_curator.cli"` installs the package with no extras, on the first of
+`python-versions`, and imports each module in a process of its own. It fails when one needs an optional dependency at
+import time, which the test job can't see because it installs the extras. List what has to work in a plain install: the
+package, and its CLI module if the CLI isn't behind an extra.
+
 ## `suite-check.yml`
 
 Keeps a repo on the [suite map](https://github.com/smk762/argus-cortex/blob/dev/SUITE.md) that agents
@@ -95,10 +103,12 @@ on:
 
 jobs:
   suite:
-    uses: smk762/argus-ci/.github/workflows/suite-check.yml@<sha> # v1.5.0
+    uses: smk762/argus-ci/.github/workflows/suite-check.yml@<sha> # v1.5.1
 ```
 
 Inputs: `repo-name` (default: the repository's name), `suite-url` (default: cortex `dev`).
+
+An action not pinned to a commit SHA fails the job, and so does a Dependabot entry with no `cooldown:`.
 
 ### Images do not run as root
 
@@ -211,7 +221,7 @@ on:
 jobs:
   docs:
     # it gets a secret, so pin it (Versioning)
-    uses: smk762/argus-ci/.github/workflows/docs-check.yml@<sha> # v1.4.0
+    uses: smk762/argus-ci/.github/workflows/docs-check.yml@<sha> # v1.5.1
     with:
       cli-module: argus_curator.cli   # omit for a package without a CLI
       cli-name: argus-curator
@@ -255,7 +265,7 @@ button a live backend offers. The UI needs a backend-free build command, a spec,
 ```yaml
 jobs:
   bombadil:
-    uses: smk762/argus-ci/.github/workflows/bombadil.yml@<sha> # v1.5.0
+    uses: smk762/argus-ci/.github/workflows/bombadil.yml@<sha> # v1.5.1
     with:
       working-directory: web
 ```
@@ -271,7 +281,7 @@ jobs:
 | `bombadil-version`  | `0.7.10`               | Version the action runs; match the devDependency.                               |
 | `instrument-javascript` | `files,inline`     | JavaScript Bombadil instruments. Instrumenting inline scripts changes their bytes, so a page with a hash-based CSP blocks them and never hydrates: use `files` for one. |
 | `exit-on-violation` | `true`                 | Stop at the first violation (a PR gate); `false` keeps exploring (a long run).  |
-| `continue-on-error` | `false`                | Report a violation (summary, trace, `violations` output) with the job still green, while a new spec beds in. |
+| `continue-on-error` | `false`                | Report a violation (summary, trace, `violations` output) with the job still green, while a new spec beds in. The job still fails when Bombadil fails without recording a violation (a bad version, a spec that doesn't load, a crash before any violation). |
 | `timeout-minutes`   | `20`                   | Job timeout.                                                                    |
 
 Output: `violations`, the space-separated names of the violated properties (empty when none).
@@ -294,7 +304,7 @@ previous commit): no rule's total may grow, so a renamed file or an edited line 
 ```yaml
 jobs:
   suite-rules:
-    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.5.0
+    uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.5.1
 ```
 
 To adopt it, write the baseline from an argus-ci checkout and commit it with the job:
@@ -305,8 +315,8 @@ RUFF="uvx ruff@0.15.16" SEMGREP="uvx --from semgrep==1.188.0 semgrep" \
 ```
 
 To silence one hit for a reason, add `# noqa: <code>` (ruff rules) or `# nosemgrep: <rule-id>`
-on that line, with the reason in the comment. When you fix baselined hits, run `baseline` again so
-the file shrinks.
+on that line, with the reason in the comment. When you fix baselined hits, run `baseline` again: the
+check fails until the file drops them.
 
 When the catalogue gains a rule, a repo with existing hits regenerates its baseline in a pull request.
 The baseline records the rules it was written with, so a rule the base branch's baseline has never
@@ -314,6 +324,12 @@ seen may enter with its hits once. After that it only shrinks, like the rest. Wr
 `check.py baseline`, not by hand: the check fails when a baseline takes a new rule's hits without
 recording the rule, or stops recording a rule that the base branch's baseline records (so keep the
 file even when it is empty).
+
+The committed baseline has to match the release you pin
+([ADR-0016](docs/adr/0016-a-baseline-matches-its-catalogue-and-its-scan.md)): the check fails when it doesn't record
+every rule in the catalogue, or still holds a hit that is fixed. So a pull request that bumps argus-ci past a new rule
+regenerates the baseline too. A repo with no baseline file passes with a warning. Commit one even with no hits:
+without it, the pull request that first adds one can add any.
 
 ### The service directory rules
 
@@ -420,6 +436,64 @@ Semgrep's taint runs within one function here, so a value that reaches the join 
 It skips test files (`tests/`, `test_*.py`, `*_test.py`, `conftest.py`) and anything under a `scripts/` directory at
 any depth (ai-code-auditor#791). A module named `scripts.py` is still checked.
 
+### Path joins across functions
+
+**`inter-path-join`** (ai-code-auditor#791, class `path_traversal`, a guard) covers what `data-path-join` can't: a value
+that reaches the join as a parameter, or a join in one function whose path is opened in another. It is a stdlib AST
+check, `suite-rules/inter_path_join.py`. It treats these as data: a parameter named like a path or an id
+(`file_path`, `rel`, `pack_id`, `session`, `name`), a dict key or attribute of that kind (`row["path"]`, `job.id`),
+and parsed data. It reports one that is joined under a root and reaches the filesystem, in the same function or
+through a helper in the same file.
+
+It leaves alone:
+
+- a value checked first, on every path to its use: `argus_cortex.fs` (`safe_join`, `safe_name`, `safe_basename`,
+  `is_within`), a `fullmatch`, an allow-list, or a containment check on the resolved path that raises, returns or
+  continues. `Path(x).name` and `.resolve()` alone don't count: `Path("..").name` is `..`;
+- a value checked by the file's own containment helper, recognised by its body, or used only inside `if name in ALLOWED:`,
+  `if RE.fullmatch(name):` or a conditional expression that checks it;
+- a parameter named like a root (`root`, `out_dir`, `cache_dir`) or annotated `int`, `UUID` and the like, an
+  `ALL_CAPS` constant, and entry names from `os.walk`;
+- test files and anything under `scripts/`, as `data-path-join` does.
+
+A helper in another module is not followed. Silence one line with `# nosemgrep: inter-path-join <reason>`.
+
+### Credentials over plain HTTP
+
+**`credential-plain-http`** (argus-ci#164, class `secret_exposure`, a guard) reports a credential header
+(`Authorization`, `X-API-Token`, `X-API-Key`, `Cookie`, ...) written by hand on a request whose URL nothing in the file
+judges, since a plain `http://` URL sends the token in the clear. For a suite peer use
+`argus_cortex.peers.peer_auth_headers(name, url)`; otherwise send the header only when
+`argus_cortex.net.plaintext_credential_host(url)` is `None`.
+
+It leaves alone a literal `https://` or loopback URL, a function that makes that check itself or through a helper in the
+same file, test files and `scripts/`. A check made in another file (a settings validator) isn't seen: put
+`# nosemgrep: credential-plain-http <reason>` on the header's line. Logged, stored or default secrets, credentials in a
+URL or body, and headers kept across a redirect are not covered.
+
+### Reads with no size cap
+
+**`unbounded-read`** (ai-code-auditor#771, class `unbounded_resource`, a guard) reports outside data read whole into
+memory: `await request.body()`, `.json()` or `.form()`, or a joined `.stream()`, in a route handler; `await
+upload.read()` on an `UploadFile`; `urlopen(...).read()`; `ZipFile.read(...)`; and `TarFile.extractfile(...).read()`.
+Read it through `argus_cortex.limits` (`read_body`, `read_upload`, `read_response`, `read_member`) or fetch it with
+`argus_cortex.net.fetch`.
+
+It leaves alone a read that passes its own cap (`.read(n)`, except on an archive member, where `read_member` is the
+fix), a stream loop that stops on a size, and test files. It can't see middleware, so a handler already behind
+`argus_cortex.server.BodyCap` says so: `# nosemgrep: unbounded-read <reason>`.
+
+### Child processes with no timeout
+
+**`subprocess-timeout`** (ai-code-auditor#1146, class `missing_timeout`, a guard) reports a wait on a child process
+that can last forever: `subprocess.run`, `call`, `check_call` or `check_output` with no `timeout=`, and
+`.communicate()` or `.wait()` with none on a `Popen` made in that function or taken as a parameter annotated
+`Popen` (`Popen[bytes]`, `Popen | None` and `Optional[Popen]` too). `timeout=None` counts as none. After a kill, wait
+again with a timeout: a grandchild can hold the pipe open.
+
+It leaves alone a call that passes `**kwargs`, which may carry the timeout, a timeout given as a variable, asyncio's
+processes, and test files. A wait meant to last as long as the child takes `# nosemgrep: subprocess-timeout <reason>`.
+
 ### Published ports
 
 **`compose-loopback`** reads every `*compose*.yml` / `*compose*.yaml` (not under `.github/`) as YAML and
@@ -444,7 +518,7 @@ read it.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `rules-ref` | `job.workflow_sha` (fallback `v1`) | argus-ci ref the catalogue is read from; defaults to the commit the reusable workflow was called at. |
+| `rules-ref` | `job.workflow_sha` | argus-ci ref the catalogue is read from; defaults to the commit the reusable workflow was called at. |
 | `paths` | `.` | Space-separated paths to scan. |
 
 Tool versions are pinned in the catalogue (`[tools]`). *Convention* rules enforce a code shape; the
@@ -475,6 +549,21 @@ auditor doesn't count their hits as findings:
   has none, make it public there rather than copying it. A public name under a private alias
   (`render_schema as _render_schema`) and dunders (`__version__`) are fine. It doesn't see an attribute read off an
   imported module. Its own rule, so its hits may enter a baseline once.
+- `cortex-read-copy`: no local copy of a reader cortex ships: a timestamp parser (`argus_cortex.parse_iso`) or a JSON
+  Lines reader (`read_jsonl`, or `jsonl_rows` for text in hand). It needs both the name (`_parse_ts`, `read_jsonl`,
+  ...) and the body, so a call to cortex, and a parser of something other than a date, are left alone. One that differs
+  on purpose, such as raising on a bad value, stays with `# nosemgrep: cortex-read-copy <reason>` on its `def` line.
+  One-line calls (`datetime.now(UTC).isoformat()`, `hashlib.sha256(x).hexdigest()`) are not reported.
+- `jsonl-splitlines`: JSON Lines text isn't split with `splitlines()`, which also breaks at U+2028, U+2029 and U+0085.
+  `json.dumps(..., ensure_ascii=False)` writes those as they are, so the record is cut in two. Use `read_jsonl`,
+  `jsonl_rows` or `split("\n")`. It fires only where the same loop or comprehension parses the line, and not on
+  `read_bytes().splitlines()`, which breaks at `\n` and `\r` alone.
+- `inline-atomic-write`: no temporary file written with `write_text` or `write_bytes` and then renamed over its target;
+  use `argus_cortex.fs.write_atomic`. A file another program or library wrote (ffmpeg, an image encoder) is left alone.
+- `http-middleware`: no `BaseHTTPMiddleware` or `@app.middleware("http")`, which buffer streamed bodies. Use
+  `argus_cortex.server`'s `WriteGuard`, `HostGuard` or `BodyCap`, or a plain ASGI middleware.
+- `insightface-import`: InsightFace is imported only by the server that wraps it, argus-retina's faces server, which
+  waives its import. Everything else calls `POST /faces`.
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
   `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,
@@ -560,7 +649,7 @@ is a separate change.
 ```yaml
 jobs:
   import-contracts:
-    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@<sha> # v1.5.0
+    uses: smk762/argus-ci/.github/workflows/import-contracts.yml@<sha> # v1.5.1
 ```
 
 Set `include_external_packages = True`. The package's dependencies then need not be installed: import-linter
@@ -583,12 +672,12 @@ Every hosted demo (`*.dragonhound.dev`, Cloudflare Pages) deploys through this a
 
 | Run | `prod-from: tag` (the standard) | `prod-from: dev` (a repo still iterating fast) |
 |---|---|---|
-| A `v*` release tag | **production**: Pages branch `main`, the custom domain, then IndexNow | nothing |
+| A `vX.Y.Z` release tag (a pre-release such as `v1.2.0-rc1` deploys nothing) | **production**: Pages branch `main`, the custom domain, then IndexNow | nothing |
 | A `dev` commit that passed CI | **staging**: Pages branch `dev`, at `https://dev.<project>.pages.dev` (noindex) | **production** |
 | A manual run on another branch | **preview** of that branch, on pages.dev | **preview** |
 | Anything on `main` | nothing: production comes from a tag | nothing |
 
-It also refuses a run that is no longer the newest (dev moved on, or a newer release exists), skips with a notice when
+It also refuses a run that is no longer the newest (dev moved on, or a newer release exists) and fails when it can't read the repo's tags to tell, skips with a notice when
 the Cloudflare secrets aren't set, uploads with a pinned wrangler, and fails unless the deployment, and on production
 the custom domain, serves this commit (`/deploy.txt`, written into the build). A staging or preview build without
 Cloudflare's `X-Robots-Tag: noindex` is a warning.
@@ -613,19 +702,19 @@ jobs:
     steps:
       - id: plan
         # it gets the deploy token (Versioning)
-        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.4.0
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.5.1
         with:
           step: check
           prod-from: tag
           cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       - if: steps.plan.outputs.go == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { ref: "${{ github.event.workflow_run.head_sha || github.sha }}", persist-credentials: false }
       # ... the repo's own build, each step `if: steps.plan.outputs.go == 'true'` ...
       - if: steps.plan.outputs.go == 'true'
         # it gets the deploy token (Versioning)
-        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.4.0
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.5.1
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
@@ -646,12 +735,12 @@ Sends a static site's pages to [IndexNow](https://www.indexnow.org/) (Bing, Yand
 deploy, so they are crawled without waiting for a sitemap read. Call it twice in the deploy job, gated like the upload:
 
 ```yaml
-      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.4.0
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.5.1
         with: { step: key, dir: web/out }           # before the upload: writes web/out/<key>.txt
 
       # ... wrangler pages deploy web/out ...
 
-      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.4.0
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.5.1
         with: { step: submit, dir: web/out, site: https://quarry.dragonhound.dev }
 ```
 
@@ -686,7 +775,7 @@ permissions:
 
 jobs:
   branch-rules:
-    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@<sha> # v1.5.0
+    uses: smk762/argus-ci/.github/workflows/branch-rules.yml@<sha> # v1.5.1
 ```
 
 Three jobs, from `branch-rules/check.py`:
@@ -701,7 +790,9 @@ Three jobs, from `branch-rules/check.py`:
   Cutting it from `main`, or merging `main` into it, after a release merge fails. A push to `main` is not
   checked here: that commit is the release merge, and `main-tree` covers the tree. A cherry-pick of a
   main-only change is a new commit, so this job stays quiet; `main-tree` fails if the change is still only
-  on `main`.
+  on `main`. A back-merge PR, from this repo's own `main` into `dev`, passes: it carries the release merge by
+  definition, and `main-tree` still fails if `main`'s tree has drifted. A branch cut from `main`, or a fork's
+  `main`, does not get that pass.
 
 The history jobs fetch `dev` and `main` with `fetch-depth: 0`. A shallow clone grafts missing parents, and
 `git rev-list main ^dev` then lists commits the full history does not have. The script unshallows from
@@ -723,7 +814,7 @@ Each release gets an immutable `v1.MINOR.PATCH` tag.
 Callers pin a release by commit SHA, with the tag as a comment, and let Dependabot bump it:
 
 ```yaml
-uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.5.0
+uses: smk762/argus-ci/.github/workflows/suite-rules.yml@<sha> # v1.5.1
 ```
 
 Don't call `@v1`. That tag is retired ([ADR-0014](docs/adr/0014-retire-the-moving-v1-tag.md)): it stays at v1.0.0 and gets no fixes.

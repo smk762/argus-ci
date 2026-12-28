@@ -1,0 +1,14 @@
+# argus-ci's own scripts (self-check.yml `ruff`). The suite rules run ruff with --isolated and don't read this.
+line-length = 120
+target-version = "py312" # what CI runs; the scripts themselves stay on 3.11 syntax
+extend-exclude = ["fixtures"] # deliberately wrong code
+
+[lint]
+select = ["E", "F", "W", "B"]
+ignore = [
+    "E501", # long lines in messages and tests
+    "B905", # zip() over two halves of one AST node: the lengths match by construction
+]
+
+[lint.per-file-ignores]
+"suite-rules/test_generator_oracle.py" = ["E402"] # sys.path first

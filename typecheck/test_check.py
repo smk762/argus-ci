@@ -271,7 +271,7 @@ class Workflow(unittest.TestCase):
         self.assertIn("fromJSON(inputs.python-versions)[0]", step["if"])
         self.assertIn("check=.argus-ci/typecheck/check.py", step["run"])
         fetch = next(s for s in steps if s.get("with", {}).get("path") == ".argus-ci")
-        self.assertEqual(fetch["with"]["ref"], "${{ job.workflow_sha || 'v1' }}")
+        self.assertEqual(fetch["with"]["ref"], "${{ job.workflow_sha || 'job.workflow_sha-is-empty' }}")
         self.assertIn("typecheck/check.py", fetch["with"]["sparse-checkout"])
 
     def test_coverage_is_off_at_zero(self):
@@ -293,6 +293,20 @@ class Workflow(unittest.TestCase):
                 self.assertEqual(check.lint(root, [str(sibling)]), 2)
                 run_mypy.assert_not_called()
 
+    def test_only_a_missing_mypy_is_reported_as_not_installed(self):
+        def fake(stderr: str):
+            return lambda argv, **kwargs: subprocess.CompletedProcess(argv, 1, "", stderr)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(check.subprocess, "run", fake("/usr/bin/python3: No module named mypy\n")):
+                with self.assertRaisesRegex(ValueError, "mypy is not installed"):
+                    check.run_mypy(Path(tmp), ["src/"])
+            broken = "ModuleNotFoundError: No module named mypy_extensions\n"
+            with mock.patch.object(check.subprocess, "run", fake(broken)):
+                with self.assertRaisesRegex(ValueError, "mypy exited 1:\n.*mypy_extensions") as raised:
+                    check.run_mypy(Path(tmp), ["src/"])
+            self.assertNotIn("not installed", str(raised.exception))
+
     def test_run_mypy_passes_timeout(self):
         import subprocess
         from unittest import mock
@@ -310,6 +324,52 @@ class Workflow(unittest.TestCase):
         self.assertEqual(len(seen), 1)
         self.assertIsInstance(seen[0], (int, float))
         self.assertGreater(seen[0], 0)
+
+    def test_file_at_literal_pathspec_and_rejects_one_child_dir(self):
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "t@t"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "t"], cwd=root, check=True)
+            (root / "file[1].py").write_text("ok\n", encoding="utf-8")
+            (root / "onlydir").mkdir()
+            (root / "onlydir" / "child.py").write_text("x\n", encoding="utf-8")
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-qm", "init"], cwd=root, check=True)
+
+            self.assertEqual(check.file_at(root, "HEAD", "file[1].py"), "ok\n")
+            with self.assertRaises(ValueError):
+                check.file_at(root, "HEAD", "onlydir/")
+            with self.assertRaises(ValueError):
+                check.file_at(root, "HEAD", "onlydir")
+
+    def test_file_at_uses_literal_pathspec_and_cat_file(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        calls = []
+
+        def fake_git(root, *args):
+            calls.append(args)
+            if args[0] == "rev-parse":
+                return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+            if args[0] == "ls-tree":
+                return SimpleNamespace(
+                    returncode=0,
+                    stdout=b"100644 blob abcdef0123456789\tfile[1].py\x00",
+                    stderr=b"",
+                )
+            if args[0] == "cat-file":
+                return SimpleNamespace(returncode=0, stdout=b"hello\n", stderr=b"")
+            raise AssertionError(f"unexpected git call: {args}")
+
+        with mock.patch.object(check, "_git", fake_git):
+            self.assertEqual(check.file_at(Path("."), "HEAD", "file[1].py"), "hello\n")
+        ls_tree = next(c for c in calls if c[0] == "ls-tree")
+        self.assertIn(":(literal)file[1].py", ls_tree)
+        self.assertTrue(any(c[0] == "cat-file" and c[1] == "blob" for c in calls))
 
 
 if __name__ == "__main__":

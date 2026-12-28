@@ -115,7 +115,7 @@ rules:
                 return False
           - metavariable-regex:
               metavariable: $T
-              regex: (?i)^[\w.]*(token|secret|api_?key)\w*$
+              regex: (?i)^[\w.]*(token|secret|api_?key|password|passwd|credential|expected|admin_?key)\w*$
       # 4. "Check the token only if there is one": the check sits under `if <token>:` with no else that refuses.
       - patterns:
           - pattern-either:
@@ -147,4 +147,4 @@ rules:
                 return
           - metavariable-regex:
               metavariable: $T
-              regex: (?i)^[\w.]*(token|secret|api_?key)\w*$
+              regex: (?i)^[\w.]*(token|secret|api_?key|password|passwd|credential|expected|admin_?key)\w*$

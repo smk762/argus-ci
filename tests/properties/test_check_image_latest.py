@@ -16,10 +16,11 @@ il = load("scripts/check_image_latest.py", "check_image_latest")
 
 ON_TAGS = 'on:\n  push:\n    tags: ["v*"]\njobs:\n  image:\n    steps:\n      - with:\n          tags: |\n'
 FINAL = "needs.release-tag.outputs.final == 'true'"
+NEWEST = "needs.release-tag.outputs.latest == 'true'"
 ws = st.text(" \t", max_size=3)
 # What goes inside `${{ }}`: no braces, commas or newlines, so the line splits into the fields it was built from.
 inner = st.one_of(
-    st.just(FINAL), st.sampled_from(["true", "false", "'false'", "FALSE", "!contains(github.ref_name, '-')",
+    st.sampled_from([FINAL, NEWEST]), st.sampled_from(["true", "false", "'false'", "FALSE", "!contains(github.ref_name, '-')",
                                       "contains(github.ref_name, '-') == false", "'true' == needs.release-tag.outputs.final",
                                       "needs.release-tag.outputs.final == 'TRUE'", "needs.release-tag.outputs.final"]),
     st.text(st.characters(codec="utf-8", exclude_characters="{},\n\r", exclude_categories=["Cs", "Cc"]), max_size=40))
@@ -28,10 +29,10 @@ enables = st.one_of(st.builds(lambda a, x, b: f"${{{{{a}{x}{b}}}}}", ws, inner, 
 
 
 def _passes_by_oracle(enable: str) -> bool:
-    """The accepted expression, whitespace aside, or a constant false."""
+    """An accepted expression, whitespace aside, or a constant false."""
     m = re.fullmatch(r"\$\{\{(.*)\}\}", enable.strip(), re.S)
     body = m.group(1) if m else enable
-    if re.sub(r"\s+", "", body) == re.sub(r"\s+", "", FINAL):
+    if re.sub(r"\s+", "", body) in {re.sub(r"\s+", "", e) for e in (FINAL, NEWEST)}:
         return True
     return body.strip().strip("'\"").lower() == "false"
 
@@ -48,6 +49,9 @@ class Judge(unittest.TestCase):
         if on_tags:
             expected = bool(enable) and (il._accepted(enable) or il._constant(enable) is False)
             self.assertEqual(il._judge(enable, on_tags) is None, expected, enable)
+        else:  # no tag trigger: nothing can move the tag on a pre-release, so only a dash-only guard is named
+            dash = bool(enable) and not il._accepted(enable) and il._dash_only(enable)
+            self.assertEqual(il._judge(enable, on_tags), "dash" if dash else None, enable)
 
     @given(ws, ws, ws, ws, ws, ws, st.sampled_from(["", "  - ", '  - "', "  - '"]))
     @example(" ", " ", " ", " ", " ", " ", '  - "')  # a YAML-quoted list item: its closing quote is not the guard's

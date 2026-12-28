@@ -3,18 +3,20 @@
 inputs and secrets are a public API.
 
 Hygiene, for every workflow here: a top-level `permissions:` block (least privilege, inherited by
-every caller of a reusable workflow) and no `pull_request_target` trigger. No `run:` script, in a workflow or
+every caller of a reusable workflow) that grants no write scope, and no `pull_request_target` trigger. No `run:` script, in a workflow or
 a composite action, holds a `${{ }}` expression: the value is spliced into the script as code, so an input or
 `github` field reaches it through `env:` and is read as "$VAR". In every workflow and composite action, a third-party `uses:` names a full commit SHA (Dependabot bumps it): a tag can be repointed under every
 consumer at once. A local (`./`) action is exempt. A `docker://` ref is not a git SHA; it has to end in
 `@sha256:<64 hex>` (ai-code-auditor scripts/check_pinned_refs.py). `smk762/argus-ci/` may also be on a
-major tag, though `v1` is retired (ADR-0014).
+major tag, though `v1` is retired (ADR-0014). A checkout of argus-ci's own scripts is at the called commit and falls
+back to nothing (ADR-0015).
 
 `--pins [ROOT|FILE]` runs that pin check on a consumer checkout (suite-check does). It does not compare
 workflow inputs with a base tag; that half stays this repo's self-check.
 
 Compatibility: compares each `on: workflow_call` workflow in the working tree with the same file at BASE (default
-`v1`) and fails on a change that breaks a caller:
+`v1`) and fails on a change that breaks a caller. BASE must be a release tag (`v1`, `v1.5.1`): a branch or `HEAD` could
+hold the change itself, and would then hide it.
 
   * a workflow, input, secret or output removed (or renamed, which is the same thing to a caller:
     a missing output reads as an empty string, with no error);
@@ -109,12 +111,22 @@ def compare(name: str, old: dict, new: dict) -> tuple[list[str], list[str]]:
     return errors, warnings
 
 
+def _write_scopes(permissions: object) -> str:
+    """The write access a `permissions:` value grants, for a message; empty when it only reads."""
+    if isinstance(permissions, dict):
+        return ", ".join(f"`{scope}: write`" for scope, access in permissions.items() if access == "write")
+    return "`write-all`" if permissions == "write-all" else ""
+
+
 def hygiene(name: str, doc: object) -> list[str]:
     if not isinstance(doc, dict):
         return [f"{name}: not a workflow mapping"]
     out = []
     if "permissions" not in doc:
         out.append(f"{name}: no top-level `permissions:` block (start from `contents: read`)")
+    elif wide := _write_scopes(doc["permissions"]):
+        out.append(f"{name}: top-level `permissions:` grants {wide} to every job; start from `contents: read` and give "
+                   "the one job that writes its own `permissions:`")
     on = doc.get("on", doc.get(True))
     triggers = on if isinstance(on, (dict, list)) else [on]
     if "pull_request_target" in triggers:
@@ -145,6 +157,8 @@ def templated_runs(name: str, doc: object) -> list[str]:
 _SHA = re.compile(r"@[0-9a-f]{40}$")
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _ARGUS_CI_TAG = re.compile(r"@v[1-9]\d*$")
+NO_SHA = "job.workflow_sha-is-empty"  # no such ref: the checkout fails and its error says why
+_RELEASE_TAG = re.compile(r"v[1-9]\d*(?:\.\d+\.\d+)?")
 
 
 def _movable(ref: str) -> str | None:
@@ -175,6 +189,26 @@ def unpinned(name: str, doc: object) -> list[str]:
     if isinstance(runs, dict):
         refs += [step.get("uses") for step in runs.get("steps") or [] if isinstance(step, dict)]
     return [f"{name}: {why}" for ref in refs if isinstance(ref, str) and (why := _movable(ref))]
+
+
+def loose_script_refs(name: str, doc: object) -> list[str]:
+    """Every checkout of argus-ci whose `ref:` is not the called commit, or falls back to a tag or branch.
+
+    An empty `ref:` checks out argus-ci's default branch, so the fallback has to name a ref that can't exist
+    (ADR-0015).
+    """
+    if not isinstance(doc, dict):
+        return []
+    out = []
+    for step in _steps(doc):
+        given = step.get("with") or {}
+        if not str(step.get("uses", "")).startswith("actions/checkout@") or given.get("repository") != "smk762/argus-ci":
+            continue
+        ref = str(given.get("ref") or "")
+        if not re.search(rf"job\.workflow_sha \|\| '{re.escape(NO_SHA)}' \}}\}}$", ref):
+            out.append(f"{name}: a checkout of smk762/argus-ci has ref `{ref}`; end it with "
+                       f"`job.workflow_sha || '{NO_SHA}' }}}}`, so an empty SHA fails instead of running other code")
+    return out
 
 
 def pin_files(root: Path) -> list[Path]:
@@ -231,9 +265,12 @@ def main(argv: list[str]) -> int:
     if argv and argv[0] == "--pins":
         return _pins(Path(argv[1] if len(argv) > 1 else "."))
     base = argv[0] if argv else "v1"
-    if subprocess.run(["git", "rev-parse", "--verify", "-q", f"{base}^{{commit}}"],
+    if not _RELEASE_TAG.fullmatch(base):
+        print(f"::error::BASE `{base}` is not a release tag (v1.5.1): another ref can hold the change being checked")
+        return 2
+    if subprocess.run(["git", "rev-parse", "--verify", "-q", f"refs/tags/{base}^{{commit}}"],
                       capture_output=True, timeout=GIT_TIMEOUT).returncode:
-        print(f"::error::{base} is not fetched; check out with fetch-depth: 0 (tags included)")
+        print(f"::error::the tag {base} is not fetched; check out with fetch-depth: 0 (tags included)")
         return 2
     try:
         listed = _listed(base)
@@ -245,6 +282,7 @@ def main(argv: list[str]) -> int:
         for path in sorted(WORKFLOWS.glob("*.y*ml")):
             doc = _load_yaml(path.read_text(encoding="utf-8"), path.name)
             errors += hygiene(path.name, doc) + unpinned(path.name, doc) + templated_runs(path.name, doc)
+            errors += loose_script_refs(path.name, doc)
         for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
             doc = _load_yaml(path.read_text(encoding="utf-8"), path.as_posix())
             errors += unpinned(path.as_posix(), doc) + templated_runs(path.as_posix(), doc)

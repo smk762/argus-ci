@@ -4,10 +4,12 @@ The run scripts are read out of the workflow files and run under bash, so these 
 """
 import os
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import yaml
 
@@ -362,7 +364,24 @@ class ReleaseNotes(unittest.TestCase):
             (Path(d) / "CHANGELOG.md").write_text(changelog, encoding="utf-8")
             run = subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, capture_output=True, text=True, timeout=30,
                                  env={"PATH": os.environ["PATH"], "GITHUB_REF_NAME": tag, "RUNNER_TEMP": d})
-            return run.returncode, (Path(d) / "notes.md").read_text(encoding="utf-8")
+            notes_text = (Path(d) / "notes.md").read_text(encoding="utf-8") if run.returncode == 0 else ""
+            return run.returncode, notes_text
+
+    def test_notes_returns_empty_string_when_step_fails_before_writing_notes(self):
+        failed = subprocess.CompletedProcess(args=["bash"], returncode=1, stdout="", stderr="err")
+        with mock.patch.object(subprocess, "run", return_value=failed):
+            self.assertEqual(self.notes("", "v1.4.0"), (1, ""))
+
+    def test_readme_pages_deploy_example_pins_checkout_by_sha(self):
+        readme = (self.ROOT / "README.md").read_text(encoding="utf-8")
+        section = readme.split("## `actions/pages-deploy`", 1)[1].split("## `actions/indexnow`", 1)[0]
+        self.assertRegex(section, r"uses:\s+actions/checkout@[0-9a-f]{40}\b")
+        self.assertNotRegex(section, r"uses:\s+actions/checkout@v\d+\b")
+
+    def test_claude_md_branches_does_not_prescribe_direct_push_to_main(self):
+        claude = (self.ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+        branches = claude.split("## Branches", 1)[1]
+        self.assertNotIn("origin/dev:main", branches)
 
     def test_only_a_verified_tag_is_released_and_only_that_job_writes(self):
         self.assertEqual(self.JOBS["github-release"]["needs"], "signed")
@@ -391,10 +410,137 @@ class ReleaseNotes(unittest.TestCase):
         self.assertEqual(self.notes("## [Unreleased]\n\n- next\n", "v1.4.0")[0], 1)
         self.assertEqual(self.notes("## [1.4.0] - 2026-01-01\n\n## [1.3.0] - 2026-01-01\n\n- x\n", "v1.4.0")[0], 1)
 
+    def publish(self, *, exists: bool) -> list[str]:
+        """The `gh release` commands the publish step runs when a Release for the tag does or does not exist."""
+        step = next(s for s in self.JOBS["github-release"]["steps"] if s.get("name") == "Create or update the GitHub Release")
+        with tempfile.TemporaryDirectory() as d:
+            gh = Path(d) / "gh"
+            gh.write_text(f'#!/bin/sh\n[ "$2" != view ] || exit {0 if exists else 1}\necho "$*" >> "{d}/calls"\n',
+                          encoding="utf-8")
+            gh.chmod(0o755)
+            subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, check=True, capture_output=True, timeout=30,
+                           env={"PATH": f"{d}:{os.environ['PATH']}", "GITHUB_REF_NAME": "v1.4.0", "RUNNER_TEMP": d})
+            return (Path(d) / "calls").read_text(encoding="utf-8").splitlines()
+
+    def test_an_existing_draft_release_is_published(self):
+        [call] = self.publish(exists=True)
+        self.assertTrue(call.startswith("release edit v1.4.0 "), call)
+        self.assertIn("--draft=false", call)
+        [call] = self.publish(exists=False)
+        self.assertTrue(call.startswith("release create v1.4.0 "), call)
+
     def test_every_released_version_has_a_section(self):
         log = (self.ROOT / "CHANGELOG.md").read_text(encoding="utf-8")
         for version in ("1.0.0", "1.1.0", "1.2.0", "1.3.0", "1.4.0"):
             self.assertEqual(self.notes(log, f"v{version}")[0], 0, version)
+
+
+    def test_suite_rules_disables_globbing_for_paths_and_branch_rules_fetches_full_history(self):
+        sr = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules.yml").read_text(encoding="utf-8"))
+        check_step = next(s for s in sr["jobs"]["suite-rules"]["steps"] if s.get("name") == "Check")
+        self.assertIn("set -f", check_step["run"])
+        br = yaml.safe_load((self.ROOT / ".github/workflows/branch-rules.yml").read_text(encoding="utf-8"))
+        co = br["jobs"]["pr-base"]["steps"][0]
+        self.assertEqual((co.get("with") or {}).get("fetch-depth"), 0)
+
+
+class AgentStub(unittest.TestCase):
+    """The command that fetches an agent's instructions refuses a base that isn't https itself, not only in prose."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def fetch(self, stub: str, base: str) -> tuple[int, str]:
+        """(exit code, the arguments curl got) from running *stub*'s fetch command with *base*. curl is a fake."""
+        command = re.search(r"^`(.*/audit/agent-flow\?repo=argus-ci\")`", (self.ROOT / stub).read_text(encoding="utf-8"), re.M)
+        self.assertIsNotNone(command, stub)
+        with tempfile.TemporaryDirectory() as tmp:
+            curl = Path(tmp) / "curl"
+            curl.write_text(f'#!/bin/sh\necho "$@" > "{tmp}/args"\n', encoding="utf-8")
+            curl.chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "AI_AUDIT_PUBLIC_BASE_URL": base}
+            code = subprocess.run(["bash", "-c", command.group(1)], env=env, capture_output=True, timeout=30).returncode
+            args = Path(tmp) / "args"
+            return code, args.read_text(encoding="utf-8") if args.exists() else ""
+
+    def test_only_an_https_host_is_fetched_and_redirects_stay_on_https(self):
+        for stub in ("AGENTS.md", ".cursor/rules/agent-coding-packs.mdc"):
+            for base in ("https://audit.example.com", "https://audit.example.com:8443"):
+                with self.subTest(stub=stub, base=base):
+                    code, args = self.fetch(stub, base)
+                    self.assertEqual(code, 0)
+                    self.assertIn("--proto =https --proto-redir =https", args)
+                    self.assertIn(f"{base}/audit/agent-flow?repo=argus-ci", args)
+            for base in ("", "http://audit.example.com", "file:///etc", "https://audit.example.com@evil.example",
+                         "https://evil.example/x?y="):
+                with self.subTest(stub=stub, base=base):
+                    code, args = self.fetch(stub, base)
+                    self.assertNotEqual(code, 0)
+                    self.assertEqual(args, "", "curl ran")
+
+
+class PagesDeployNewestTag(unittest.TestCase):
+    """pages-deploy's check step, run against a fake `gh` that lists tags."""
+
+    ACTION = Path(__file__).resolve().parent.parent / ".github/actions/pages-deploy"
+
+    def check(self, tag: str, gh: str) -> tuple[int, str]:
+        steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+        run = next(s["run"] for s in steps if s.get("id") == "check")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "out")
+            Path(tmp, "gh").write_text(f"#!/bin/sh\n{gh}\n", encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(self.ACTION),
+                   "GITHUB_OUTPUT": str(out), "EVENT": "push", "REF": f"refs/tags/{tag}", "SHA": "a" * 40,
+                   "PROD_FROM": "tag", "HAS_TOKEN": "true", "REPO": "o/r"}
+            # `shell: bash` in an action is `bash --noprofile --norc -eo pipefail {0}`
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                               env=env, capture_output=True, text=True)
+            return r.returncode, out.read_text(encoding="utf-8") if out.exists() else ""
+
+    def test_a_pre_release_neither_blocks_the_release_nor_deploys(self):
+        tags = "printf '%s\\n' v1.1.0 v1.2.0-rc1 v1.2.0 v1.2.0rc2 v1 tiles-1 v1.10.0-beta"
+        for tag, go in (("v1.2.0", "true"), ("v1.1.0", "false"), ("v1.2.0-rc1", "false"), ("v1.10.0-beta", "false")):
+            with self.subTest(tag=tag):
+                rc, out = self.check(tag, tags)
+                self.assertEqual(rc, 0)
+                self.assertIn(f"go={go}\n", out)
+
+    def test_an_unreadable_tag_list_fails_the_step(self):
+        rc, out = self.check("v1.2.0", "echo v1.1.0; exit 1")
+        self.assertNotEqual(rc, 0)
+        self.assertEqual(out, "")
+
+
+class BombadilViolatedStep(unittest.TestCase):
+    """bombadil.yml's `Violated properties` step, which runs only after Bombadil failed."""
+
+    WF = Path(__file__).resolve().parent.parent / ".github/workflows/bombadil.yml"
+
+    def violated(self, trace: str | None) -> tuple[int, str]:
+        steps = [s for job in yaml.safe_load(self.WF.read_text(encoding="utf-8"))["jobs"].values() for s in job["steps"]]
+        run = next(s["run"] for s in steps if s.get("id") == "violated")
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "bombadil-output").mkdir()
+            if trace is not None:
+                Path(tmp, "bombadil-output/trace.jsonl").write_text(trace, encoding="utf-8")
+            out = Path(tmp, "out")
+            env = {**os.environ, "RUNNER_TEMP": tmp, "GITHUB_WORKSPACE": tmp, "GITHUB_OUTPUT": str(out)}
+            r = subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True, text=True)  # `run:`'s default
+            return r.returncode, out.read_text(encoding="utf-8") if out.exists() else ""
+
+    # GitHub's runner has jq, and must run this; a sandbox without it can't.
+    @unittest.skipUnless(shutil.which("jq") or os.environ.get("GITHUB_ACTIONS"), "needs jq")
+    def test_violations_are_named_once_each(self):
+        trace = '{"violations":[{"name":"b"},{"name":"a"}]}\n{"violations":[]}\n{"violations":[{"name":"a"}]}\n'
+        self.assertEqual(self.violated(trace), (0, "names=a b\n"))
+        self.assertEqual(self.violated(trace + '{"viol'), (0, "names=a b\n"))  # cut off mid-write
+
+    def test_a_failure_with_no_violation_fails_the_step(self):
+        for trace in (None, "", '{"violations":[]}\n', "{}\n", "not json\n"):
+            with self.subTest(trace=trace):
+                rc, out = self.violated(trace)
+                self.assertEqual((rc, out), (1, ""))
 
 
 if __name__ == "__main__":

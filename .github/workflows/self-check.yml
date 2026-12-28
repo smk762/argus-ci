@@ -4,6 +4,8 @@ name: self-check
 #   actionlint: syntax, expressions and shellcheck over every workflow;
 #   workflows: every workflow has least-privilege `permissions:` and no `pull_request_target`; no reusable workflow loses an input or secret, changes a type, or adds a required one
 #     compared with BASE. A deliberate break goes to a new major: set BASE to that tag in the same PR.
+#   ruff: this repo's own Python (ruff.toml). suite.yml runs the suite rules on it.
+#   release-notes: a change consumers can notice has a CHANGELOG.md line, and BASE is the newest release.
 #   pins: every third-party action this repo pins, in the workflows and the composite actions, matches the BLAKE3
 #     digest in .bolt/pins.lock (git-bolt, ADR-0013). git-bolt finds the composite actions only when named. A Dependabot
 #     bump fails here with MISSING PIN until `git bolt lock .github/workflows .github/actions/*/action.yml` records the
@@ -18,7 +20,7 @@ permissions:
   contents: read
 
 env:
-  BASE: v1.5.0 # the latest release; raise it after each one (CLAUDE.md "Releasing")
+  BASE: v1.5.1 # the latest release; raise it after each one (CLAUDE.md "Releasing")
   # git-bolt 2.0.0, the reproducible static Linux build from its GitHub release, checked by SHA-256 (ADR-0013).
   # Keep in step with release-tag.yml and the consumer job in README.md ("Signed releases").
   GIT_BOLT_URL: https://github.com/servil-software-factory/git-bolt/releases/download/v2.0.0%2Bblake3-929b0f7553d6b4df867bf0203964b54a742fc7328d7d06317cd391e39277bab0/git-bolt-x86_64-unknown-linux-gnu
@@ -50,7 +52,7 @@ jobs:
       - run: uv run --no-project --with pyyaml python -m unittest scripts/test_check_workflows.py scripts/test_workflow_scripts.py scripts/test_check_workflows_base.py
       - run: python3 .github/actions/indexnow/test_indexnow.py
       - run: python3 .github/actions/pages-deploy/test_plan.py
-      - run: python3 -m unittest scripts/test_check_dependabot.py
+      - run: uv run --no-project --with pyyaml python -m unittest scripts/test_check_dependabot.py scripts/test_check_fleet.py scripts/test_check_release_notes.py
       - run: python3 -m unittest adr/test_check.py adr/test_decisions.py
       - run: python3 -m unittest scripts/test_check_dockerfile_user.py
       - run: python3 -m unittest scripts/test_check_image_latest.py
@@ -58,6 +60,28 @@ jobs:
       # runs a fixed (derandomized) example set; HYPOTHESIS_PROFILE=deep locally hunts with thousands.
       - run: uv run --no-project --with hypothesis==6.170.33 --with pyyaml==6.0.4 python -m unittest tests/properties/test_*.py
       - run: uv run --no-project --with pyyaml python scripts/check_workflows.py "$BASE"
+
+  ruff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("suite-rules/catalogue.toml", "rb"))["tools"]["ruff"])')
+          uvx "ruff@$version" check .
+
+  release-notes:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # the merge base and the release tags
+      - run: python3 scripts/check_release_notes.py base --current "$BASE"
+      - if: github.event_name == 'pull_request' && github.base_ref != 'main'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: python3 scripts/check_release_notes.py changelog --base "origin/$BASE_REF"
 
   pins:
     runs-on: ubuntu-latest

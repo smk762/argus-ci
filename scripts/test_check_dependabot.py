@@ -190,6 +190,52 @@ updates:
         self.assertEqual(len(found), 1, found)
         self.assertIn("npm", found[0])
 
+    def test_nested_updates_key_does_not_shadow_top_level_updates(self):
+        text = (
+            "version: 2\n"
+            "registries:\n"
+            "  my-reg:\n"
+            "    updates: ignored\n"
+            "updates:\n"
+            "  - package-ecosystem: pip\n"
+            "    directory: /\n"
+            "    schedule:\n"
+            "      interval: weekly\n"
+        )
+        found = problems(text)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("pip", found[0])
+
+    def test_empty_flow_cooldown_mapping_is_rejected(self):
+        empty = (
+            "version: 2\n"
+            "updates:\n"
+            "  - package-ecosystem: pip\n"
+            "    directory: /\n"
+            "    cooldown: {}\n"
+        )
+        found = problems(empty)
+        self.assertEqual(len(found), 1, found)
+        self.assertIn("pip", found[0])
+
+        configured = (
+            "version: 2\n"
+            "updates:\n"
+            "  - package-ecosystem: pip\n"
+            "    directory: /\n"
+            "    cooldown: {default-days: 7}\n"
+        )
+        self.assertEqual(problems(configured), [])
+
+
+    def test_mid_scalar_dash_does_not_open_quote(self):
+        from check_dependabot import _opens_scalar
+        line = "prefix: fix - 'deps"
+        self.assertFalse(_opens_scalar(line, line.index("'")))
+        self.assertTrue(_opens_scalar("- 'deps", 2))
+        self.assertTrue(_opens_scalar("  - 'deps", 4))
+        self.assertTrue(_opens_scalar("- - 'deps", 4))
+
 
 if __name__ == "__main__":
     unittest.main()

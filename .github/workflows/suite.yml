@@ -12,3 +12,5 @@ permissions:
 jobs:
   suite:
     uses: ./.github/workflows/suite-check.yml
+  suite-rules:
+    uses: ./.github/workflows/suite-rules.yml

@@ -1,0 +1,44 @@
+rules:
+  - id: cortex-read-copy
+    languages: [python]
+    severity: WARNING
+    message: >-
+      This is a local copy of a reader argus-cortex ships: a timestamp parser (argus_cortex.parse_iso, aware UTC or
+      None) or a JSON Lines reader (argus_cortex.read_jsonl, or jsonl_rows for text in hand). Import it from
+      argus_cortex instead, so a fix reaches every repo.
+    metadata:
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude: ["argus_cortex/", "tests/", "test_*.py", "*_test.py", "conftest.py"]
+    # The name and the body, as in cortex-util-copy; each focuses on the function's name.
+    pattern-either:
+      - patterns:
+          - focus-metavariable: $F
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^_*(parse_(iso|ts|dt|datetime|time|timestamp)|(iso|str)_to_(dt|datetime))$
+          - pattern: |
+              def $F(...):
+                ...
+                <... datetime.datetime.fromisoformat(...) ...>
+                ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... argus_cortex.timestamps.parse_iso(...) ...>
+                ...
+          - pattern-not: |
+              def $F(...):
+                ...
+                <... argus_cortex.parse_iso(...) ...>
+                ...
+      - patterns:
+          - focus-metavariable: $F
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^_*((read|load|iter|parse)_(jsonl|json_?lines)|jsonl_rows)$
+          - pattern: |
+              def $F(...):
+                ...
+                <... json.loads(...) ...>
+                ...

@@ -17,6 +17,101 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-28
+
+### Added
+
+- Suite rule `credential-plain-http` reports a credential header written by hand on a request whose URL may be plain
+  `http://`. A caller can see new hits: they may enter its baseline once
+  ([#164](https://github.com/smk762/argus-ci/issues/164)).
+- `python-ci.yml`: optional input `base-import` installs the package with no extras and imports the modules you list, so
+  an optional dependency that isn't imported lazily fails. Empty, the default, skips the job
+  ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- Suite rules `cortex-read-copy` (a local timestamp parser or JSON Lines reader), `jsonl-splitlines`,
+  `inline-atomic-write`, `http-middleware` and `insightface-import`. A caller can see new hits: they may enter its
+  baseline once ([#237](https://github.com/smk762/argus-ci/issues/237)).
+
+### Changed
+
+- `suite-rules.yml`: the check fails when `.suite-rules-baseline.json` doesn't record every rule in the catalogue, or
+  holds a hit that is fixed. Run `check.py baseline` in the pull request that bumps this pin. A repo with no baseline
+  file gets a warning ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- `suite-check.yml`: an action that isn't pinned to a commit SHA, and a Dependabot entry with no `cooldown:`, now fail
+  the job. Both were warnings ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- `suite-check.yml`: the image `latest` check accepts `enable=${{ needs.release-tag.outputs.latest == 'true' }}`
+  ([#237](https://github.com/smk762/argus-ci/issues/237)).
+- Every reusable workflow fails if GitHub doesn't say which commit it was called at. It used to run the scripts of
+  v1.0.0 ([#237](https://github.com/smk762/argus-ci/issues/237)).
+
+### Fixed
+
+- `suite-rules.yml`: `inter-path-join` counts a check only on the paths it runs on, so one inside an `if`, a loop, a
+  `with suppress(...)` or a `try` whose handler goes on no longer clears the value ([#142](https://github.com/smk762/argus-ci/issues/142)).
+  It also sees helpers called by keyword, `enumerate` and `zip`, f-string paths, `.with_suffix(...)`, and a helper that
+  replaces a temp file onto its parameter ([#143](https://github.com/smk762/argus-ci/issues/143)). A caller can see new hits.
+- `suite-rules.yml`: `inter-path-join` no longer reports a path used inside `if name in ALLOWED:`,
+  `if RE.fullmatch(name):` or a conditional expression that checks it, names from a literal tuple of tuples, or a path
+  checked by the repo's own containment helper in the same file ([#144](https://github.com/smk762/argus-ci/issues/144)).
+- `suite-rules.yml`: `inter-path-join` reports each unsafe path on a line instead of only the first, so a caller with
+  several on one line can see new hits. It no longer flags data loaded from a constant, such as `json.loads('{}')`
+  ([#214](https://github.com/smk762/argus-ci/pull/214)).
+- `suite-check.yml`: the Dependabot check reads the top-level `updates:` list even when a nested key above it is also
+  called `updates` ([#214](https://github.com/smk762/argus-ci/pull/214)).
+- `suite-rules.yml`: `data-path-join` and `request-path-to-fs` no longer take a two-argument `text.replace(old, new)`
+  for a file move, and a baseline file that is not a JSON object fails with a message that says so
+  ([#216](https://github.com/smk762/argus-ci/pull/216)).
+- `suite-rules.yml`: `subprocess-timeout` reports `timeout=None`, and a wait on a parameter annotated `Popen | None`,
+  `Optional[Popen]` or `"Popen"`. A caller that has either can see new hits
+  ([#145](https://github.com/smk762/argus-ci/issues/145)).
+- `suite-check.yml`: the non-root image check expands a `useradd` uid or username given as an `ARG` or `ENV` variable,
+  so a default of 0 is reported and `USER $APP` matches `useradd "$APP"`
+  ([#148](https://github.com/smk762/argus-ci/issues/148)).
+- `branch-rules.yml`: a pull request from a repo's own `main` into `dev` no longer fails the main-only commit check
+  ([#217](https://github.com/smk762/argus-ci/issues/217)).
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer treat `relative_to()` as a sanitizer when a
+  `try`/`except` swallows its error without leaving; `urllib-scheme-allowlist` requires a same-file validator to raise
+  or exit and no longer exempts a literal URL that is later reassigned; `unbounded-read` narrows stream-loop `if`
+  exemptions to size checks and catches `extractfile().read(None)` and negative sizes.
+- `suite-rules.yml`: `token-compare` also reports a digest from `hmac.HMAC(...)` or `hmac.digest(...)` compared with `==`
+  or `!=`, so a caller that does this can see new hits.
+- `suite-rules.yml`: `inter-path-join` no longer takes a membership check against a deny list (`DENYLIST_NAMES`,
+  `BLACKLIST`, `EXCLUDED_DIRS`, `NOT_ALLOWED`) for an allow list, and it follows a helper that returns another helper's
+  result, so a caller with either can see new hits. `agent-instruction-owners` reports an ownerless CODEOWNERS pattern
+  once, not once per file it matches, and `dockerfile-user-copy` ignores a path that leads outside the repository.
+- `suite-check.yml`: the ADR check reads front matter such as `[WIP] Rework [v2]` as text, not a list, and the
+  decision check sees a name added to `__all__` inside an `if`, `try`, `with` or loop, so removing it later is flagged.
+- `suite-rules.yml`: `request-path-to-fs`, `data-path-join` and `request-url-outbound` count a `commonpath()` check only
+  over `os.path.realpath()`, since `abspath()` and `normpath()` do not follow symlinks, and no longer take Werkzeug's
+  `safe_join(x, ...) is None` as a check of `x`, its base directory. A caller with either can see new hits.
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer clear the `else` or `elif` of
+  `if is_within(root, p) and ...:`, where the containment check may have failed, so a caller with one can see new hits.
+  `agent-instruction-owners` reads a character class in a CODEOWNERS pattern (`[0-9]`, `[!a]`) as a range or a negation.
+- `suite-check.yml`: the Dockerfile user check expands `${VAR-x}`, `${VAR+x}` and `${VAR:?message}` as Docker does, and
+  fails a `USER` or a final `FROM` whose expansion Docker does not have, such as `${VAR:=x}`. It used to let these pass.
+- `python-ci.yml`: the type check says mypy is not installed only when mypy itself is missing. A missing dependency of
+  mypy now shows mypy's own error.
+- `actions/pages-deploy`: a pre-release tag (`v1.2.0-rc1`) no longer counts as the newest release, which kept `v1.2.0`
+  itself from deploying, and deploys nothing itself. A failed read of the repo's tags now fails the job instead of
+  skipping the deploy.
+- `bombadil.yml`: with `continue-on-error: true`, the job fails when Bombadil fails without recording a violation (a
+  crash, a bad `bombadil-version`, a spec that does not load). It used to stay green, so a caller whose Bombadil never
+  ran can now go red. The replay steps are written only for a real violation.
+- `suite-rules.yml`: `request-path-to-fs` and `data-path-join` no longer take `argus_cortex.fs.safe_join(x, ...)` as a
+  check of `x`, its root, so a caller with one can see new hits. A `#` after an escaped space in a CODEOWNERS pattern is
+  part of the pattern.
+- `suite-rules.yml`: baseline entries whose path or text contains `|` no longer stand in for each other, and an entry
+  listed twice counts both times.
+- `suite-check.yml`: the `latest` image tag check reads a quoted value right after a quoted key (`{"a":"b"}`) and one
+  that starts a list item on the line below its key.
+- `suite-rules.yml`: `inter-path-join` takes `is_relative_to(x)` for a check only when `x` is named like a root (`root`,
+  `ROOT`, `jobs_dir`) or is a resolved local, follows untrusted data through a dict comprehension, and drops a check when
+  a loop, `with ... as` or `case` rebinds the name, so a caller with one can see new hits. It no longer flags a path
+  checked in a `try` and used in its `else`, or a name a comprehension's `if` has checked.
+- `suite-rules.yml`: `inter-path-join` follows untrusted data through `d.get(key, default)`, lists, tuples, sets and
+  `*parts`. A check no longer covers the `except` and `finally` of the `try` it runs in, nor, in a helper that returns
+  its argument, a name rebound by unpacking, `+=` or `:=`. `"/" in Path(x).parts` counts only as a check for an absolute
+  path. A caller with one of these can see new hits.
+
 ## [1.5.1] - 2026-12-25
 
 ### Fixed
@@ -138,7 +233,7 @@ the Release page does not resolve relative ones.
 
 - `python-ci.yml`: the default `python-versions` is `["3.12", "3.13"]`; it was `["3.11", "3.12"]`. A caller that still
   supports 3.11 and uses the default must now list it (#129, #131).
-- `docs-check.yml`: the default `python-version` is 3.13; it was 3.12 (#131).
+- `docs-check.yml`: the default `python-version` is 3.13; it was 3.12. A caller that still needs 3.12 must set `python-version: "3.12"` (#131).
 
 ### Fixed
 
@@ -224,7 +319,9 @@ The first immutable release tag. Before it, callers could only follow the moving
 - A reusable workflow reads its scripts from the commit it was called at, so a caller can pin argus-ci by SHA
   ([ADR-0011](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
 
-[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.5.0...dev
+[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.6.0...dev
+[1.6.0]: https://github.com/smk762/argus-ci/compare/v1.5.1...v1.6.0
+[1.5.1]: https://github.com/smk762/argus-ci/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/smk762/argus-ci/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/smk762/argus-ci/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/smk762/argus-ci/compare/v1.2.0...v1.3.0

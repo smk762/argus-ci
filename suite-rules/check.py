@@ -9,8 +9,8 @@
 
 Standard library only (Python 3.11+), plus PyYAML for ``compose-loopback`` (the catalogue's
 ``[tools].pyyaml`` pin; the workflow installs it). ``dockerfile-user-copy`` is stdlib and reads
-test files, which the other rules skip. ``agent-instruction-owners``, ``entrypoints-on-top`` and
-``inter-path-join`` are stdlib. ruff and semgrep come from $RUFF and $SEMGREP
+test files, which the other rules skip. ``agent-instruction-owners``, ``entrypoints-on-top``,
+``inter-path-join`` and ``credential-plain-http`` are stdlib. ruff and semgrep come from $RUFF and $SEMGREP
 (default: ``ruff`` / ``semgrep`` on PATH), so CI can pin them: RUFF="uvx ruff@0.15.16".
 
 A hit is keyed by rule, file and the normalised text of its line, not its line number, so code
@@ -22,7 +22,11 @@ baselined hit (a new key, same count) passes once the baseline is regenerated. A
 rules it was written with: a rule the base branch's baseline has never seen may enter the baseline
 once, with the hits it finds on adoption, and is ratcheted from then on. For that to hold, the
 baseline that takes the rule's hits must record the rule, and no baseline may stop recording a
-rule that the base branch's baseline records while the catalogue still has it.
+rule that the base branch's baseline records while the catalogue still has it. The committed baseline
+also has to match this catalogue and this scan (ADR-0016): ``check`` fails when it does not record every
+rule in the catalogue (a rule it doesn't know is one the ratchet skips), or when it holds a hit that is
+gone, which would let the same hit back in. Regenerating it fixes both. A repo with no baseline file gets
+a warning: the pull request that first adds one is not ratcheted.
 
 ``prompts`` holds every prompt a repo's tests send to a reviewed allowlist (#20): the string given
 to a ``prompt`` / ``user_prompt`` / ``negative_prompt`` / ``negative`` keyword, dict key or variable
@@ -65,6 +69,10 @@ class Rule:
         return HERE / "semgrep" / f"{self.id}.yml"
 
 
+def _hit_key(rule: str, path: str, text: str) -> str:
+    return json.dumps([rule, path, text])
+
+
 @dataclass
 class Hit:
     rule: str
@@ -75,15 +83,22 @@ class Hit:
 
     @property
     def key(self) -> str:
-        return f"{self.rule}|{self.path}|{self.text}"
+        return _hit_key(self.rule, self.path, self.text)
 
 
 def load_rules(path: Path = CATALOGUE) -> tuple[list[Rule], dict[str, str]]:
     data = tomllib.loads(path.read_text(encoding="utf-8"))
     rules = []
     for r in data["rules"]:
+        raw_codes = r.get("codes")
+        if raw_codes is None:
+            codes: tuple[str, ...] = ()
+        elif isinstance(raw_codes, list) and all(isinstance(c, str) for c in raw_codes):
+            codes = tuple(raw_codes)
+        else:
+            raise ValueError(f"{r['id']}: codes must be a list of strings")
         rule = Rule(id=r["id"], cls=r["class"], tool=r["tool"], severity=r.get("severity", "MEDIUM"),
-                    message=r["message"], codes=tuple(r.get("codes") or ()), kind=r.get("kind", "guard"))
+                    message=r["message"], codes=codes, kind=r.get("kind", "guard"))
         if rule.kind not in ("guard", "convention"):
             raise ValueError(f"{rule.id}: kind must be guard or convention")
         if rule.tool == "ruff" and not rule.codes:
@@ -98,6 +113,7 @@ def load_rules(path: Path = CATALOGUE) -> tuple[list[Rule], dict[str, str]]:
             "codeowners",
             "entrypoints",
             "inter-path-join",
+            "credential-headers",
         ):
             raise ValueError(f"{rule.id}: unknown tool {rule.tool}")
         rules.append(rule)
@@ -285,7 +301,8 @@ def scan(root: Path, paths: list[str] | None = None, *, rules: list[Rule] | None
                         exclude=exclude)
             + _run_tool(rules, root, paths, tool="codeowners", module="codeowners_stubs", exclude=exclude)
             + _run_tool(rules, root, paths, tool="entrypoints", module="entrypoints", exclude=exclude)
-            + _run_tool(rules, root, paths, tool="inter-path-join", module="inter_path_join", exclude=exclude))
+            + _run_tool(rules, root, paths, tool="inter-path-join", module="inter_path_join", exclude=exclude)
+            + _run_tool(rules, root, paths, tool="credential-headers", module="credential_headers", exclude=exclude))
     return sorted(hits, key=lambda h: (h.path, h.line, h.rule))
 
 
@@ -299,13 +316,15 @@ def read_baseline(path: Path) -> Counter[str]:
     if not path.is_file():
         return Counter()
     data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: baseline JSON root must be an object")
     out: Counter[str] = Counter()
     for e in data.get("entries") or []:
-        key = f"{e['rule']}|{e['path']}|{e['text']}"
+        key = _hit_key(e["rule"], e["path"], e["text"])
         n = e.get("count", 1)
         if isinstance(n, bool) or not isinstance(n, int) or n < 1:
             raise ValueError(f"{path}: entry {key!r} has count {n!r}; a count is a whole number of at least 1")
-        out[key] = n
+        out[key] += n
     return out
 
 
@@ -320,15 +339,27 @@ def baseline_rules(path: Path) -> frozenset[str] | None:
     """The rules the baseline at *path* was written with; None when there is no baseline."""
     if not path.is_file():
         return None
-    known = json.loads(path.read_text(encoding="utf-8")).get("rules")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: baseline JSON root must be an object")
+    known = data.get("rules")
     return frozenset(str(r) for r in known) if isinstance(known, list) else RULES_BEFORE_RECORDING
+
+
+def recorded_rules(path: Path) -> frozenset[str] | None:
+    """The rules the baseline at *path* names itself: none when it has no "rules" list, None when there is no file."""
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    known = data.get("rules") if isinstance(data, dict) else None
+    return frozenset(str(r) for r in known) if isinstance(known, list) else frozenset()
 
 
 def write_baseline(path: Path, hits: list[Hit], tools: dict[str, str], rules: list[str] | None = None) -> int:
     c = counts(hits)
     entries = []
     for key, n in sorted(c.items()):
-        rule, rel, text = key.split("|", 2)
+        rule, rel, text = json.loads(key)
         entries.append({"rule": rule, "path": rel, "text": text, "count": n})
     data: dict = {"version": 1, "tools": tools}
     if rules is not None:
@@ -341,7 +372,7 @@ def write_baseline(path: Path, hits: list[Hit], tools: dict[str, str], rules: li
 def _per_rule(c: Counter[str]) -> Counter[str]:
     out: Counter[str] = Counter()
     for key, n in c.items():
-        out[key.split("|", 1)[0]] += n
+        out[json.loads(key)[0]] += n
     return out
 
 
@@ -520,7 +551,7 @@ def prompts_in_py(text: str) -> list[str]:
 def prompts_in_jsonl(text: str) -> list[str]:
     """Prompts in JSON Lines: values of prompt-named keys. ``//`` comment lines are skipped."""
     out = []
-    for line in text.splitlines():
+    for line in text.split("\n"):
         line = line.strip()
         if not line or line.startswith("//"):
             continue
@@ -676,6 +707,7 @@ def main(argv: list[str] | None = None) -> int:
         base = read_baseline(Path(a.base_baseline)) if a.base_baseline else None
         head = read_baseline(root / a.baseline)
         base_rules = baseline_rules(Path(a.base_baseline)) if a.base_baseline else None
+        recorded = recorded_rules(root / a.baseline)
         head_rules = baseline_rules(root / a.baseline)  # None: no baseline here, so it records nothing
     except ValueError as exc:
         print(f"error: {exc}", file=sys.stderr)
@@ -700,9 +732,19 @@ def main(argv: list[str] | None = None) -> int:
     if rep["dropped"]:
         print(f"The baseline no longer records {len(rep['dropped'])} rule(s) that the base branch's baseline does "
               f"({', '.join(rep['dropped'])}): write it with `check.py baseline`, and keep the file even when it is empty.")
-    if rep["fixed"]:
-        print(f"{rep['fixed']} baselined hit(s) are fixed: run `check.py baseline` to shrink the baseline.")
-    failed = bool(rep["new"] or rep["grew"] or rep["unrecorded"] or rep["dropped"])
+    # Part of the repo scanned: a baselined hit elsewhere is unseen, not fixed.
+    stale = rep["fixed"] if all(p in (".", "./") for p in a.paths) else 0
+    if stale:
+        print(f"{stale} baselined hit(s) are fixed or gone: run `check.py baseline` to drop them. Left in the "
+              "baseline, they would let the same hit back in.")
+    missing = sorted({r.id for r in rules} - recorded) if recorded is not None else []
+    if missing:
+        print(f"The baseline does not record {len(missing)} rule(s) in this catalogue ({', '.join(missing)}), so the "
+              "ratchet skips them: run `check.py baseline` and commit it with the argus-ci bump.")
+    if recorded is None:
+        print(f"::warning::No {a.baseline} here, so the pull request that first adds one can add any hits. Run "
+              "`check.py baseline` and commit it, even with no entries.")
+    failed = bool(rep["new"] or rep["grew"] or rep["unrecorded"] or rep["dropped"] or stale or missing)
     if not failed:
         print(f"ok: {len(hits)} hit(s), all in the baseline")
     return 1 if failed else 0

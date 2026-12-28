@@ -20,7 +20,8 @@ the final stage or a stage it ``FROM``s. The command line is read as getopt_long
 username is the only operand, and options count on either side of it, so
 ``useradd --uid 1000 proof --shell /bin/sh`` creates ``proof`` (#132). ``--uid 1000``,
 ``--uid=1000``, ``-u 1000`` and ``--ui 1000`` (a unique prefix of a long option) all set the uid;
-any uid other than 0 counts, and
+any uid other than 0 counts, and a uid or a username given as ``$VAR`` is expanded as ``USER`` is (#148),
+though one with no default counts: the build fails unless something sets it. And
 ``--system`` with no uid counts (the suite uses 1000, 1001, 8120 and 10001). A comment, a
 ``LABEL`` and a builder stage that the final stage does not ``FROM`` do not count. Official
 library users that already exist in the base image (``node`` on ``node``, ``postgres`` on
@@ -103,20 +104,23 @@ class _Stage:
         self.user = user
         self.line = line
         self.parent = parent
-        self.runs: list[tuple[int, str]] = []
+        self.runs: list[tuple[str, dict[str, str | None]]] = []  # each RUN, with the ARG and ENV it sees
         self.env: dict[str, str | None] = {}  # ENV: inherited by a stage that FROMs this one
         self.vars: dict[str, str | None] = {}  # ARG and ENV in scope; None is a variable with no value
         self.unresolved: str | None = None  # the USER variable that has no value (#108)
 
 
-_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:[-+])([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
+_VAR = re.compile(r"\$(?:\{([A-Za-z_][A-Za-z0-9_]*)(?:(:?[-+?])([^}]*))?\}|([A-Za-z_][A-Za-z0-9_]*))")
+_OTHER_VAR = re.compile(r"\$(\{[^}]*\})")  # any other `${...}`: `${VAR:=x}`, which Docker refuses, or `${VAR%x}`
 
 
 def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
     """*word* as Docker reads it: quotes removed, ``$VAR`` / ``${VAR}`` expanded outside single quotes.
 
     Returns ``(value, unresolved)``, where *unresolved* names a variable that is unset or has no
-    value. ``${VAR:-word}`` uses *word* then, and ``${VAR:+word}`` is empty, as in Docker.
+    value. ``${VAR:-word}`` uses *word* then, and ``${VAR:+word}`` is empty, as in Docker. Without the
+    colon, a variable set to an empty value counts as set. ``${VAR:?message}`` needs a value. Any other
+    ``${...}`` is unresolved.
     """
     out: list[str] = []
     unresolved: str | None = None
@@ -141,28 +145,34 @@ def _expand(word: str, scope: dict[str, str | None]) -> tuple[str, str | None]:
             continue
         m = _VAR.match(word, i) if ch == "$" else None
         if m is None:
+            other = _OTHER_VAR.match(word, i) if ch == "$" else None
+            if other is not None:
+                unresolved = unresolved or other.group(1)
+                i = other.end()
+                continue
             out.append(ch)
             i += 1
             continue
         name = m.group(1) or m.group(4)
         value = scope.get(name)
-        modifier, alt = m.group(2), m.group(3) or ""
-        if modifier == ":-":
-            if value:
-                out.append(value)
+        modifier, alt = m.group(2) or "", m.group(3) or ""
+        present = bool(value) if modifier.startswith(":") else value is not None
+        if modifier.endswith("-"):
+            if present:
+                out.append(value or "")
             else:
                 alt_val, alt_missing = _expand(alt, scope)
                 out.append(alt_val)
                 unresolved = unresolved or alt_missing
-        elif modifier == ":+":
-            if value:
+        elif modifier.endswith("+"):
+            if present:
                 alt_val, alt_missing = _expand(alt, scope)
                 out.append(alt_val)
                 unresolved = unresolved or alt_missing
-        elif value is None:
+        elif not present:
             unresolved = unresolved or name
         else:
-            out.append(value)
+            out.append(value or "")
         i = m.end()
     return "".join(out), unresolved
 
@@ -245,15 +255,32 @@ def _code(line: str) -> str:
     """Drop a Dockerfile comment. A ``#`` inside quotes stays."""
     out: list[str] = []
     quote: str | None = None
-    for i, ch in enumerate(line):
-        if quote:
-            if ch == quote:
+    i = 0
+    while i < len(line):
+        ch = line[i]
+        if quote == "'":
+            out.append(ch)
+            if ch == "'":
                 quote = None
-        elif ch in "\"'":
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(line):
+            out.append(ch)
+            out.append(line[i + 1])
+            i += 2
+            continue
+        if quote == '"':
+            out.append(ch)
+            if ch == '"':
+                quote = None
+            i += 1
+            continue
+        if ch in "\"'":
             quote = ch
         elif ch == "#" and (i == 0 or line[i - 1].isspace()):
             break
         out.append(ch)
+        i += 1
     return "".join(out).rstrip()
 
 
@@ -436,7 +463,7 @@ def _stages(text: str) -> tuple[list[_Stage], tuple[str, int] | None]:
             if missing:
                 current.user = parts[1]
         elif op == "RUN" and current is not None:
-            current.runs.append((n, line))
+            current.runs.append((line, dict(current.vars)))
     if current is not None:
         if current.name:
             named[current.name] = len(stages)
@@ -685,8 +712,15 @@ def _created_in_segment(argv: list[str], depth: int = 0) -> list[tuple[str, str 
     return [created] if created else []
 
 
-def created_users(instruction: str) -> list[tuple[str, str | None]]:
-    """Users created by a RUN instruction: ``(username, uid or None)``, name as the only operand."""
+_SHELL_ASSIGN = re.compile(r"(?:^|[\s;&|({\"'])([A-Za-z_][A-Za-z0-9_]*)=")
+
+
+def created_users(instruction: str, scope: dict[str, str | None] | None = None) -> list[tuple[str, str | None]]:
+    """Users created by a RUN instruction: ``(username, uid or None)``, name as the only operand.
+
+    ``$VAR`` in either is expanded from *scope*, the ARG and ENV the RUN sees. A variable the RUN assigns
+    itself, or one with no value, is left as written.
+    """
     parts = instruction.split(None, 1)
     if len(parts) < 2 or parts[0].upper() != "RUN":
         return []
@@ -695,14 +729,31 @@ def created_users(instruction: str) -> list[tuple[str, str | None]]:
         return []
     exec_argv = _exec_argv(body)
     if exec_argv is not None:
-        return _created_in_segment(exec_argv)
+        # No shell expands an exec-form RUN, unless it starts one itself.
+        found = _created_in_segment(exec_argv)
+        return found if _shell_c_script(exec_argv) is None else _expand_created(found, body, scope or {})
     found: list[tuple[str, str | None]] = []
     for segment in _shell_parts(body):
         argv = _argv(segment)
         if not argv:
             continue
         found.extend(_created_in_segment(argv))
-    return found
+    return _expand_created(found, body, scope or {})
+
+
+def _expand_created(
+    found: list[tuple[str, str | None]], body: str, scope: dict[str, str | None]
+) -> list[tuple[str, str | None]]:
+    assigned = set(_SHELL_ASSIGN.findall(body))
+    known = {name: value for name, value in scope.items() if name not in assigned}
+
+    def expand(word: str) -> str:
+        if any((m.group(1) or m.group(4)) in assigned for m in _VAR.finditer(word)):
+            return word
+        value, unresolved = _expand(word, known)
+        return word if unresolved else value
+
+    return [(expand(name), None if uid is None else expand(uid)) for name, uid in found]
 
 
 def _lineage(stages: list[_Stage], index: int) -> list[int]:
@@ -737,8 +788,8 @@ def _accounted(stages: list[_Stage], index: int, name: str) -> str | None:
         return None
     created_root = False
     for stage_index in _lineage(stages, index):
-        for _line, run in stages[stage_index].runs:
-            for created, uid in created_users(run):
+        for run, scope in stages[stage_index].runs:
+            for created, uid in created_users(run, scope):
                 if created != name:
                     continue
                 if uid is not None and _uid_is_zero(uid):

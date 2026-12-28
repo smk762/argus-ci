@@ -62,11 +62,10 @@ class ImageLatest(unittest.TestCase):
             self.assertEqual(main(["check", str(path)]), 0, name)
 
     def test_an_unrecognised_enable_says_it_is_not_sure(self):
-        # argus-lens compares prerelease != 'true'; argus-mask uses a different output name.
+        # argus-lens compares prerelease != 'true'; argus-quarry has a step of its own.
         # Neither is the template expression, so the message says so and names the fix.
         for enable in (
             "${{ needs.release-tag.outputs.prerelease != 'true' }}",
-            "${{ needs.release-tag.outputs.latest == 'true' }}",
             "${{ steps.kind.outputs.final }}",
             '${{ needs.release-tag.outputs.final == "true" }}',
         ):
@@ -76,6 +75,14 @@ class ImageLatest(unittest.TestCase):
             self.assertIn("not sure", found[0])
             self.assertIn(FIX, found[0])
             self.assertIn("argus-pkg-template#38", found[0])
+
+    def test_the_newest_final_release_output_passes(self):
+        # argus-darkroom, argus-mask and argus-proof: `latest` is true only for the newest final tag.
+        for enable, ok in (("${{ needs.release-tag.outputs.latest == 'true' }}", True),
+                           ("${{ needs.release-tag.outputs.latest != 'false' }}", False),
+                           ("${{ steps.newest.outputs.latest == 'true' }}", False)):
+            text = _tags(f"            type=raw,value=latest,enable={enable}\n")
+            self.assertEqual(problems(text, "w.yml") == [], ok, enable)
 
     def test_a_constantly_true_enable_is_the_same_as_none(self):
         open_tag = _tags("            type=raw,value=latest,enable=${{ true }}\n")
@@ -195,6 +202,13 @@ class ImageLatest(unittest.TestCase):
             self.assertIn("not sure", found[0], enable)
             self.assertNotIn("dash check", found[0], enable)
 
+    def test_two_interpolations_are_not_one_expression(self):
+        from check_image_latest import _inner
+
+        two = "${{ a }} && ${{ b }}"
+        self.assertEqual(_inner(two), two)
+        self.assertEqual(_inner(" ${{ contains(a, '}') }} "), "contains(a, '}')")
+
     def test_strip_comment_handles_apostrophes_and_escaped_quotes(self):
         from check_image_latest import _strip_comment
 
@@ -236,6 +250,28 @@ class ImageLatest(unittest.TestCase):
         end = _flow_end(text, start)
         self.assertEqual(text[end - 1], "]")
         self.assertIn("main]", text[start:end])
+
+    def test_opens_scalar_block_sequence_after_key_and_doc_start(self):
+        from check_image_latest import _opens_scalar
+
+        for s in (
+            'key:\n- "ghcr.io/org/img:tag"',
+            'key:\n  - "ghcr.io/org/img:tag"',
+            '---\n- "ghcr.io/org/img:tag"',
+            'key:\n- - "ghcr.io/org/img:tag"',
+        ):
+            self.assertTrue(_opens_scalar(s, s.index('"'), in_flow=False), msg=s)
+        self.assertFalse(_opens_scalar("word- 'quote'", 6, in_flow=False))
+
+    def test_opens_scalar_flow_mapping_colon_without_space(self):
+        from check_image_latest import _opens_scalar
+
+        for s in ('{"image":"ghcr.io/org/img:tag"}', '{a:["b"]}'):
+            idx = s.index('"ghcr') if '"ghcr' in s else s.index('"b"')
+            self.assertTrue(_opens_scalar(s, idx, in_flow=True), msg=s)
+        self.assertFalse(_opens_scalar('key:"value"', 4, in_flow=False))
+        for s in ("{a:'b'}", "[it:'s, b]"):  # the apostrophe is part of a plain scalar
+            self.assertFalse(_opens_scalar(s, s.index("'"), in_flow=True), msg=s)
 
 
 if __name__ == "__main__":

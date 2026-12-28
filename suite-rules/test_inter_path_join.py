@@ -770,6 +770,26 @@ class OracleTest(unittest.TestCase):
         self.assertEqual([h.line for h in ipj.analyze_source(src_kwonly)], [4])
         self.assertEqual(ipj.analyze_source(src_posonly), [])
 
+    def test_a_helper_that_returns_another_passthrough_is_one(self):
+        chained = (
+            "def outer(name):\n"
+            "    return middle(0, value=name)\n"
+            "def middle(n, value):\n"
+            "    return inner(value)\n"
+            "def inner(v):\n"
+            "    return v\n"
+            "def f(root, filename):\n"
+            "    open(root / outer(filename))\n"
+        )
+        guarded = chained.replace("    return middle(0, value=name)\n",
+                                  "    name = safe_name(name)\n    return middle(0, value=name)\n")
+        other_arg = chained.replace("middle(0, value=name)", "middle(name, value='fixed')")
+        recursive = "def loop(v):\n    return loop(v)\ndef f(root, filename):\n    open(root / loop(filename))\n"
+        self.assertEqual([h.line for h in ipj.analyze_source(chained)], [8])
+        self.assertEqual(ipj.analyze_source(guarded), [])
+        self.assertEqual(ipj.analyze_source(other_arg), [])
+        self.assertEqual(ipj.analyze_source(recursive), [])
+
     def test_taint_propagates_through_pathlib_div_operator(self):
         src_div = (
             "from pathlib import Path\n"
@@ -920,6 +940,15 @@ class OracleTest(unittest.TestCase):
             "x not in DENY_LIST",
             "x not in BLOCK_LIST",
             "x not in UNSAFE_PATHS",
+            "x not in DENYLIST_NAMES",
+            "x not in DENYLIST",
+            "x not in BLOCKLIST_PATHS",
+            "x not in BLACKLIST_NAMES",
+            "x not in BANLIST",
+            "x not in EXCLUDED_DIRS",
+            "x not in EXCLUDES",
+            "x not in NOT_ALLOWED",
+            "x not in settings.DENYLIST_PATHS",
         ):
             with self.subTest(expr=expr):
                 test = ipj.ast.parse(expr, mode="eval").body
@@ -930,6 +959,10 @@ class OracleTest(unittest.TestCase):
             "x not in {settings.ALLOWED_DIR}",
             "x not in UNIT_TEST_ROOTS",
             "x not in BANNER_DIRS",
+            "x not in DENYLISTED_BY",
+            "x not in BLACK_THEMES",
+            "x not in EXCLUDER_ROOTS",
+            "x not in NOTES_DIRS",
             "x not in DISTRO_PATHS",
             "x not in {'a', 'b'}",
             "x not in os.listdir(root)",
@@ -1024,6 +1057,282 @@ class OracleTest(unittest.TestCase):
         for expr in ("os.listdir(ROOT)", "ROOT.iterdir()", "ROOT.glob('*.json')"):
             with self.subTest(expr=expr):
                 self.assertTrue(ipj._is_allowlist_expr(ipj.ast.parse(expr, mode="eval").body))
+
+    def test_constant_json_loads_is_not_tainted(self):
+        self.assertEqual(
+            ipj._expr_tainted(ipj.ast.parse("json.loads('{}')", mode="eval").body, set(), set(), {}, set()),
+            set(),
+        )
+        self.assertTrue(
+            ipj._expr_tainted(ipj.ast.parse("json.loads(raw)", mode="eval").body, set(), set(), {}, set())
+        )
+        src = (
+            "import json\n"
+            "from pathlib import Path\n"
+            "def f(root):\n"
+            "    cfg = json.loads('{\"k\": \"ok.txt\"}')\n"
+            "    return (Path(root) / cfg['k']).read_text()\n"
+        )
+        self.assertEqual(ipj.analyze_source(src), [])
+
+    def test_record_deduplicates_by_line_function_and_detail_not_line_only(self):
+        src = (
+            "from pathlib import Path\n"
+            "def f(root, name, rel): return (Path(root) / name).read_text() + (Path(root) / rel).read_text()\n"
+        )
+        found = ipj.analyze_source(src)
+        self.assertEqual(len(found), 2, found)
+
+
+    def test_tuple_unpacking_assignment_propagates_taint(self):
+        src = (
+            "import json\n"
+            "from pathlib import Path\n"
+            "def f(root, raw):\n"
+            "    data = json.loads(raw)\n"
+            "    dst, _ = (Path(root) / data['name'], 'ok')\n"
+            "    return dst.read_text()\n"
+        )
+        found = ipj.analyze_source(src)
+        self.assertTrue(found, "expected tuple-unpacked join taint to be detected")
+
+    def test_is_relative_to_requires_trusted_root(self):
+        untrusted = ipj.ast.parse("not p.resolve().is_relative_to(target)", mode="eval").body
+        self.assertNotIn("p", ipj._vars_validated_by_rejecting_if(untrusted, set()))
+        fs_root = ipj.ast.parse("not p.resolve().is_relative_to('/')", mode="eval").body
+        self.assertNotIn("p", ipj._vars_validated_by_rejecting_if(fs_root, set()))
+        pos_untrusted = ipj.ast.parse("p.resolve().is_relative_to(target)", mode="eval").body
+        self.assertNotIn("p", ipj._vars_validated_by_positive_cond(pos_untrusted, set()))
+        trusted = ipj.ast.parse("not p.resolve().is_relative_to(ROOT)", mode="eval").body
+        self.assertIn("p", ipj._vars_validated_by_rejecting_if(trusted, set()))
+
+    def test_bare_fullmatch_validates_second_arg(self):
+        bare = ipj.ast.parse("not fullmatch(PAT, name)", mode="eval").body
+        got = ipj._vars_validated_by_rejecting_if(bare, set())
+        self.assertIn("name", got)
+        self.assertNotIn("PAT", got)
+        comp = ipj.ast.parse("fullmatch(PAT, name)", mode="eval").body
+        got_comp = ipj._vars_validated_by_comp_if(comp, set())
+        self.assertIn("name", got_comp)
+        self.assertNotIn("PAT", got_comp)
+        bound = ipj.ast.parse("not fullmatch(name)", mode="eval").body  # fullmatch = PAT.fullmatch
+        self.assertIn("name", ipj._vars_validated_by_rejecting_if(bound, set()))
+        method = ipj.ast.parse("not PAT.fullmatch(name)", mode="eval").body
+        self.assertIn("name", ipj._vars_validated_by_rejecting_if(method, set()))
+
+    def test_dictcomp_propagates_taint_in_expr_tainted(self):
+        expr = ipj.ast.parse("{k: v for k, v in tainted.items()}", mode="eval").body
+        self.assertTrue(ipj._expr_tainted(expr, {"tainted"}, set(), {}, set()))
+
+    def test_try_else_uses_try_body_validation(self):
+        src = (
+            "def sink(p):\n"
+            "    try:\n"
+            "        p.resolve().relative_to(ROOT)\n"
+            "    except ValueError:\n"
+            "        log('bad')\n"
+            "    else:\n"
+            "        p.read_text()\n"
+        )
+        fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertNotIn("p", ipj._sunk_params(fn, {}))
+
+    def test_for_with_match_shadow_clears_guard(self):
+        cases = [
+            "def f(p, items):\n    p = safe_name(p)\n    for p in items:\n        pass\n    return p\n",
+            "def f(p, ctx):\n    p = safe_name(p)\n    with ctx() as p:\n        pass\n    return p\n",
+            "def f(p, val):\n    p = safe_name(p)\n    match val:\n        case p:\n            pass\n    return p\n",
+            "def f(p, val):\n    p = safe_name(p)\n    match val:\n        case {'a': 1, **p}:\n            pass\n    return p\n",
+            # nested in a block whose state is taken from a scan of its statements
+            "def f(p, a):\n    p = safe_name(p)\n    while a:\n        for p, _ in a:\n            pass\n    return p\n",
+            "def f(p, a):\n    p = safe_name(p)\n    try:\n        with a as p:\n            b()\n    except E:\n        pass\n    return p\n",
+        ]
+        for src in cases:
+            with self.subTest(src=src):
+                fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
+                self.assertIn("p", ipj._fn_passthru_vars(fn))
+        kept = "def f(p, d):\n    p = safe_name(p)\n    for d[p] in d:\n        pass\n    return p\n"  # reads p
+        self.assertNotIn("p", ipj._fn_passthru_vars(ipj.ast.parse(kept).body[0]))
+
+    def test_slash_in_path_parts_not_full_sep_check(self):
+        cond = ipj.ast.parse("'/' in Path(x).parts or x.startswith('.')", mode="eval").body
+        self.assertNotIn("x", ipj._vars_validated_by_rejecting_if(cond, set()))
+        cond_full = ipj.ast.parse("'/' in x or x.startswith('.')", mode="eval").body
+        self.assertIn("x", ipj._vars_validated_by_rejecting_if(cond_full, set()))
+
+    def test_get_on_tainted_receiver_preserves_taint(self):
+        expr = ipj.ast.parse("payload.get('custom_key')", mode="eval").body
+        self.assertIn("payload", ipj._expr_tainted(expr, {"payload"}, set(), {}, set()))
+        expr_default = ipj.ast.parse("safe.get('custom_key', tainted)", mode="eval").body
+        self.assertIn("tainted", ipj._expr_tainted(expr_default, {"tainted"}, set(), {}, set()))
+
+    def test_starred_and_container_expressions_preserve_taint(self):
+        starred = ipj.ast.parse("Path(root, *parts)", mode="eval").body
+        self.assertIn("parts", ipj._expr_tainted(starred, {"parts"}, set(), {}, set()))
+        raw_starred = ipj.ast.parse("f(*parts)", mode="eval").body.args[0]
+        self.assertIn("parts", ipj._expr_tainted(raw_starred, {"parts"}, set(), {}, set()))
+        container = ipj.ast.parse("[safe, name]", mode="eval").body
+        self.assertIn("name", ipj._expr_tainted(container, {"name"}, set(), {}, set()))
+
+    def test_try_except_and_finally_use_pre_try_validation(self):
+        src_except = (
+            "def sink(p):\n"
+            "    try:\n"
+            "        p.resolve().relative_to(ROOT)\n"
+            "    except ValueError:\n"
+            "        p.unlink()\n"
+            "        raise\n"
+        )
+        fn_e = next(n for n in ipj.ast.parse(src_except).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertIn("p", ipj._sunk_params(fn_e, {}))
+
+        src_finally = (
+            "def sink(p):\n"
+            "    try:\n"
+            "        p.resolve().relative_to(ROOT)\n"
+            "    finally:\n"
+            "        p.unlink()\n"
+        )
+        fn_f = next(n for n in ipj.ast.parse(src_finally).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertIn("p", ipj._sunk_params(fn_f, {}))
+
+    def test_rebinding_param_by_unpack_augassign_or_walrus_clears_guard(self):
+        cases = [
+            "def f(p, raw):\n    p = safe_name(p)\n    p, _ = raw, ''\n    return p\n",
+            "def f(p, raw):\n    p = safe_name(p)\n    p += '/../x'\n    return p\n",
+            "def f(p, raw):\n    p = safe_name(p)\n    if (p := raw):\n        return p\n",
+        ]
+        for body in ("while a:\n        p, _ = a, ''", "for q in a:\n        p += a", "while (p := a):\n        pass",
+                     "with ctx(p := a):\n        pass", "match a:\n        case _ if (p := a):\n            return p"):
+            cases.append(f"def f(p, a):\n    p = safe_name(p)\n    {body}\n    return p\n")
+        for src in cases:
+            with self.subTest(src=src):
+                self.assertIn("p", ipj._fn_passthru_vars(ipj.ast.parse(src).body[0]))
+        for body in ("p += '.json'", "if (p := safe_name(p)):\n        pass", "while a:\n        p += '_x'"):
+            with self.subTest(kept=body):
+                src = f"def f(p, a):\n    p = safe_name(p)\n    {body}\n    return p\n"
+                self.assertNotIn("p", ipj._fn_passthru_vars(ipj.ast.parse(src).body[0]))
+
+    def test_a_comprehension_filter_checks_what_it_keeps(self):
+        for src, hits in (("{k: 1 for k in t if RE.fullmatch(k)}", False), ("[k for k in t if RE.fullmatch(k)]", False),
+                          ("{k: v for k, v in t.items() if RE.fullmatch(k)}", True), ("{k: 1 for k in t if k}", True)):
+            with self.subTest(src):
+                expr = ipj.ast.parse(src, mode="eval").body
+                self.assertEqual(bool(ipj._expr_tainted(expr, {"t"}, set(), {}, set())), hits)
+
+    def test_get_by_data_key_or_class(self):
+        for src, hits in (("get('filename')", True), ("get('colour')", False), ("db.get(Pack, t)", False),
+                          ("db.get(models.Pack, t)", False), ("d.get(KEY, t)", True), ("t.get(KEY)", True)):
+            with self.subTest(src):
+                expr = ipj.ast.parse(src, mode="eval").body
+                self.assertEqual(bool(ipj._expr_tainted(expr, {"t"}, set(), {}, set())), hits)
+
+    def _flags(self, body: str, args: str = "root, name, flag, files") -> bool:
+        lines = "".join(f"    {line}\n" for line in body.splitlines())
+        return bool(ipj.analyze_source(f"def f({args}):\n{lines}"))
+
+    def test_a_check_counts_only_on_the_paths_it_runs_on(self):
+        use = "\nopen(root / name)"
+        unchecked = {
+            "one branch": "if flag:\n    safe_name(name)",
+            "a while body": "while flag():\n    name = safe_name(name)",
+            "a break before it": "while True:\n    if flag:\n        break\n    safe_name(name)",
+            "a continue before it": "for _ in flag:\n    if flag:\n        continue\n    safe_name(name)",
+            "one case": "match flag:\n    case 1:\n        safe_name(name)",
+            "a handler that goes on": "try:\n    safe_name(name)\nexcept ValueError:\n    flag()",
+            "suppress": "with suppress(ValueError):\n    safe_name(name)",
+            "contextlib.suppress": "with contextlib.suppress(ValueError):\n    safe_name(name)",
+            "a second lap after a reassignment": "safe_name(name)\nfor x in flag:\n    open(root / name)\n    name = files",
+            "a guard joined by and": "if name not in ALLOWED and flag:\n    raise ValueError",
+        }
+        for case, body in unchecked.items():
+            with self.subTest(case):
+                self.assertTrue(self._flags(body + use))
+        checked = {
+            "both branches": "if flag:\n    safe_name(name)\nelse:\n    name = 'a'",
+            "every case": "match flag:\n    case 1:\n        safe_name(name)\n    case _:\n        return",
+            "the loop leaves only after it": "while True:\n    safe_name(name)\n    break",
+            "the other branch exits": "if flag:\n    safe_name(name)\nelse:\n    sys.exit('no')",
+            "handlers leave": "try:\n    safe_name(name)\nexcept ValueError:\n    return",
+            "a with that swallows nothing": "with flag:\n    safe_name(name)",
+            "a literal case": "match name:\n    case 'a' | 'b':\n        pass\n    case _:\n        raise ValueError",
+            "a match compared with None": "if RE.fullmatch(name) is None:\n    raise ValueError",
+            "a conditional value": "name = name if name in ALLOWED else 'a'",
+        }
+        for case, body in checked.items():
+            with self.subTest(case):
+                self.assertFalse(self._flags(body + use))
+
+    def test_a_check_guards_the_rest_of_its_expression(self):
+        for expr, flagged in (
+            ("open(root / name) if name in ALLOWED else None", False),
+            ("None if name in ALLOWED else open(root / name)", True),
+            ("name in ALLOWED and open(root / name)", False),
+            ("name in ALLOWED or open(root / name)", True),
+            ("name not in ALLOWED or open(root / name)", False),
+            ("[open(root / x) for x in files if x in ALLOWED]", False),
+            ("[open(root / x) for x in files if x not in ALLOWED]", True),
+        ):
+            with self.subTest(expr):
+                self.assertEqual(self._flags(expr), flagged)
+
+    def test_a_comprehension_filter_checks_the_path_not_its_base(self):
+        self.assertTrue(self._flags("[open(root / name) for p in files if is_within(name, p)]"))
+
+    def test_a_loop_target_takes_only_its_own_element(self):
+        for loop, flagged in (
+            ("for i, x in enumerate(files)", True), ("for x, i in enumerate(files)", False),
+            ("for i, x in zip(flag, files)", True), ("for x, i in zip(flag, files)", False),
+            ("for x, i in (('a', files), ('b', files))", False), ("for x, i in (('a', 1), (name, 2))", True),
+        ):
+            with self.subTest(loop):
+                self.assertEqual(self._flags(f"{loop}:\n    open(root / x)"), flagged)
+
+    def test_a_collection_of_constants_stays_one_until_something_is_added(self):
+        pick = "missing = [x for x in FILES if not x]\n{}for name in missing:\n    open(root / name)"
+        self.assertFalse(self._flags(pick.format("")))
+        self.assertTrue(self._flags(pick.format("missing.append(flag)\n")))
+        self.assertTrue(self._flags("files = []\nflag(files)\nfor name in files:\n    open(root / name)"))
+
+    def test_an_fstring_is_a_join_after_a_separator(self):
+        for expr, flagged in (("f'{root}/{name}'", True), ("f'{root}{name}'", False), ("f'{name}.tmp'", False),
+                              ("f'{root}/{safe_name(name)}'", False), ("f'{root / name}.tmp'", True)):
+            with self.subTest(expr):
+                self.assertEqual(self._flags(f"open({expr})"), flagged)
+        # Text a function returns is a path only once something opens it.
+        url = "def url_path(name):\n    return f'/api/{name}'\n"
+        self.assertEqual(ipj.analyze_source(url), [])
+        self.assertTrue(ipj.analyze_source(url + "def g(name):\n    open(url_path(name))\n"))
+
+    def test_a_same_file_containment_helper_is_known_by_its_body(self):
+        use = "def f(root, name):\n    p = root / name\n    {}\n    return p.read_text()\n"
+        refuse, call = "if not ok(p, root):\n        raise ValueError", "ok(p, root)"
+        inside = "p.resolve().is_relative_to(root)"
+        for body, how, flagged in (
+            (f"return {inside}", refuse, False),
+            (f"return {inside}", call, True),  # its answer is not read
+            (f"return {inside} or flag", refuse, True),
+            (f"return not {inside}", refuse, True),
+            (f"if {inside}:\n        return True\n    return False", refuse, False),
+            (f"if not {inside}:\n        return True\n    return False", refuse, True),
+            (f"if not {inside}:\n        raise ValueError", call, False),
+            (f"if not {inside}:\n        log(p)", call, True),
+            (f"p = clean(p)\n    return {inside}", refuse, True),  # not the caller's value any more
+            ("return root.resolve().is_relative_to(ROOT)", refuse, True),  # checks the other argument
+            ("return True", refuse, True),
+        ):
+            with self.subTest(body=body, how=how):
+                self.assertEqual(bool(ipj.analyze_source(f"def ok(p, root):\n    {body}\n" + use.format(how))), flagged)
+        other = "def ok(p, root):\n    return p.resolve().is_relative_to(root)\n"
+        self.assertTrue(ipj.analyze_source(other + use.format(refuse.replace("ok(", "client.ok("))))
+
+    def test_a_helper_sink_is_found_by_keyword_and_through_a_rename(self):
+        for helper, call in (("def h(p):\n    p.read_text()\n", "h(p=root / name)"),
+                             ("def h(*, p):\n    p.read_text()\n", "h(p=root / name)"),
+                             ("def h(p, tmp):\n    tmp.replace(p)\n", "h(root / name, None)"),
+                             ("def h(p, tmp):\n    tmp.rename(target=p)\n", "h(root / name, None)")):
+            with self.subTest(helper):
+                self.assertTrue(ipj.analyze_source(f"{helper}def f(root, name):\n    {call}\n"))
 
 
 if __name__ == "__main__":

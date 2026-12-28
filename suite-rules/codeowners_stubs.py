@@ -19,6 +19,8 @@ from __future__ import annotations
 import re
 from pathlib import Path, PurePosixPath
 
+from silence import silenced
+
 # (file at the repo root, path the pattern is matched against). The same string today.
 STUBS = (
     ("AGENTS.md", "AGENTS.md"),
@@ -31,30 +33,25 @@ _EMAIL = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _SECTION = re.compile(r"^\^?\[(?P<name>[^\]]+)\](?:\[\d+\])?(?P<rest>.*)$")
 
 
-def _silence(rule_id: str) -> re.Pattern[str]:
-    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}\b")
-
-
-def _silenced(lines: list[str], rule_id: str, *numbers: int) -> bool:
-    rx = _silence(rule_id)
-    return any(isinstance(n, int) and 1 <= n <= len(lines) and rx.search(lines[n - 1]) for n in numbers)
-
-
 def _strip_inline_comment(line: str) -> str:
-    """Drop a ``#`` comment. A hash after a space starts it; ``\\#`` does not."""
+    """Drop a ``#`` comment. A hash after an unescaped space starts it; ``\\#`` and ``\\ #`` do not."""
     out: list[str] = []
     escaped = False
+    prev_unescaped_space = False
     for i, ch in enumerate(line):
         if escaped:
             out.append(ch)
             escaped = False
+            prev_unescaped_space = False
             continue
         if ch == "\\":
             escaped = True
+            prev_unescaped_space = False
             out.append(ch)
             continue
-        if ch == "#" and (i == 0 or line[i - 1].isspace()):
+        if ch == "#" and (i == 0 or prev_unescaped_space):
             break
+        prev_unescaped_space = ch.isspace()
         out.append(ch)
     end = len(out)
     while end > 0 and out[end - 1].isspace():
@@ -86,6 +83,8 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
     still means "this directory". A pattern with no slash matches that name in any directory.
     ``*`` does not cross ``/``. ``**`` between slashes does. A trailing ``/*`` does not match
     another directory level. A trailing ``/`` matches the directory and everything under it.
+    In ``[...]``, ``-`` between two characters is a range, a leading ``!`` or ``^`` negates, and
+    ``*`` and ``?`` are plain characters. A class never matches ``/``.
     """
     if not pattern:
         raise ValueError("empty CODEOWNERS pattern")
@@ -96,6 +95,7 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
     one_level = pattern.endswith("/*")
     body = pattern.strip("/")
     in_class = False
+    class_start = 0  # index of the class's first member: a `]` there is a plain character
     escaped = False
     chars = enumerate(body)
     for i, ch in chars:
@@ -105,6 +105,13 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
             continue
         if ch == "\\":
             escaped = True
+            continue
+        if in_class:
+            if ch == "]" and i > class_start:
+                in_class = False
+                regex += "]"
+            else:
+                regex += ch if ch == "-" else re.escape(ch)
             continue
         if ch == "*":
             doubled = i + 1 < len(body) and body[i + 1] == "*"
@@ -121,10 +128,11 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
             regex += "[^/]"
         elif ch == "[":
             in_class = True
-            regex += "["
-        elif ch == "]" and in_class:
-            in_class = False
-            regex += "]"
+            negated = body[i + 1 : i + 2] in ("!", "^")
+            if negated:
+                next(chars, None)
+            class_start = i + 2 if negated else i + 1
+            regex += "(?!/)[^" if negated else "(?!/)["
         else:
             regex += re.escape(ch)
     if escaped or in_class:
@@ -135,7 +143,10 @@ def pattern_regex(pattern: str) -> re.Pattern[str]:
         regex += r"\Z"
     else:
         regex += r"(?:\Z|/)"
-    return re.compile(regex)
+    try:
+        return re.compile(regex)
+    except re.error as exc:  # a range that runs backwards, `[z-a]`
+        raise ValueError(f"CODEOWNERS pattern cannot be read: {pattern}") from exc
 
 
 class _Rule:
@@ -225,6 +236,7 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
             except ValueError:
                 unreadable = True
     hits: list[tuple[str, int, str]] = []
+    reported_patterns: set[int] = set()  # CODEOWNERS lines already reported: several stubs can share one
     resolved_root = root.resolve()
     for rel, match in present:
         target = (resolved_root / rel).resolve()
@@ -234,7 +246,7 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
             stub = None
         stub_lines = stub[1] if stub else []
         if unreadable:
-            if _selected(rel, paths) and not _silenced(stub_lines, rule_id, 1):
+            if _selected(rel, paths) and not silenced(stub_lines, rule_id, 1):
                 hits.append((rel, 1, f"cannot read {CODEOWNERS}, so /{match} has no owner"))
             continue
         assert parsed is not None
@@ -242,7 +254,7 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
         if winner is not None and winner.owners:
             continue
         if winner is None:
-            if not _selected(rel, paths) or _silenced(stub_lines, rule_id, 1):
+            if not _selected(rel, paths) or silenced(stub_lines, rule_id, 1):
                 continue
             if owners_path.is_file():
                 detail = f"no pattern in {CODEOWNERS} matches /{match} with an owner"
@@ -254,8 +266,9 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
         detail = f"{winner.pattern!r} matches /{match} but names no owner (@user, @org/team, or an email)"
         if _selected(CODEOWNERS, paths):
             # Silencing the pattern line settles it. Don't also report the stub.
-            if not _silenced(owner_lines, rule_id, winner.line):
+            if winner.line not in reported_patterns and not silenced(owner_lines, rule_id, winner.line):
+                reported_patterns.add(winner.line)
                 hits.append((CODEOWNERS, winner.line, detail))
-        elif _selected(rel, paths) and not _silenced(stub_lines, rule_id, 1):
+        elif _selected(rel, paths) and not silenced(stub_lines, rule_id, 1):
             hits.append((rel, 1, detail))
     return hits

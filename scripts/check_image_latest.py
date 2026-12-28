@@ -13,6 +13,9 @@ The accepted form is the one argus-pkg-template#38 (and argus-echo#114, argus-he
 
 ``release-tag`` sets ``final`` with ``grep -Eqx 'v[0-9]+\\.[0-9]+\\.[0-9]+'``, so only a final
 ``vX.Y.Z`` is true. A cortex dispatch sets ``final=true`` because it already picked a final tag.
+``needs.release-tag.outputs.latest == 'true'`` passes too: argus-darkroom, argus-mask and argus-proof set it only for
+the newest final tag, so a patch to an older release doesn't move ``latest`` back. The check goes by the output's
+name in both forms and does not read how the job computes it.
 
 This check flags three cases on a ``type=raw,value=latest`` line:
 
@@ -39,8 +42,8 @@ import re
 import sys
 from pathlib import Path
 
-# The expression argus-pkg-template's release workflow enables, whitespace aside.
-_ACCEPTED = re.compile(r"^\$\{\{\s*needs\.release-tag\.outputs\.final\s*==\s*'true'\s*\}\}$")
+# The expression argus-pkg-template's release workflow enables, whitespace aside, or the stricter `latest`.
+_ACCEPTED = re.compile(r"^\$\{\{\s*needs\.release-tag\.outputs\.(?:final|latest)\s*==\s*'true'\s*\}\}$")
 _ON_KEY = re.compile(r"""^(['"]?)on\1\s*:(.*)$""")
 _INLINE_TAGS_KEY = re.compile(r"""[{,]\s*(['"]?)tags\1\s*:""")
 _TAGS_KEY = re.compile(r"^tags\s*:")
@@ -68,11 +71,22 @@ def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
             continue
         if before[-1] == "-" and i > len(before):
             prefix = before[:-1].rstrip()
-            if not prefix or (prefix[-1] == "-" and len(before) - 1 > len(prefix)):
+            if not prefix or (prefix.endswith("---") and (len(prefix) == 3 or prefix[-4].isspace())):
+                return True
+            if prefix[-1] == "-" and len(before) - 1 > len(prefix):
+                i = len(before) - 1
+                continue
+            if prefix[-1] in ":,[{":
+                if prefix[-1] == "," and not in_flow:
+                    return False
                 i = len(before) - 1
                 continue
             return False
-        return (before[-1] == "," and in_flow) or (before[-1] == ":" and i > len(before))
+        if before[-1] == ":":
+            # Without a space, `:` still ends a key inside a flow collection when the key is quoted or a bracket
+            # follows (`{"a":"b"}`, `{a:[b]}`). `{a:'b'}` is one plain scalar.
+            return i > len(before) or (in_flow and (s[i] in "[{" or before[:-1].endswith(('"', "'"))))
+        return before[-1] == "," and in_flow
 
 
 def _strip_comment(line: str) -> str:
@@ -295,7 +309,8 @@ def _raw_latest(line: str) -> dict[str, str] | None:
 
 
 def _inner(enable: str) -> str:
-    match = re.fullmatch(r"\$\{\{\s*(.*?)\s*\}\}", enable.strip(), re.DOTALL)
+    # One interpolation only: `${{ a }} && ${{ b }}` is not the expression `a }} && ${{ b`.
+    match = re.fullmatch(r"\$\{\{((?:(?!\}\}).)*)\}\}", enable.strip(), re.DOTALL)
     return match.group(1).strip() if match else enable.strip()
 
 
@@ -335,7 +350,8 @@ def _tag_name(attrs: dict[str, str]) -> str:
 
 
 def _judge(enable: str | None, on_tags: bool) -> str | None:
-    """``open``, ``dash`` or ``unsure`` when the line can move the tag, else None."""
+    """``open`` or ``unsure`` when the line can move the tag, ``dash`` for a dash-only guard on any
+    workflow (the known hole wherever it is written), else None."""
     if enable is None or enable == "":
         return "open" if on_tags else None
     if _accepted(enable):

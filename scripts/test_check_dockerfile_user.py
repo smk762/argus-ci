@@ -87,6 +87,30 @@ class FinalStage(unittest.TestCase):
         self.assertIsNone(final_user(text)[0])
         self.assertTrue(problems_text(text, "D"))
 
+    def test_a_useradd_uid_is_expanded_from_arg_and_env(self):
+        for name in ("useradd-uid-arg-0", "useradd-uid-arg-1000"):
+            text = (FIXTURES / f"{name}.Dockerfile").read_text(encoding="utf-8")
+            found = problems_text(text, name)
+            self.assertEqual(["created with uid 0" in p for p in found], [True] if name.endswith("-0") else [], found)
+
+        def check(run: str, args: str = "ARG APP_UID=0\n") -> list[str]:
+            return problems_text(f"FROM debian:12\n{args}{run}\nUSER app\n", "D")
+
+        self.assertTrue(check("RUN useradd --uid=${APP_UID} app"))
+        self.assertTrue(check("RUN useradd -u ${APP_UID:-1000} app"))
+        self.assertTrue(check('RUN ["sh", "-c", "useradd -u $APP_UID app"]'))
+        self.assertTrue(check("RUN useradd -u $APP_UID app", "ENV APP_UID=0\n"))
+        self.assertTrue(check("RUN useradd -u ${NOPE:-0} app"))
+        self.assertEqual(check("RUN APP_UID=1000; useradd -u $APP_UID app"), [])  # the shell's own value wins
+        self.assertEqual(check("RUN useradd -u $APP_UID app", "ARG APP_UID\n"), [])
+        # An ARG set after the RUN is not in its scope.
+        self.assertEqual(check("RUN useradd -u $APP_UID app\nARG APP_UID=0", "ARG APP_UID=1000\n"), [])
+
+    def test_a_username_given_as_a_variable_is_expanded(self):
+        text = "FROM debian:12\nARG APP=app\nRUN useradd -u 1000 \"$APP\"\nUSER $APP\n"
+        self.assertEqual(problems_text(text, "D"), [])
+        self.assertTrue(problems_text(text.replace("USER $APP", "USER other"), "D"))
+
     def test_uid_0_in_any_numeric_form_is_root(self):
         for user in ("00", "000", "+0", "-0", "-00", "-0:0", "00:1000"):
             self.assertTrue(runs_as_root(user), user)
@@ -413,6 +437,32 @@ class PastMistakes(unittest.TestCase):
         self.assertEqual(final_user(df)[0], "app")
         self.assertEqual(problems_text(df, "D"), [])
 
+    def test_every_default_form_is_read_as_docker_reads_it(self):
+        from check_dockerfile_user import _expand
+
+        unset, empty, full = {}, {"A": ""}, {"A": "app"}
+        for word, want in (("${A-x}", ("x", "", "app")), ("${A:-x}", ("x", "x", "app")),
+                           ("${A+x}", ("", "x", "x")), ("${A:+x}", ("", "", "x"))):
+            for scope, value in zip((unset, empty, full), want, strict=True):
+                with self.subTest(word=word, scope=scope):
+                    self.assertEqual(_expand(word, scope), (value, None))
+        self.assertEqual(_expand("${A?no user}", full), ("app", None))
+        self.assertEqual(_expand("${A?no user}", empty), ("", None))
+        self.assertEqual(_expand("${A?no user}", unset), ("", "A"))
+        self.assertEqual(_expand("${A:?no user}", empty), ("", "A"))
+        for user in ("${UID-0}", "${UID:+0}"):
+            with self.subTest(user=user):
+                text = f"FROM debian\n{'ARG UID=1000' if '+' in user else 'ARG UID'}\nUSER {user}\n"
+                self.assertIn("runs as root", " ".join(problems_text(text, "D")))
+        self.assertEqual(problems_text("FROM debian\nARG UID\nUSER ${UID-1000}\n", "D"), [])
+
+    def test_an_expansion_docker_does_not_have_is_not_a_user(self):
+        for user in ("${UID:=1000}", "${UID=1000}", "${UID%0}"):
+            with self.subTest(user=user):
+                found = problems_text(f"FROM debian\nARG UID=1000\nUSER {user}\n", "D")
+                self.assertEqual(len(found), 1)
+                self.assertIn(f"uses {user}, which has no default", found[0])
+
     def test_shell_form_sh_c_and_bracket_test_and_combined_o_flags(self):
         from check_dockerfile_user import _shell_c_script, created_users
 
@@ -433,6 +483,11 @@ class PastMistakes(unittest.TestCase):
         )
         self.assertEqual(final_user(df)[0], None)
         self.assertTrue(problems_text(df, "D"))
+
+
+    def test_code_honours_backslash_escapes_before_quotes(self):
+        import check_dockerfile_user
+        self.assertEqual(check_dockerfile_user._code(r'USER app \" # trailing'), r'USER app \"')
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@
   "cortex-private-import",
   "cortex-read-copy",
   "cortex-util-copy",
+  "credential-plain-http",
   "data-path-join",
   "dockerfile-user-copy",
   "entrypoints-on-top",

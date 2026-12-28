@@ -458,6 +458,19 @@ It leaves alone:
 
 A helper in another module is not followed. Silence one line with `# nosemgrep: inter-path-join <reason>`.
 
+### Credentials over plain HTTP
+
+**`credential-plain-http`** (argus-ci#164, class `secret_exposure`, a guard) reports a credential header
+(`Authorization`, `X-API-Token`, `X-API-Key`, `Cookie`, ...) written by hand on a request whose URL nothing in the file
+judges, since a plain `http://` URL sends the token in the clear. For a suite peer use
+`argus_cortex.peers.peer_auth_headers(name, url)`; otherwise send the header only when
+`argus_cortex.net.plaintext_credential_host(url)` is `None`.
+
+It leaves alone a literal `https://` or loopback URL, a function that makes that check itself or through a helper in the
+same file, test files and `scripts/`. A check made in another file (a settings validator) isn't seen: put
+`# nosemgrep: credential-plain-http <reason>` on the header's line. Logged, stored or default secrets, credentials in a
+URL or body, and headers kept across a redirect are not covered.
+
 ### Reads with no size cap
 
 **`unbounded-read`** (ai-code-auditor#771, class `unbounded_resource`, a guard) reports outside data read whole into

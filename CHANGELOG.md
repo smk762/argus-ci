@@ -19,6 +19,9 @@ the Release page does not resolve relative ones.
 
 ### Added
 
+- Suite rule `credential-plain-http` reports a credential header written by hand on a request whose URL may be plain
+  `http://`. A caller can see new hits: they may enter its baseline once
+  ([#164](https://github.com/smk762/argus-ci/issues/164)).
 - `python-ci.yml`: optional input `base-import` installs the package with no extras and imports the modules you list, so
   an optional dependency that isn't imported lazily fails. Empty, the default, skips the job
   ([#237](https://github.com/smk762/argus-ci/issues/237)).

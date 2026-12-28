@@ -84,13 +84,39 @@ def problems(paths: list[str], workflows: dict[str, str], releases: list[tuple[s
     return out
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        parsed = urllib.parse.urlsplit(target)
+        if parsed.scheme != "https":
+            raise ValueError(f"redirect target {target} is not https")
+        redirected = super().redirect_request(req, fp, code, msg, headers, target)
+        if redirected is not None and parsed.netloc.lower() != "api.github.com":
+            redirected.remove_header("Authorization")
+        return redirected
+
+
+def _https_opener() -> urllib.request.OpenerDirector:
+    opener = urllib.request.OpenerDirector()
+    for handler in (
+        urllib.request.HTTPSHandler(),
+        _SafeRedirectHandler(),
+        urllib.request.HTTPErrorProcessor(),
+        urllib.request.HTTPDefaultErrorHandler(),
+        urllib.request.UnknownHandler(),
+    ):
+        opener.add_handler(handler)
+    return opener
+
+
 def _fetch(url: str) -> bytes:
-    headers = {"User-Agent": "argus-ci-fleet-check", "Accept": "application/vnd.github.raw+json"}
-    if url.startswith("https://api.github.com/") and (token := os.environ.get("GH_TOKEN")):
-        headers["Authorization"] = f"Bearer {token}"
-    if not url.startswith("https://"):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https":
         raise ValueError(f"{url} is not https")
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=TIMEOUT) as reply:
+    headers = {"User-Agent": "argus-ci-fleet-check", "Accept": "application/vnd.github.raw+json"}
+    if parsed.netloc.lower() == "api.github.com" and (token := os.environ.get("GH_TOKEN")):
+        headers["Authorization"] = f"Bearer {token}"
+    with _https_opener().open(urllib.request.Request(url, headers=headers), timeout=TIMEOUT) as reply:
         data = reply.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise ValueError(f"{url} is over {MAX_BYTES} bytes")

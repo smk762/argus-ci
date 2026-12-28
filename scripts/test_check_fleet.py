@@ -75,6 +75,54 @@ class Fleet(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("::error::Not checked, this token can't read: argus-a, b", out)
 
+    def test_fetch_rejects_non_https_redirect_and_strips_auth_off_api_host(self):
+        import email.message
+        import urllib.request
+        import urllib.response
+
+        seen: list[urllib.request.Request] = []
+
+        def make_resp(url: str, status: int, location: str | None = None, body: bytes = b"ok"):
+            hdrs = email.message.Message()
+            if location is not None:
+                hdrs["Location"] = location
+            resp = urllib.response.addinfourl(io.BytesIO(body), hdrs, url, code=status)
+            resp.msg = "Found" if status == 302 else "OK"
+            return resp
+
+        def fake_https_open(_self, req):
+            seen.append(req)
+            if req.full_url == "https://api.github.com/downgrade":
+                return make_resp(req.full_url, 302, "http://evil.example/payload")
+            if req.full_url == "https://api.github.com/cross-host":
+                return make_resp(req.full_url, 302, "https://objects.githubusercontent.com/blob")
+            return make_resp(req.full_url, 200, body=b"payload")
+
+        def fake_http_open(_self, req):
+            seen.append(req)
+            return make_resp(req.full_url, 200, body=b"plaintext")
+
+        with (
+            mock.patch.dict("os.environ", {"GH_TOKEN": "secret-token"}),
+            mock.patch.object(urllib.request.HTTPSHandler, "https_open", fake_https_open),
+            mock.patch.object(urllib.request.HTTPHandler, "http_open", fake_http_open),
+        ):
+            with self.assertRaisesRegex(ValueError, "not https"):
+                check_fleet._fetch("https://api.github.com/downgrade")
+
+            seen.clear()
+            data = check_fleet._fetch("https://api.github.com/cross-host")
+            self.assertEqual(data, b"payload")
+            self.assertEqual(len(seen), 2)
+            self.assertEqual(seen[0].get_header("Authorization"), "Bearer secret-token")
+            self.assertFalse(seen[1].has_header("Authorization"))
+
+    def test_fetch_rejects_non_https_url(self):
+        with self.assertRaisesRegex(ValueError, "not https"):
+            check_fleet._fetch("file:///etc/passwd")
+        with self.assertRaisesRegex(ValueError, "not https"):
+            check_fleet._fetch("http://api.github.com/repos/smk762/argus-a")
+
 
 if __name__ == "__main__":
     unittest.main()

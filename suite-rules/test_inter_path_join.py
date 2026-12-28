@@ -1415,6 +1415,48 @@ class OracleTest(unittest.TestCase):
         )
         self.assertEqual(ipj.analyze_source(safe), [])
 
+    def test_resolver_helper_invalidates_rebound_parameter(self):
+        rebound = (
+            "def fake_resolver(p):\n"
+            "    p = load()\n"
+            "    return p.resolve()\n"
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    r = fake_resolver(p)\n"
+            "    if not r.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(rebound))
+        branch_rebound = (
+            "def maybe_fake(p, cond):\n"
+            "    if cond:\n"
+            "        p = load()\n"
+            "    return p.resolve()\n"
+            "def f(root, name, cond):\n"
+            "    p = root / name\n"
+            "    r = maybe_fake(p, cond)\n"
+            "    if not r.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(branch_rebound))
+        deep_chain = (
+            "def deep_resolver(p):\n"
+            "    a = p\n"
+            "    b = a\n"
+            "    c = b\n"
+            "    d = c\n"
+            "    return d.resolve()\n"
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    r = deep_resolver(p)\n"
+            "    if not r.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertEqual(ipj.analyze_source(deep_chain), [])
+
 
 if __name__ == "__main__":
     unittest.main()

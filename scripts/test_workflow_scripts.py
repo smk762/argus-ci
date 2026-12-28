@@ -526,8 +526,27 @@ class BombadilViolatedStep(unittest.TestCase):
                 Path(tmp, "bombadil-output/trace.jsonl").write_text(trace, encoding="utf-8")
             out = Path(tmp, "out")
             env = {**os.environ, "RUNNER_TEMP": tmp, "GITHUB_WORKSPACE": tmp, "GITHUB_OUTPUT": str(out)}
-            r = subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True, text=True)  # `run:`'s default
+            r = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                env=env,
+                capture_output=True,
+                text=True,
+            )  # GitHub's default bash shell: bash --noprofile --norc -eo pipefail {0}
             return r.returncode, out.read_text(encoding="utf-8") if out.exists() else ""
+
+    def test_violated_uses_github_default_bash_flags(self):
+        from unittest import mock
+
+        seen: list[list[str]] = []
+
+        def fake_run(argv, **kwargs):
+            seen.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(subprocess, "run", fake_run):
+            self.violated("")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][:6], ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c"])
 
     # GitHub's runner has jq, and must run this; a sandbox without it can't.
     @unittest.skipUnless(shutil.which("jq") or os.environ.get("GITHUB_ACTIONS"), "needs jq")
@@ -541,6 +560,7 @@ class BombadilViolatedStep(unittest.TestCase):
             with self.subTest(trace=trace):
                 rc, out = self.violated(trace)
                 self.assertEqual((rc, out), (1, ""))
+
 
 
 if __name__ == "__main__":

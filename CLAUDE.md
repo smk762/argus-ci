@@ -47,6 +47,7 @@ Rows a check enforces (workflow inputs, hygiene, pins, suite rules, ADRs, branch
 - `.github/actions/indexnow/`: a composite action (not a workflow) that sends a static site's pages to IndexNow after a deploy. Its inputs are a public API like the workflows', but `check_workflows.py` doesn't check them: keep new inputs optional by hand.
 - `suite-rules/`: the catalogue (`catalogue.toml`), semgrep rules, fixtures, and `check.py`.
 - `scripts/check_workflows.py`: the hygiene and input-compatibility check.
+- `fleet-check.yml`, `scripts/check_fleet.py`: weekly, every repo on the suite map calls the suite checks at a recent release.
 - `docs/adr/`: argus-ci's own decisions (MADR, argus-cortex ADR-0001). Check it before changing something that looks deliberate.
 - `.github/workflows/branch-rules.yml`: PR base, main's tree, main-only ancestry (`branch-rules-self-test.yml`).
 
@@ -75,17 +76,18 @@ Rows a check enforces (workflow inputs, hygiene, pins, suite rules, ADRs, branch
 
 ## Releasing
 
-Every user-facing PR adds a line under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md). Before tagging, rename that section to
+Every user-facing PR adds a line under `[Unreleased]` in [CHANGELOG.md](CHANGELOG.md) (`self-check.yml` `release-notes`; `no-changelog: <reason>` in the PR body opts out). Before tagging, rename that section to
 `[1.MINOR.PATCH] - YYYY-MM-DD` on `dev`: the tag's GitHub Release takes its notes from it, and a tag can't be fixed afterwards.
 
 A backward-compatible release tags `v1.MINOR.PATCH` with `git bolt tag` (signed, [ADR-0013](docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md);
 immutable, what Dependabot bumps consumers' SHA pins to). The old moving `v1` tag is retired: never move or delete it ([ADR-0014](docs/adr/0014-retire-the-moving-v1-tag.md)). Dry-run
-it from one consumer's branch first. A breaking change cuts `v2.0.0`. `dev` stays compatible with the latest release, `BASE` in `self-check.yml`: raise it to the new tag in the first PR after each release, or an input that release added can be removed unnoticed. A deliberate break changes `BASE` to the new major in the same PR.
+it from one consumer's branch first. A breaking change cuts `v2.0.0`. `dev` stays compatible with the latest release, `BASE` in `self-check.yml`: raise it to the new tag in the first PR after each release (`release-notes` fails until then). A deliberate break changes `BASE` to the new major in the same PR.
 
 ## Gotchas
 
 - `post-test` runs arbitrary caller-supplied shell in the test env. That's by design: keep it opt-in and empty by default.
 - `uv run --no-sync` everywhere: the editable install already happened, and `--no-sync` stops uv re-resolving.
+- `_ref`, `_opens_scalar` and `_strip_comment` are copied on purpose: each reusable workflow sparse-checks-out one script, and the YAML readers differ in the forms they accept. `suite-rules/` is checked out whole, so it shares modules (`silence.py`).
 - New secrets must be `required: false` (fork PRs get none) and documented in the README.
 
 ## Branches

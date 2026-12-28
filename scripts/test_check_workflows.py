@@ -126,6 +126,26 @@ class Hygiene(unittest.TestCase):
         self.assertEqual(main(["--pins", str(after)]), 0)
 
 
+class ScriptRefs(unittest.TestCase):
+    """A checkout of argus-ci's scripts is at the called commit, and falls back to nothing (ADR-0015)."""
+
+    def found(self, ref: str) -> list[str]:
+        step = {"uses": "actions/checkout@" + "a" * 40, "with": {"repository": "smk762/argus-ci", "ref": ref}}
+        return check_workflows.loose_script_refs("w.yml", {"jobs": {"j": {"steps": [step]}}})
+
+    def test_only_the_failing_fallback_passes(self):
+        good = "job.workflow_sha || 'job.workflow_sha-is-empty' }}"
+        self.assertEqual(self.found("${{ " + good), [])
+        self.assertEqual(self.found("${{ inputs.rules-ref || " + good), [])
+        for ref in ("${{ job.workflow_sha || 'v1' }}", "${{ job.workflow_sha }}", "v1", "", "dev"):
+            self.assertEqual(len(self.found(ref)), 1, ref)
+
+    def test_this_repos_workflows_pass(self):
+        root = Path(__file__).resolve().parent.parent / ".github/workflows"
+        docs = [yaml.safe_load(p.read_text(encoding="utf-8")) for p in root.glob("*.yml")]
+        self.assertEqual([m for d in docs for m in check_workflows.loose_script_refs("w", d)], [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

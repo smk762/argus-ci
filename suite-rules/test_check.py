@@ -18,6 +18,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check  # noqa: E402
 
 
+ALL_RULES = sorted(r.id for r in check.load_rules()[0])
+
+
 def hit(rule="r", path="a.py", line=1, text="x = 1"):
     return check.Hit(rule, path, line, text)
 
@@ -90,8 +93,8 @@ class Baseline(unittest.TestCase):
         self.assertEqual(check.compare([], base, base, known, frozenset({"r"}), frozenset({"r"}))["dropped"], [])
         self.assertEqual(check.compare([], base, base, known, known | {"new-rule"})["dropped"], [])
 
-    def _check(self, head: dict | None, base: dict) -> tuple[int, str]:
-        """`check` on a repo with no hits, its baseline *head* (None: no file) and the base branch's *base*."""
+    def _check(self, head: dict | None, base: dict, *paths: str, found: tuple[dict, ...] = ()) -> tuple[int, str]:
+        """`check` on a repo with the hits *found*, its baseline *head* (None: no file) and the base branch's *base*."""
         with tempfile.TemporaryDirectory() as d:
             root = Path(d) / "repo"
             root.mkdir()
@@ -100,27 +103,44 @@ class Baseline(unittest.TestCase):
             base_file = Path(d) / "base.json"
             base_file.write_text(json.dumps({"version": 1, "tools": {}, **base}))
             out = io.StringIO()
-            with mock.patch.object(check, "scan", lambda *a, **kw: []), redirect_stdout(out):
-                code = check.main(["check", "--root", str(root), "--base-baseline", str(base_file)])
+            seen = [hit(rule=e["rule"], path=e["path"], text=e["text"]) for e in found]
+            with mock.patch.object(check, "scan", lambda *a, **kw: seen), redirect_stdout(out):
+                code = check.main(["check", "--root", str(root), "--base-baseline", str(base_file), *paths])
             return code, out.getvalue()
 
     def test_check_lets_a_new_rule_into_the_baseline_and_then_ratchets_it(self):
         entry = {"rule": "service-peer-label", "path": "compose.yaml", "text": "db:", "count": 1}
         old = sorted(check.RULES_BEFORE_RECORDING)
-        head = {"rules": [*old, "service-peer-label"], "entries": [entry]}
-        self.assertEqual(self._check(head, {"entries": []})[0], 0)  # the base predates the rule
+        head = {"rules": ALL_RULES, "entries": [entry]}
+        self.assertEqual(self._check(head, {"entries": []}, found=(entry,))[0], 0)  # the base predates the rule
         code, out = self._check(head, {"rules": [*old, "service-peer-label"], "entries": []})
         self.assertEqual(code, 1)
         self.assertIn("grew", out)
 
-    def test_a_stale_entry_passes_check(self):
-        # A rule narrowed in argus-ci (data-path-join skipping scripts/) leaves a consumer's baselined hit unmatched.
-        # That is a hit fixed, reported but not failed, so the bump needs no baseline PR in every repo.
+    def test_a_stale_entry_fails_a_whole_repo_check(self):
         entry = {"rule": "data-path-join", "path": "scripts/a.py", "text": "x", "count": 1}
-        rules = sorted(check.RULES_BEFORE_RECORDING | {"data-path-join"})
-        code, out = self._check({"rules": rules, "entries": [entry]}, {"rules": rules, "entries": [entry]})
-        self.assertEqual(code, 0)
-        self.assertIn("1 baselined hit(s) are fixed", out)
+        baseline = {"rules": ALL_RULES, "entries": [entry]}
+        code, out = self._check(baseline, baseline)
+        self.assertEqual(code, 1)
+        self.assertIn("1 baselined hit(s) are fixed or gone", out)
+        # A scan of part of the repo doesn't see the rest.
+        self.assertEqual(self._check(baseline, baseline, "src")[0], 0)
+        self.assertEqual(self._check({"rules": ALL_RULES, "entries": []}, baseline)[0], 0)
+
+    def test_a_baseline_must_record_the_whole_catalogue(self):
+        for known in ({}, {"rules": ALL_RULES[1:]}):  # written before rules were recorded, or before the newest rule
+            code, out = self._check({**known, "entries": []}, {"entries": []})
+            self.assertEqual(code, 1)
+            self.assertIn("does not record", out)
+            self.assertIn(ALL_RULES[0], out)
+        self.assertEqual(self._check({"rules": ALL_RULES, "entries": []}, {"entries": []})[0], 0)
+
+    def test_a_repo_with_no_baseline_is_warned(self):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(check, "scan", lambda *a, **kw: []):
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(check.main(["check", "--root", d]), 0)
+        self.assertIn("::warning::No .suite-rules-baseline.json", out.getvalue())
 
     def test_check_refuses_a_hand_added_entry_for_a_rule_the_baseline_does_not_record(self):
         # An old baseline with no `rules` list, never regenerated: hand-added entries for a newer rule
@@ -137,8 +157,8 @@ class Baseline(unittest.TestCase):
             self.assertEqual(code, 1, head)
             self.assertIn("no longer records", out)
         self.assertEqual(self._check({"rules": every, "entries": []}, {"rules": every, "entries": []})[0], 0)
-        # An old baseline on both sides knows the same rules: nothing was dropped.
-        self.assertEqual(self._check({"entries": []}, {"entries": []})[0], 0)
+        # An old baseline on both sides knows the same rules: nothing was dropped. (It fails for what it never recorded.)
+        self.assertNotIn("no longer records", self._check({"entries": []}, {"entries": []})[1])
         # A rule that is no longer in the catalogue goes when the baseline is regenerated.
         self.assertEqual(self._check({"rules": every, "entries": []}, {"rules": [*every, "retired"], "entries": []})[0], 0)
 
@@ -1231,7 +1251,7 @@ class PathAndTimeout(unittest.TestCase):
         self.assertEqual(run_mock.call_args.kwargs.get("timeout"), check.TOOL_TIMEOUT)
 
     def test_fixtures_refuses_rule_id_escaping_fixtures_root(self):
-        for bad_id in ("../escape", "/tmp/evil"):
+        for bad_id in ("../escape", "/tmp/evil"):  # noqa: S108 a rule id, never opened
             rule = check.Rule(
                 id=bad_id, cls="test", tool="ruff", severity="MEDIUM", message="desc", codes=("E",), kind="guard"
             )

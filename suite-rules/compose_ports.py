@@ -24,6 +24,8 @@ import os
 import re
 from pathlib import Path, PurePosixPath
 
+from silence import silenced
+
 try:
     import yaml
 except ImportError:  # the workflow installs the catalogue pin; a missing install must fail the run
@@ -460,15 +462,6 @@ def _problems(service: dict) -> list[tuple[int, str, int]]:
     return out
 
 
-def _silence(rule_id: str) -> re.Pattern[str]:
-    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}(?![\w.-])")
-
-
-def _silenced(lines: list[str], rule_id: str, *numbers: int) -> bool:
-    rx = _silence(rule_id)
-    return any(isinstance(n, int) and 1 <= n <= len(lines) and rx.search(lines[n - 1]) for n in numbers)
-
-
 def _consider(rel: str, exclude: tuple[str, ...]) -> bool:
     parts = PurePosixPath(rel).parts
     if any(part in exclude or part == ".github" for part in parts):
@@ -555,17 +548,17 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
             continue
         if not isinstance(value, dict):
             line = _line_of(value, _line_of(skey))
-            if not _silenced(lines, rule_id, line):
+            if not silenced(lines, rule_id, line):
                 hits.append((rel, line, "services is not a mapping, so published ports were not read"))
             continue
         for name, body in value.items():
             svc_line = _line_of(name, _line_of(value))
             if not isinstance(body, dict):
-                if not _silenced(lines, rule_id, svc_line):
+                if not silenced(lines, rule_id, svc_line):
                     hits.append((rel, svc_line, f"{name}: service is not a mapping"))
                 continue
             for line, reason, ports_line in _problems(body):
-                if _silenced(lines, rule_id, line, svc_line, ports_line):
+                if silenced(lines, rule_id, line, svc_line, ports_line):
                     continue
                 hits.append((rel, line, f"{name}: {reason}"))
     return hits

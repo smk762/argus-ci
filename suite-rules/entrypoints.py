@@ -33,21 +33,13 @@ import ast
 import configparser
 import os
 import posixpath
-import re
 from pathlib import Path, PurePosixPath
+
+from silence import silenced
 
 ENTRY_NAMES = ("cli", "server", "__main__")
 CONTRACT = "importlinter:contract:entrypoints-on-top"
 _SKIP = {"__pycache__", ".git"}
-
-
-def _silence(rule_id: str) -> re.Pattern[str]:
-    return re.compile(rf"#\s*(?:nosemgrep|noqa):\s*{re.escape(rule_id)}(?![\w.-])")
-
-
-def _silenced(lines: list[str], rule_id: str, *numbers: int) -> bool:
-    rx = _silence(rule_id)
-    return any(isinstance(n, int) and 1 <= n <= len(lines) and rx.search(lines[n - 1]) for n in numbers)
 
 
 def _selected(rel: str, paths: list[str]) -> bool:
@@ -470,7 +462,7 @@ def _import_hits(pkg: Package, root: Path, exclude: tuple[str, ...], ignores: li
                     continue
                 by_line.setdefault(node.lineno, target)
             for line, target in sorted(by_line.items()):
-                if _silenced(lines, rule_id, line):
+                if silenced(lines, rule_id, line):
                     continue
                 hits.append((repo_rel, line, f"{importer} imports {target}; a library module cannot import an entry point"))
     return hits
@@ -586,7 +578,7 @@ def _broken_config(root: Path, paths: list[str], rule_id: str) -> list[tuple[str
         return []
     text = _read(root / rel) or ""
     lines = text.splitlines()
-    if _silenced(lines, rule_id, 1):
+    if silenced(lines, rule_id, 1):
         return []
     return [(rel, 1, "cannot read .importlinter, so the entry-point contract was not checked")]
 
@@ -599,7 +591,7 @@ def _add_contract_hit(hits: list[tuple[str, int, str]], root: Path, config_path:
         line = _contract_line(config_text)
         lines = config_text.splitlines()
         # A comment on the section line's predecessor silences a contract a repo cannot yet fix.
-        if _silenced(lines, rule_id, line) or _silenced(lines, rule_id, line - 1):
+        if silenced(lines, rule_id, line) or silenced(lines, rule_id, line - 1):
             return
     else:
         entry = pkg.entry_file()
@@ -608,7 +600,7 @@ def _add_contract_hit(hits: list[tuple[str, int, str]], root: Path, config_path:
         rel = entry.relative_to(root).as_posix()
         line = 1
         text = _read(entry) or ""
-        if _silenced(text.splitlines(), rule_id, 1):
+        if silenced(text.splitlines(), rule_id, 1):
             return
     if _selected(rel, paths):
         hits.append((rel, line, detail))

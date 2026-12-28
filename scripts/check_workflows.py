@@ -8,7 +8,8 @@ a composite action, holds a `${{ }}` expression: the value is spliced into the s
 `github` field reaches it through `env:` and is read as "$VAR". In every workflow and composite action, a third-party `uses:` names a full commit SHA (Dependabot bumps it): a tag can be repointed under every
 consumer at once. A local (`./`) action is exempt. A `docker://` ref is not a git SHA; it has to end in
 `@sha256:<64 hex>` (ai-code-auditor scripts/check_pinned_refs.py). `smk762/argus-ci/` may also be on a
-major tag, though `v1` is retired (ADR-0014).
+major tag, though `v1` is retired (ADR-0014). A checkout of argus-ci's own scripts is at the called commit and falls
+back to nothing (ADR-0015).
 
 `--pins [ROOT|FILE]` runs that pin check on a consumer checkout (suite-check does). It does not compare
 workflow inputs with a base tag; that half stays this repo's self-check.
@@ -156,6 +157,7 @@ def templated_runs(name: str, doc: object) -> list[str]:
 _SHA = re.compile(r"@[0-9a-f]{40}$")
 _DIGEST = re.compile(r"@sha256:[0-9a-f]{64}$")
 _ARGUS_CI_TAG = re.compile(r"@v[1-9]\d*$")
+NO_SHA = "job.workflow_sha-is-empty"  # no such ref: the checkout fails and its error says why
 _RELEASE_TAG = re.compile(r"v[1-9]\d*(?:\.\d+\.\d+)?")
 
 
@@ -187,6 +189,26 @@ def unpinned(name: str, doc: object) -> list[str]:
     if isinstance(runs, dict):
         refs += [step.get("uses") for step in runs.get("steps") or [] if isinstance(step, dict)]
     return [f"{name}: {why}" for ref in refs if isinstance(ref, str) and (why := _movable(ref))]
+
+
+def loose_script_refs(name: str, doc: object) -> list[str]:
+    """Every checkout of argus-ci whose `ref:` is not the called commit, or falls back to a tag or branch.
+
+    An empty `ref:` checks out argus-ci's default branch, so the fallback has to name a ref that can't exist
+    (ADR-0015).
+    """
+    if not isinstance(doc, dict):
+        return []
+    out = []
+    for step in _steps(doc):
+        given = step.get("with") or {}
+        if not str(step.get("uses", "")).startswith("actions/checkout@") or given.get("repository") != "smk762/argus-ci":
+            continue
+        ref = str(given.get("ref") or "")
+        if not re.search(rf"job\.workflow_sha \|\| '{re.escape(NO_SHA)}' \}}\}}$", ref):
+            out.append(f"{name}: a checkout of smk762/argus-ci has ref `{ref}`; end it with "
+                       f"`job.workflow_sha || '{NO_SHA}' }}}}`, so an empty SHA fails instead of running other code")
+    return out
 
 
 def pin_files(root: Path) -> list[Path]:
@@ -260,6 +282,7 @@ def main(argv: list[str]) -> int:
         for path in sorted(WORKFLOWS.glob("*.y*ml")):
             doc = _load_yaml(path.read_text(encoding="utf-8"), path.name)
             errors += hygiene(path.name, doc) + unpinned(path.name, doc) + templated_runs(path.name, doc)
+            errors += loose_script_refs(path.name, doc)
         for path in sorted(Path(".github/actions").glob("**/action.y*ml")):
             doc = _load_yaml(path.read_text(encoding="utf-8"), path.as_posix())
             errors += unpinned(path.as_posix(), doc) + templated_runs(path.as_posix(), doc)

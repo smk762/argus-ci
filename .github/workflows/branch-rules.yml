@@ -36,7 +36,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          ref: ${{ job.workflow_sha || 'job.workflow_sha-is-empty' }} # the commit this workflow was called at
           path: .argus-ci
           sparse-checkout: branch-rules/check.py
           sparse-checkout-cone-mode: false
@@ -73,7 +73,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          ref: ${{ job.workflow_sha || 'job.workflow_sha-is-empty' }} # the commit this workflow was called at
           path: .argus-ci
           sparse-checkout: branch-rules/check.py
           sparse-checkout-cone-mode: false
@@ -108,7 +108,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          ref: ${{ job.workflow_sha || 'job.workflow_sha-is-empty' }} # the commit this workflow was called at
           path: .argus-ci
           sparse-checkout: branch-rules/check.py
           sparse-checkout-cone-mode: false

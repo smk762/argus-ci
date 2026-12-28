@@ -52,6 +52,7 @@ jobs:
 | `typecheck-paths` | `src/`               | Paths mypy checks. The repo's own mypy config (`[tool.mypy]`, `mypy.ini`) applies. |
 | `cov-fail-under`  | `0`                  | Fail the tests below this total coverage percent (pytest-cov, over `src/` when it exists). `0` is off. |
 | `test-workers`    | `0`                  | Run pytest in this many processes (pytest-xdist). `0` is one process. See below. |
+| `base-import`     | `""`                 | Modules to import after an install with no extras, e.g. `argus_curator argus_curator.cli`. See below. |
 
 ### Type check and coverage floor
 
@@ -77,6 +78,13 @@ the repo's own pytest-xdist when its extras bring one, else a pinned one. Suites
 times sooner; one of a few seconds gains nothing. Before turning it on, run `pytest -n 4` and compare the passed and
 skipped counts with a plain run: a test that shares a port, a fixed path or a name that changes between runs fails.
 
+### Optional dependencies stay optional
+
+`base-import: "argus_curator argus_curator.cli"` installs the package with no extras, on the first of
+`python-versions`, and imports each module in a process of its own. It fails when one needs an optional dependency at
+import time, which the test job can't see because it installs the extras. List what has to work in a plain install: the
+package, and its CLI module if the CLI isn't behind an extra.
+
 ## `suite-check.yml`
 
 Keeps a repo on the [suite map](https://github.com/smk762/argus-cortex/blob/dev/SUITE.md) that agents
@@ -99,6 +107,8 @@ jobs:
 ```
 
 Inputs: `repo-name` (default: the repository's name), `suite-url` (default: cortex `dev`).
+
+An action not pinned to a commit SHA fails the job, and so does a Dependabot entry with no `cooldown:`.
 
 ### Images do not run as root
 
@@ -211,7 +221,7 @@ on:
 jobs:
   docs:
     # it gets a secret, so pin it (Versioning)
-    uses: smk762/argus-ci/.github/workflows/docs-check.yml@<sha> # v1.4.0
+    uses: smk762/argus-ci/.github/workflows/docs-check.yml@<sha> # v1.5.1
     with:
       cli-module: argus_curator.cli   # omit for a package without a CLI
       cli-name: argus-curator
@@ -305,8 +315,8 @@ RUFF="uvx ruff@0.15.16" SEMGREP="uvx --from semgrep==1.188.0 semgrep" \
 ```
 
 To silence one hit for a reason, add `# noqa: <code>` (ruff rules) or `# nosemgrep: <rule-id>`
-on that line, with the reason in the comment. When you fix baselined hits, run `baseline` again so
-the file shrinks.
+on that line, with the reason in the comment. When you fix baselined hits, run `baseline` again: the
+check fails until the file drops them.
 
 When the catalogue gains a rule, a repo with existing hits regenerates its baseline in a pull request.
 The baseline records the rules it was written with, so a rule the base branch's baseline has never
@@ -314,6 +324,12 @@ seen may enter with its hits once. After that it only shrinks, like the rest. Wr
 `check.py baseline`, not by hand: the check fails when a baseline takes a new rule's hits without
 recording the rule, or stops recording a rule that the base branch's baseline records (so keep the
 file even when it is empty).
+
+The committed baseline has to match the release you pin
+([ADR-0016](docs/adr/0016-a-baseline-matches-its-catalogue-and-its-scan.md)): the check fails when it doesn't record
+every rule in the catalogue, or still holds a hit that is fixed. So a pull request that bumps argus-ci past a new rule
+regenerates the baseline too. A repo with no baseline file passes with a warning. Commit one even with no hits:
+without it, the pull request that first adds one can add any.
 
 ### The service directory rules
 
@@ -489,7 +505,7 @@ read it.
 
 | Input | Default | Meaning |
 |---|---|---|
-| `rules-ref` | `job.workflow_sha` (fallback `v1`) | argus-ci ref the catalogue is read from; defaults to the commit the reusable workflow was called at. |
+| `rules-ref` | `job.workflow_sha` | argus-ci ref the catalogue is read from; defaults to the commit the reusable workflow was called at. |
 | `paths` | `.` | Space-separated paths to scan. |
 
 Tool versions are pinned in the catalogue (`[tools]`). *Convention* rules enforce a code shape; the
@@ -520,6 +536,21 @@ auditor doesn't count their hits as findings:
   has none, make it public there rather than copying it. A public name under a private alias
   (`render_schema as _render_schema`) and dunders (`__version__`) are fine. It doesn't see an attribute read off an
   imported module. Its own rule, so its hits may enter a baseline once.
+- `cortex-read-copy`: no local copy of a reader cortex ships: a timestamp parser (`argus_cortex.parse_iso`) or a JSON
+  Lines reader (`read_jsonl`, or `jsonl_rows` for text in hand). It needs both the name (`_parse_ts`, `read_jsonl`,
+  ...) and the body, so a call to cortex, and a parser of something other than a date, are left alone. One that differs
+  on purpose, such as raising on a bad value, stays with `# nosemgrep: cortex-read-copy <reason>` on its `def` line.
+  One-line calls (`datetime.now(UTC).isoformat()`, `hashlib.sha256(x).hexdigest()`) are not reported.
+- `jsonl-splitlines`: JSON Lines text isn't split with `splitlines()`, which also breaks at U+2028, U+2029 and U+0085.
+  `json.dumps(..., ensure_ascii=False)` writes those as they are, so the record is cut in two. Use `read_jsonl`,
+  `jsonl_rows` or `split("\n")`. It fires only where the same loop or comprehension parses the line, and not on
+  `read_bytes().splitlines()`, which breaks at `\n` and `\r` alone.
+- `inline-atomic-write`: no temporary file written with `write_text` or `write_bytes` and then renamed over its target;
+  use `argus_cortex.fs.write_atomic`. A file another program or library wrote (ffmpeg, an image encoder) is left alone.
+- `http-middleware`: no `BaseHTTPMiddleware` or `@app.middleware("http")`, which buffer streamed bodies. Use
+  `argus_cortex.server`'s `WriteGuard`, `HostGuard` or `BodyCap`, or a plain ASGI middleware.
+- `insightface-import`: InsightFace is imported only by the server that wraps it, argus-retina's faces server, which
+  waives its import. Everything else calls `POST /faces`.
 - `dockerfile-user-copy`: no test file reimplements the Dockerfile `USER` / `useradd` parser
   (`tests/`, `test_*.py`, `*_test.py`, `*.test.ts`). The shared check is
   `scripts/check_dockerfile_user.py` (the suite-check `dockerfile-user` job). A check of a uid,
@@ -658,7 +689,7 @@ jobs:
     steps:
       - id: plan
         # it gets the deploy token (Versioning)
-        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.4.0
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.5.1
         with:
           step: check
           prod-from: tag
@@ -670,7 +701,7 @@ jobs:
       # ... the repo's own build, each step `if: steps.plan.outputs.go == 'true'` ...
       - if: steps.plan.outputs.go == 'true'
         # it gets the deploy token (Versioning)
-        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.4.0
+        uses: smk762/argus-ci/.github/actions/pages-deploy@<sha> # v1.5.1
         with:
           step: deploy
           environment: ${{ steps.plan.outputs.environment }}
@@ -691,12 +722,12 @@ Sends a static site's pages to [IndexNow](https://www.indexnow.org/) (Bing, Yand
 deploy, so they are crawled without waiting for a sitemap read. Call it twice in the deploy job, gated like the upload:
 
 ```yaml
-      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.4.0
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.5.1
         with: { step: key, dir: web/out }           # before the upload: writes web/out/<key>.txt
 
       # ... wrangler pages deploy web/out ...
 
-      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.4.0
+      - uses: smk762/argus-ci/.github/actions/indexnow@<sha> # v1.5.1
         with: { step: submit, dir: web/out, site: https://quarry.dragonhound.dev }
 ```
 

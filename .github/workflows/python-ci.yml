@@ -47,6 +47,10 @@ on:
         description: "Run pytest in this many processes (pytest-xdist). A GitHub-hosted runner has 4 cores on a public repo. 0 runs one process."
         type: number
         default: 0
+      base-import:
+        description: "Space-separated modules to import after an install with no extras, e.g. \"argus_curator argus_curator.cli\". Fails when one needs an optional dependency. Empty skips the job."
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -132,7 +136,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: smk762/argus-ci
-          ref: ${{ job.workflow_sha || 'v1' }} # the commit this workflow was called at
+          ref: ${{ job.workflow_sha || 'job.workflow_sha-is-empty' }} # the commit this workflow was called at
           path: .argus-ci
           sparse-checkout: typecheck/check.py
           sparse-checkout-cone-mode: false
@@ -161,6 +165,40 @@ jobs:
             # shellcheck disable=SC2086
             .venv/bin/python "$check" check --root . $TYPECHECK_PATHS
           fi
+
+  base-import:
+    # An optional dependency is a lazy import behind an extra (SUITE.md "Shared rules"). The test env has the extras,
+    # so only an install without them shows an import that isn't lazy.
+    if: inputs.base-import != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+      - env:
+          PYTHON_VERSIONS: ${{ inputs.python-versions }}
+        run: |
+          uv venv --python "$(python3 -c 'import json, os; print(json.loads(os.environ["PYTHON_VERSIONS"])[0])')"
+          uv pip install .
+      - name: Import with no extras installed
+        env:
+          BASE_IMPORT: ${{ inputs.base-import }}
+        run: |
+          set -eu
+          set -f
+          fail=0
+          cd "$RUNNER_TEMP" # the installed package, not the checkout's own tree
+          for module in $BASE_IMPORT; do
+            # One process each: a module another one already imported would hide a missing dependency.
+            if ! "$GITHUB_WORKSPACE/.venv/bin/python" -c 'import importlib, sys; importlib.import_module(sys.argv[1])' "$module"; then
+              echo "::error::import $module fails with no extras installed: import the optional dependency where it is used"
+              fail=1
+            fi
+          done
+          exit "$fail"
 
   build:
     # No `needs`: it waits for nothing the tests make, and a failing lint or test job fails the run by itself.

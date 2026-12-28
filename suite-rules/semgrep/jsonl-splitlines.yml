@@ -1,0 +1,48 @@
+rules:
+  - id: jsonl-splitlines
+    languages: [python]
+    severity: WARNING
+    message: >-
+      JSON Lines text is split with splitlines(), which also breaks a line at U+2028, U+2029, U+0085 and the other
+      separators JSON allows unescaped inside a string: that record is cut in two and lost. Read a file with
+      argus_cortex.read_jsonl, text in hand with argus_cortex.jsonl_rows, or split on "\n".
+    metadata:
+      catalogue: argus-ci/suite-rules
+    paths:
+      exclude: ["tests/", "test_*.py", "*_test.py", "conftest.py"]
+    # Only where the same loop or comprehension parses the line as JSON.
+    patterns:
+      - focus-metavariable: $T
+      # bytes.splitlines() breaks at \n and \r alone, and JSON escapes both.
+      - metavariable-regex:
+          metavariable: $T
+          regex: '^(?!(?s:.*)\.read_bytes\(\)$)'
+      - pattern-either:
+          - pattern: |
+              for $L in $T.splitlines(...):
+                ...
+                <... json.loads(<... $L ...>, ...) ...>
+                ...
+          - pattern: |
+              for $I, $L in enumerate($T.splitlines(...), ...):
+                ...
+                <... json.loads(<... $L ...>, ...) ...>
+                ...
+          - pattern: |
+              for $L in $T.splitlines(...):
+                ...
+                $V = $L.strip()
+                ...
+                <... json.loads($V, ...) ...>
+                ...
+          - pattern: |
+              for $I, $L in enumerate($T.splitlines(...), ...):
+                ...
+                $V = $L.strip()
+                ...
+                <... json.loads($V, ...) ...>
+                ...
+          - pattern: "[<... json.loads(<... $L ...>, ...) ...> for $L in $T.splitlines(...)]"
+          - pattern: "[<... json.loads(<... $L ...>, ...) ...> for $L in $T.splitlines(...) if ...]"
+          - pattern: "(<... json.loads(<... $L ...>, ...) ...> for $L in $T.splitlines(...))"
+          - pattern: "(<... json.loads(<... $L ...>, ...) ...> for $L in $T.splitlines(...) if ...)"

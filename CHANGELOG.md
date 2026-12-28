@@ -17,6 +17,8 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-28
+
 ### Added
 
 - Suite rule `credential-plain-http` reports a credential header written by hand on a request whose URL may be plain
@@ -317,7 +319,8 @@ The first immutable release tag. Before it, callers could only follow the moving
 - A reusable workflow reads its scripts from the commit it was called at, so a caller can pin argus-ci by SHA
   ([ADR-0011](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
 
-[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.5.1...dev
+[Unreleased]: https://github.com/smk762/argus-ci/compare/v1.6.0...dev
+[1.6.0]: https://github.com/smk762/argus-ci/compare/v1.5.1...v1.6.0
 [1.5.1]: https://github.com/smk762/argus-ci/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/smk762/argus-ci/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/smk762/argus-ci/compare/v1.3.0...v1.4.0

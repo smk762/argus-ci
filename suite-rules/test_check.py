@@ -1619,6 +1619,34 @@ class Batch5Scan(unittest.TestCase):
             hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
         self.assertEqual(len([h for h in hits if h.rule == "unbounded-read"]), 2)
 
+    def test_unbounded_read_unrelated_comparison_raise_is_reported(self):
+        src = (
+            "from fastapi import FastAPI, Request\n"
+            "app = FastAPI()\n"
+            "@app.post('/unrelated-cmp')\n"
+            "async def unrelated_cmp(request: Request, hdr: str):\n"
+            "    data = bytearray()\n"
+            "    async for chunk in request.stream():\n"
+            "        if int(hdr) < 0:\n"
+            "            raise ValueError('bad')\n"
+            "        data += chunk\n"
+            "    return len(data)\n"
+            "@app.post('/unrelated-len')\n"
+            "async def unrelated_len(request: Request, header: str):\n"
+            "    data = bytearray()\n"
+            "    async for chunk in request.stream():\n"
+            "        if len(header) > 10:\n"
+            "            raise ValueError('too long')\n"
+            "        data += chunk\n"
+            "    return len(data)\n"
+        )
+        rule = next(r for r in check.load_rules()[0] if r.id == "unbounded-read")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app.py"
+            p.write_text(src, encoding="utf-8")
+            hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
+        self.assertEqual(len([h for h in hits if h.rule == "unbounded-read"]), 2)
+
 
 class BaselineCli(unittest.TestCase):
     def test_baseline_refuses_explicit_paths_and_preserves_existing_file(self):

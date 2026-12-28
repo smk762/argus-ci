@@ -151,9 +151,13 @@ def main(argv: list[str] | None = None) -> int:
     for name, found in broken.items():
         for problem in found:
             print(f"::error::{name}: {problem}")
+    checked = len(results) - len(unread)
     if unread:
-        print(f"::warning::Not checked, this token can't read: {', '.join(unread)}")
-    print(f"{len(results) - len(unread)} repo(s) checked, {len(broken)} with problems")
+        level = "error" if checked == 0 else "warning"
+        print(f"::{level}::Not checked, this token can't read: {', '.join(unread)}")
+    print(f"{checked} repo(s) checked, {len(broken)} with problems")
+    if checked == 0:
+        return 2
     return 1 if broken else 0
 
 

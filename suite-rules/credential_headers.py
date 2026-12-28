@@ -22,7 +22,6 @@ from __future__ import annotations
 
 import ast
 import re
-import sys
 from pathlib import Path
 
 from inter_path_join import _selected_files, _silenced
@@ -324,5 +323,5 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
         try:
             hits += [(rel, line, detail) for line, detail in analyze_source(text, rel, rule_id=rule_id)]
         except RecursionError:  # an expression hundreds of terms deep, as in a generated file
-            print(f"::warning::{rule_id}: {rel!r} is nested too deeply to read; this file was not checked", file=sys.stderr)
+            hits.append((rel, 1, "file is nested too deeply to read (RecursionError), so credential headers were not checked"))
     return hits

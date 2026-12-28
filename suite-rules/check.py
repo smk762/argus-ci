@@ -688,6 +688,9 @@ def main(argv: list[str] | None = None) -> int:
     if not root.is_dir():
         print(f"no such directory: {root}", file=sys.stderr)
         return 2
+    if a.cmd == "baseline" and not all(p in (".", "./") for p in a.paths):
+        print("error: baseline requires a full repo scan (do not pass explicit paths)", file=sys.stderr)
+        return 2
     rules, tools = load_rules()
     hits = scan(root, a.paths, rules=rules)
     if a.cmd == "scan":

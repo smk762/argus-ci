@@ -348,6 +348,7 @@ def read_ref(root: Path, ref: str) -> dict[str, str]:
         return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
                               timeout=GIT_TIMEOUT).stdout
 
+    git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")
     # -z: names come unquoted (`café.md`, not `"caf\303\251.md"`) and may hold any byte but NUL.
     entries = git("ls-tree", "-z", f"{ref}:{ADR_DIR}").split(b"\0") if _has_dir(root, ref) else []
     files = {}
@@ -362,8 +363,16 @@ def read_ref(root: Path, ref: str) -> dict[str, str]:
 
 
 def _has_dir(root: Path, ref: str) -> bool:
-    return subprocess.run(["git", "-C", str(root), "cat-file", "-e", f"{ref}:{ADR_DIR}"],
-                          capture_output=True, timeout=GIT_TIMEOUT).returncode == 0
+    listed = subprocess.run(["git", "-C", str(root), "ls-tree", "-z", "--full-tree", "-d", ref, "--", ADR_DIR],
+                            check=True, capture_output=True, timeout=GIT_TIMEOUT).stdout
+    for entry in listed.split(b"\0"):
+        if not entry:
+            continue
+        info, _, raw_name = entry.partition(b"\t")
+        parts = info.split()
+        if raw_name == ADR_DIR.encode("utf-8") and len(parts) >= 2 and parts[1] == b"tree":
+            return True
+    return False
 
 
 def _escape_data(s: str) -> str:
@@ -403,7 +412,11 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         n = len(records(files)[0])
         return _report(lint(files), f"{ADR_DIR}: {n} ADRs, all well formed.")
-    base = read_ref(args.root, args.base)
+    try:
+        base = read_ref(args.root, args.base)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired, OSError) as exc:
+        print(f"::error::cannot read {ADR_DIR} at {args.base}: {exc}", file=sys.stderr)
+        return 2
     n = sum(1 for a in records(base)[0] if a.meta.get("status") == "accepted")
     return _report(immutable(base, files), f"{ADR_DIR}: {n} accepted ADR{'' if n == 1 else 's'} at {args.base}, none edited.")
 

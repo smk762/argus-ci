@@ -399,15 +399,15 @@ def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
 
 
 def wire_schema_renames(changes: list[Change]) -> list[str]:
-    """Compare deleted and added schema files in the same directory so a renamed schema cannot hide a major bump."""
+    """Compare deleted and added schema files so a renamed or moved schema cannot hide a major bump."""
     deleted = [(p, old) for p, old, new in changes if relevant(p) and _is_schema(p) and old is not None and new is None]
     added = [(p, new) for p, old, new in changes if relevant(p) and _is_schema(p) and old is None and new is not None]
     out: list[str] = []
     for dp, old in deleted:
-        d_dir = PurePosixPath(dp).parent
-        for ap, new in added:
-            if PurePosixPath(ap).parent == d_dir:
-                out.extend(wire_schema(ap, old, new))
+        d_path = PurePosixPath(dp)
+        same = [(ap, new) for ap, new in added if PurePosixPath(ap).parent == d_path.parent or PurePosixPath(ap).name == d_path.name]
+        for ap, new in (same or added):
+            out.extend(wire_schema(ap, old, new))
     return out
 
 

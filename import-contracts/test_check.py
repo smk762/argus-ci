@@ -193,6 +193,33 @@ class NoBase(unittest.TestCase):
         self.assertIsInstance(seen[0], (int, float))
         self.assertGreater(seen[0], 0)
 
+    def test_file_at_fails_closed_on_git_error_or_non_regular_file(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        def failing_cat(root, *args):
+            if args[0] == "rev-parse":
+                return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+            if args[0] == "ls-tree":
+                return SimpleNamespace(returncode=0, stdout=b"100644 blob abc123\t.importlinter\x00", stderr=b"")
+            if args[0] == "cat-file":
+                return SimpleNamespace(returncode=128, stdout=b"", stderr=b"corrupt object")
+            raise AssertionError(f"unexpected: {args}")
+
+        with mock.patch.object(check, "_git", failing_cat):
+            with self.assertRaises(ValueError):
+                check.file_at(Path("."), "HEAD", ".importlinter")
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / ".importlinter").mkdir()
+            (root / ".importlinter" / "x").write_text("hi\n", encoding="utf-8")
+            git(root, "init", "-q")
+            git(root, "add", ".")
+            git(root, "commit", "-q", "-m", "dir")
+            with self.assertRaises(ValueError):
+                check.file_at(root, "HEAD", ".importlinter")
+
 
 if __name__ == "__main__":
     unittest.main()

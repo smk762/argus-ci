@@ -194,6 +194,22 @@ class Scan(unittest.TestCase):
     def test_a_rule_new_to_a_baseline_may_enter_it_once(self):
         self.assertNotIn(RULE_ID, check.RULES_BEFORE_RECORDING)
 
+    def test_recursion_error_records_a_hit(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d, "src/deep.py")
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text("x = 1\n", encoding="utf-8")
+            orig = rule.analyze_source
+            def boom(*args, **kwargs):
+                raise RecursionError("too deep")
+            rule.analyze_source = boom
+            try:
+                hits = rule.scan(Path(d), [], (), RULE_ID)
+            finally:
+                rule.analyze_source = orig
+        self.assertEqual([(rel, line) for rel, line, _ in hits], [("src/deep.py", 1)])
+        self.assertIn("RecursionError", hits[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()

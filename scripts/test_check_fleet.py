@@ -70,6 +70,11 @@ class Fleet(unittest.TestCase):
         self.assertEqual(self.run_main({"argus-a": good, "b": ([], flow())})[0], 1)
         self.assertEqual(self.run_main({"argus-a": good, "b": urllib.error.URLError("down")})[0], 2)
 
+    def test_all_unreadable_repos_fails_with_error(self):
+        code, out = self.run_main({"argus-a": None, "b": None})
+        self.assertEqual(code, 2)
+        self.assertIn("::error::Not checked, this token can't read: argus-a, b", out)
+
 
 if __name__ == "__main__":
     unittest.main()

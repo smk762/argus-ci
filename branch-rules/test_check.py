@@ -177,6 +177,24 @@ class Histories(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Merge release", err)
 
+    def test_only_this_repos_main_into_dev_is_the_back_merge(self):
+        self.release_merge()
+        # Cut from main and not yet committed to: the same SHA as the back-merge's head.
+        git(self.repo, "branch", "feat", "main")
+        cases = [
+            ("dev", "main", 0),             # the back-merge PR
+            ("dev", "other/fork:main", 1),  # a fork's main is not this repo's main
+            ("dev", "feat", 1),
+            ("release", "main", 1),
+            ("", "", 1),                    # a push
+        ]
+        for base, head, expected in cases:
+            with self.subTest(base=base, head=head):
+                ref = "feat" if head == "feat" else "main"
+                code, _out, _err = run("no-main-ancestry", "--repo", str(self.repo), "--head", ref, "--dev", "dev",
+                                       "--main", "main", "--pr-base", base, "--pr-head", head)
+                self.assertEqual(code, expected)
+
     def test_a_cherry_pick_is_not_ancestry(self):
         # The main-only commit is not an ancestor of the branch. main-tree is what fails,
         # because main's tree really does differ. no-main-ancestry stays quiet on purpose.

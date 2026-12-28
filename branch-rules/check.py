@@ -11,11 +11,14 @@
         or a release merge that carried a main-only change, does not. Comparing the tips
         would fail whenever dev has unreleased work.
 
-  check.py no-main-ancestry [--repo DIR] [--head REF] [--dev REF] [--main REF]
+  check.py no-main-ancestry [--repo DIR] [--head REF] [--dev REF] [--main REF] [--pr-base REF --pr-head REF]
         The branch does not carry a commit that is reachable from main and not from dev.
         Cutting a branch from main, or merging main into it, after a release merge brings
         that merge commit along. A cherry-pick of the same change is a new commit and is
         not ancestry; main-tree is what catches a change that landed only on main.
+        The back-merge PR (this repo's main into dev) passes: its head is the release merge, so
+        it carries that commit by definition. It is known by its branch names, not its SHA: a
+        branch just cut from main has the same SHA. A fork's main is ``owner/repo:main``.
 
 Shallow clones (Actions' default fetch-depth, or ``git clone --depth 1``) graft missing
 parents. ``git rev-list main ^dev`` then lists commits that full history shows are on both
@@ -49,6 +52,11 @@ def check_pr_base(base: str, head: str) -> str | None:
         return (f"PR from {head!r} into {RELEASE_BASE!r}: only the release PR from {RELEASE_HEAD!r} "
                 f"may target {RELEASE_BASE!r}. Retarget it to {RELEASE_HEAD!r}.")
     return None
+
+
+def is_back_merge(base: str, head: str) -> bool:
+    """Whether a PR from ``head`` into ``base`` is this repo's main going back into dev."""
+    return base == RELEASE_HEAD and head == RELEASE_BASE
 
 
 def _git(repo: str, *args: str) -> subprocess.CompletedProcess[str]:
@@ -201,6 +209,8 @@ def main(argv: list[str] | None = None) -> int:
     anc.add_argument("--head", default="HEAD")
     anc.add_argument("--dev", default="origin/dev")
     anc.add_argument("--main", default="origin/main")
+    anc.add_argument("--pr-base", default="", help="the pull request's base branch")
+    anc.add_argument("--pr-head", default="", help="the pull request's head branch; a fork's is owner/repo:branch")
     args = parser.parse_args(argv)
 
     try:
@@ -210,6 +220,9 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "main-tree":
             problem = check_main_tree(args.repo, args.dev, args.main)
             ok = f"{args.main} is not ahead of {args.dev}"
+        elif is_back_merge(args.pr_base, args.pr_head):
+            problem = None
+            ok = f"PR {args.pr_head} -> {args.pr_base} is the back-merge: main-tree checks what it brings"
         else:
             problem = check_no_main_ancestry(args.repo, args.head, args.dev, args.main)
             ok = f"{args.head} carries no commit that is on {args.main} and not on {args.dev}"

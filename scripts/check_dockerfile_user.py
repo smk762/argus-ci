@@ -731,7 +731,8 @@ def created_users(instruction: str, scope: dict[str, str | None] | None = None) 
     if exec_argv is not None:
         # No shell expands an exec-form RUN, unless it starts one itself.
         found = _created_in_segment(exec_argv)
-        return found if _shell_c_script(exec_argv) is None else _expand_created(found, body, scope or {})
+        script = _shell_c_script(exec_argv)
+        return found if script is None else _expand_created(found, script, scope or {})
     found: list[tuple[str, str | None]] = []
     for segment in _shell_parts(body):
         argv = _argv(segment)

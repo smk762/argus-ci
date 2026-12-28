@@ -489,6 +489,12 @@ class PastMistakes(unittest.TestCase):
         import check_dockerfile_user
         self.assertEqual(check_dockerfile_user._code(r'USER app \" # trailing'), r'USER app \"')
 
+    def test_exec_form_sh_c_uses_extracted_script_for_shell_assignments(self):
+        # JSON escape \t in the exec-form body becomes a real tab in the extracted script;
+        # passing raw JSON to _expand_created misses U=app after \t and wrongly expands $U from scope.
+        run = r'RUN ["sh", "-c", "export\tU=app; useradd $U"]'
+        self.assertEqual(created_users(run, {"U": "root"}), [("$U", None)])
+
 
 if __name__ == "__main__":
     unittest.main()

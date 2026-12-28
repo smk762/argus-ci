@@ -526,7 +526,21 @@ class Git(unittest.TestCase):
         moved = decisions.triggers([("schemas/v1/x_schema.json", old, None), ("schemas/v2/x_schema.json", None, new)])
         self.assertEqual(moved, ["schemas/v2/x_schema.json: `schema_version` major version 1.0 -> 2.0"])
         moved_renamed = decisions.triggers([("schemas/v1/old_schema.json", old, None), ("schemas/v2/new_schema.json", None, new)])
-        self.assertEqual(moved_renamed, ["schemas/v2/new_schema.json: `schema_version` major version 1.0 -> 2.0"])
+        self.assertEqual(moved_renamed, ["schemas/v1/old_schema.json: removes wire schema"])
+
+    def test_wire_schema_deletion_without_counterpart_is_reported(self):
+        old = '{"properties": {"schema_version": {"const": "1.0"}}}'
+        hits = decisions.triggers([("schemas/foo_schema.json", old, None)])
+        self.assertEqual(hits, ["schemas/foo_schema.json: removes wire schema"])
+
+    def test_unrelated_added_schema_is_not_paired_with_deleted_schema(self):
+        old = '{"properties": {"schema_version": {"const": "1.0"}}}'
+        unrelated = '{"properties": {"schema_version": {"const": "2.0"}}}'
+        hits = decisions.triggers([
+            ("a/foo.schema.json", old, None),
+            ("b/bar.schema.json", None, unrelated),
+        ])
+        self.assertEqual(hits, ["a/foo.schema.json: removes wire schema"])
 
 
 if __name__ == "__main__":

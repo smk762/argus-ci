@@ -540,6 +540,8 @@ _NEGATED = {ast.In: ast.NotIn, ast.Eq: ast.NotEq}
 
 def _inside_root(expr: ast.BoolOp, resolved: Set[str]) -> str | None:
     """The resolved `<var>` in `<var> == root or root in <var>.parents`: the negation of what `_outside_root` reads."""
+    if not isinstance(expr.op, ast.Or):
+        return None
     values: list[ast.expr] = []
     for v in expr.values:
         if not (isinstance(v, ast.Compare) and len(v.ops) == 1 and type(v.ops[0]) in _NEGATED):

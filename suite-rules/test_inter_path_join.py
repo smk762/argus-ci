@@ -1391,6 +1391,14 @@ class OracleTest(unittest.TestCase):
         )
         self.assertEqual(ipj.analyze_source(good_resolver), [])
 
+    def test_inside_root_rejects_and_boolop(self):
+        import ast
+
+        and_expr = ast.parse("p == root and root in p.parents", mode="eval").body
+        self.assertIsNone(ipj._inside_root(and_expr, {"p"}))
+        or_expr = ast.parse("p == root or root in p.parents", mode="eval").body
+        self.assertEqual(ipj._inside_root(or_expr, {"p"}), "p")
+
 
 if __name__ == "__main__":
     unittest.main()

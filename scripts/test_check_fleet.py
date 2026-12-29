@@ -144,6 +144,17 @@ class Fleet(unittest.TestCase):
 
 
 class Shapes(unittest.TestCase):
+    def test_a_workflow_that_is_not_a_mapping_is_named(self):
+        def refusal(text):
+            try:
+                check_fleet.calls({"bad.yml": text})
+            except Exception as exc:  # the caller handles ValueError alone
+                return type(exc).__name__, "bad.yml" in str(exc)
+            return None
+
+        texts = ("just a string\n", "- a\n- b\n", "jobs:\n  - a\n")
+        self.assertEqual([refusal(t) for t in texts], [("ValueError", True)] * len(texts))
+
     def test_a_tag_is_found_beside_a_branch_of_its_name(self):
         with tempfile.TemporaryDirectory() as d:
             git = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "tag.gpgsign=false",

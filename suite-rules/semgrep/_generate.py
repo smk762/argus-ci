@@ -1074,7 +1074,7 @@ def rule(rid: str, cls: str, message: str, sinks: str, sanitizers: str = SANITIZ
 
 def data_rule(rid: str, cls: str, message: str) -> str:
     return (_head(rid) +
-            "    options:\n      taint_assume_safe_functions: true\n      taint_assume_safe_indexes: true\n"
+            "    options:\n      taint_assume_safe_functions: false\n      taint_assume_safe_indexes: true\n"
             f"    languages: [python]\n    severity: ERROR\n"
             f"    message: {json.dumps(message)}\n    metadata:\n      class: {json.dumps(cls)}\n"
             f"      catalogue: argus-ci/suite-rules\n"

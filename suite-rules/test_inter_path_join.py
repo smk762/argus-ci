@@ -1391,6 +1391,18 @@ class OracleTest(unittest.TestCase):
         )
         self.assertEqual(ipj.analyze_source(good_resolver), [])
 
+    def test_with_block_swallowed_exception_does_not_preserve_inner_guard(self):
+        src = (
+            "from contextlib import suppress\n"
+            "def maybe_clean(name):\n"
+            "    with suppress(Exception):\n"
+            "        check()\n"
+            "        name = safe_name(name)\n"
+            "    return name\n"
+        )
+        fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertIn("name", ipj._fn_passthru_vars(fn))
+
 
 if __name__ == "__main__":
     unittest.main()

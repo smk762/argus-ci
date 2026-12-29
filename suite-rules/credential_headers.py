@@ -34,6 +34,10 @@ CREDENTIAL_HEADERS = frozenset({
 CHECK = "plaintext_credential_host"
 _SETTERS = frozenset({"add_header", "add_unredirected_header", "setdefault"})
 _IN_PROCESS = frozenset({"ASGITransport", "WSGITransport", "MockTransport"})
+_URL_FIRST_CALLS = frozenset({"get", "post", "put", "patch", "delete", "head", "options", "urlopen", "Request"})
+_METHOD_URL_CALLS = frozenset({"request", "build_request", "stream"})
+_HTTP_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"})
+_CLIENT_NAMES = frozenset({"http", "client", "session", "conn", "transport", "opener"})
 _FIXED = re.compile(r"https://|http://(?:127\.0\.0\.1|localhost|\[::1\])(?:[:/]|$)", re.IGNORECASE)
 _FUNCS = (ast.FunctionDef, ast.AsyncFunctionDef)
 _DEPTH = 4  # header builders and URL variables followed through each other
@@ -195,9 +199,28 @@ class _Module:
         transport = kwargs.get("transport")
         if isinstance(transport, ast.Call) and _name(transport.func) in _IN_PROCESS:
             return True
-        # The URL sits first, or after a method or a client (`request("GET", url)`, `send_json(http, url)`).
-        urls = [*call.args[:3], kwargs.get("url"), kwargs.get("base_url")]
-        return any(self.fixed(u, scope) for u in urls)
+        if "url" in kwargs:
+            return self.fixed(kwargs["url"], scope)
+        if "base_url" in kwargs:
+            return self.fixed(kwargs["base_url"], scope)
+        fn = _name(call.func)
+        if fn in _URL_FIRST_CALLS:
+            return bool(call.args) and self.fixed(call.args[0], scope)
+        if fn in _METHOD_URL_CALLS:
+            return len(call.args) >= 2 and self.fixed(call.args[1], scope)
+        # Unknown helper: check every candidate URL positional arg in the first three slots rather than accepting
+        # any single fixed literal as proof that another unjudged URL argument is safe.
+        candidates: list[ast.AST] = []
+        for idx, arg in enumerate(call.args[:3]):
+            if idx == 0 and len(call.args) >= 2 and _name(arg) in _CLIENT_NAMES and not self.fixed(arg, scope):
+                continue
+            if isinstance(arg, (ast.Dict, ast.List, ast.Tuple, ast.Set)):
+                continue
+            if isinstance(arg, ast.Constant):
+                if not isinstance(arg.value, str) or arg.value.upper() in _HTTP_METHODS:
+                    continue
+            candidates.append(arg)
+        return bool(candidates) and all(self.fixed(u, scope) for u in candidates)
 
     def _carried(self, node: ast.AST, scope: ast.AST, seen: set[ast.AST], depth: int) -> list[bool]:
         """For each request that carries the header expression *node*: whether its URL is safe. A header that ends
@@ -278,6 +301,21 @@ def _writes(tree: ast.Module) -> list[tuple[int, str, ast.AST, ast.AST]]:
         if _is_credential(key) and not isinstance(value, ast.Constant):
             out.append((key.lineno, key.value, node, holder))
 
+    def walk_target(target: ast.AST, value: ast.AST, node: ast.AST) -> None:
+        if isinstance(target, ast.Subscript):
+            add(target.slice, value, node, target.value)
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            if isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) == len(target.elts) and not any(
+                isinstance(e, ast.Starred) for e in target.elts
+            ):
+                for elt, val in zip(target.elts, value.elts, strict=True):
+                    walk_target(elt, val, node)
+            else:
+                for elt in target.elts:
+                    walk_target(elt, value, node)
+        elif isinstance(target, ast.Starred):
+            walk_target(target.value, value, node)
+
     for n in ast.walk(tree):
         if isinstance(n, ast.Dict):
             for k, v in zip(n.keys, n.values, strict=True):
@@ -285,8 +323,13 @@ def _writes(tree: ast.Module) -> list[tuple[int, str, ast.AST, ast.AST]]:
                     add(k, v, n, n)
         elif isinstance(n, ast.Assign):
             for t in n.targets:
-                if isinstance(t, ast.Subscript):
-                    add(t.slice, n.value, n, t.value)
+                walk_target(t, n.value, n)
+        elif isinstance(n, ast.AugAssign):
+            if isinstance(n.target, ast.Subscript):
+                add(n.target.slice, n.value, n, n.target.value)
+        elif isinstance(n, ast.AnnAssign):
+            if n.value is not None and isinstance(n.target, ast.Subscript):
+                add(n.target.slice, n.value, n, n.target.value)
         elif isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr in _SETTERS and len(n.args) == 2:
             add(n.args[0], n.args[1], n, n.func.value)
         elif isinstance(n, ast.Call) and _name(n.func) == "dict":

@@ -198,19 +198,56 @@ class Actionlint(unittest.TestCase):
             self.assertIn("actionlint.tar.gz: FAILED", r.stdout)
 
 
+_OWNER_TOKEN = re.compile(
+    r"^@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:/[A-Za-z0-9_.-]+)?$|^[^@\s]+@[^@\s]+\.[^@\s]+$"
+)
+_PINNED_SECRET_REF = re.compile(r"@(?:<sha>|[0-9a-f]{40}|v\d+\.\d+\.\d+)$")
+
+
+def _parse_codeowners(text: str) -> dict[str, list[str]]:
+    owned: dict[str, list[str]] = {}
+    for raw in text.splitlines():
+        stripped = raw.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # Strip inline comment starting at the first unescaped '#'.
+        line = re.split(r"(?<!\\)#", stripped, maxsplit=1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        owners = [tok for tok in parts[1:] if _OWNER_TOKEN.match(tok)]
+        owned[parts[0]] = owners
+    return owned
+
+
 class Codeowners(unittest.TestCase):
     """The review gate covers itself: a PR can't drop an owner, or change a workflow, without asking one."""
 
     def test_the_gate_and_the_workflows_have_an_owner(self):
         text = (Path(__file__).resolve().parent.parent / ".github/CODEOWNERS").read_text(encoding="utf-8")
-        owned = {line.split()[0]: line.split()[1:] for line in text.splitlines() if line.strip() and line[0] != "#"}
+        owned = _parse_codeowners(text)
         for path in ("/.github/", "/.github/CODEOWNERS", "/AGENTS.md", "/CLAUDE.md",
                      "/.bolt/", "/scripts/", "/adr/", "/typecheck/", "/INVARIANTS.md"):
             self.assertTrue(owned.get(path), path)
 
+    def test_inline_comments_and_non_owners_do_not_satisfy_gate(self):
+        base_paths = ("/.github/CODEOWNERS", "/AGENTS.md", "/CLAUDE.md",
+                      "/.bolt/", "/scripts/", "/adr/", "/typecheck/", "/INVARIANTS.md")
+        valid_rest = "\n".join(f"{p} @smk762" for p in base_paths)
+        for bad_line in (
+            "/.github/ # owner removed",
+            "/.github/ placeholder",
+            "  # /.github/ @smk762",
+        ):
+            with self.subTest(bad_line=bad_line):
+                fake = f"{bad_line}\n{valid_rest}\n"
+                with mock.patch.object(Path, "read_text", return_value=fake):
+                    with self.assertRaises(AssertionError):
+                        self.test_the_gate_and_the_workflows_have_an_owner()
+
 
 class ReadmeExamples(unittest.TestCase):
-    """An example that hands argus-ci a secret pins it: `v1` moves, and what it moves to runs with the secret."""
+    """An example that hands argus-ci a secret pins it: moving refs change what runs with the secret."""
 
     def test_no_example_passes_a_secret_to_a_moving_tag(self):
         readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
@@ -220,8 +257,21 @@ class ReadmeExamples(unittest.TestCase):
             for ref, given in re.findall(r"uses: (smk762/argus-ci/\S+)(.*?)(?=\buses:|\Z)", block, re.DOTALL):
                 if re.search(r"\bsecrets\s*:|secrets\.", given):
                     checked += 1
-                    self.assertFalse(ref.endswith("@v1"), ref)
+                    self.assertRegex(ref, _PINNED_SECRET_REF, ref)
         self.assertGreaterEqual(checked, 3)
+
+    def test_rejects_any_moving_ref_not_only_v1(self):
+        for bad_ref in ("@main", "@dev", "@v2", "@v1.2", "@v1"):
+            with self.subTest(bad_ref=bad_ref):
+                fake = (
+                    "```yaml\n"
+                    f"uses: smk762/argus-ci/.github/workflows/docs-check.yml{bad_ref}\n"
+                    "secrets: inherit\n"
+                    "```\n"
+                ) * 3
+                with mock.patch.object(Path, "read_text", return_value=fake):
+                    with self.assertRaises(AssertionError):
+                        self.test_no_example_passes_a_secret_to_a_moving_tag()
 
 
 class SuiteRulesBaseline(unittest.TestCase):
@@ -413,13 +463,22 @@ class ReleaseNotes(unittest.TestCase):
     def publish(self, *, exists: bool) -> list[str]:
         """The `gh release` commands the publish step runs when a Release for the tag does or does not exist."""
         step = next(s for s in self.JOBS["github-release"]["steps"] if s.get("name") == "Create or update the GitHub Release")
+        sha = "a" * 40
         with tempfile.TemporaryDirectory() as d:
             gh = Path(d) / "gh"
-            gh.write_text(f'#!/bin/sh\n[ "$2" != view ] || exit {0 if exists else 1}\necho "$*" >> "{d}/calls"\n',
-                          encoding="utf-8")
+            gh.write_text(
+                f'#!/bin/sh\n'
+                f'if [ "$1" = api ]; then echo "commit {sha}"; exit 0; fi\n'
+                f'[ "$2" != view ] || exit {0 if exists else 1}\n'
+                f'echo "$*" >> "{d}/calls"\n',
+                encoding="utf-8",
+            )
             gh.chmod(0o755)
-            subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, check=True, capture_output=True, timeout=30,
-                           env={"PATH": f"{d}:{os.environ['PATH']}", "GITHUB_REF_NAME": "v1.4.0", "RUNNER_TEMP": d})
+            subprocess.run(
+                ["bash", "-e", "-c", step["run"]], cwd=d, check=True, capture_output=True, timeout=30,
+                env={"PATH": f"{d}:{os.environ['PATH']}", "GITHUB_REF_NAME": "v1.4.0",
+                     "GITHUB_REPOSITORY": "smk762/argus-ci", "VERIFIED_SHA": sha, "RUNNER_TEMP": d},
+            )
             return (Path(d) / "calls").read_text(encoding="utf-8").splitlines()
 
     def test_an_existing_draft_release_is_published(self):
@@ -511,6 +570,86 @@ class PagesDeployNewestTag(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual(out, "")
 
+    def test_deploy_step_skips_upload_when_branch_or_tag_moved(self):
+        steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+        deploy_step = next(s for s in steps if s.get("id") == "deploy")
+        run = deploy_step["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp, "dist")
+            dist.mkdir()
+            ran = Path(tmp, "npx_ran")
+            Path(tmp, "gh").write_text("#!/bin/sh\necho bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            Path(tmp, "npx").write_text(f"#!/bin/sh\ntouch {ran}\necho https://x.y.pages.dev\n", encoding="utf-8")
+            Path(tmp, "npx").chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "GITHUB_ACTION_PATH": str(self.ACTION),
+                "GITHUB_OUTPUT": str(Path(tmp, "out")),
+                "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary")),
+                "RUNNER_TEMP": tmp,
+                "EVENT": "push",
+                "REF": "refs/heads/dev",
+                "PROD_FROM": "tag",
+                "REPO": "o/r",
+                "GH_TOKEN": "tok",
+                "ENVIRONMENT": "staging",
+                "BRANCH": "dev",
+                "DIR": str(dist),
+                "PROJECT": "demo",
+                "SITE": "https://demo.example",
+                "SHA": "a" * 40,
+                "KEY": "k",
+                "INDEXNOW": "false",
+                "WRANGLER": "4.162.0",
+            }
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(ran.exists(), "wrangler was invoked even though branch moved past SHA")
+            self.assertIn("skipping upload", r.stdout)
+
+
+class ReleaseTagPublish(unittest.TestCase):
+    """release-tag.yml verifies the tag still points to the verified commit before creating a Release."""
+
+    WF = Path(__file__).resolve().parent.parent / ".github/workflows/release-tag.yml"
+
+    def test_release_job_refuses_moved_tag(self):
+        wf = yaml.safe_load(self.WF.read_text(encoding="utf-8"))
+        self.assertIn("sha", wf["jobs"]["signed"].get("outputs") or {})
+        steps = wf["jobs"]["github-release"]["steps"]
+        publish = next(s for s in steps if s.get("name") == "Create or update the GitHub Release")
+        self.assertIn("VERIFIED_SHA", publish.get("env") or {})
+        with tempfile.TemporaryDirectory() as tmp:
+            created = Path(tmp, "created")
+            Path(tmp, "notes.md").write_text("notes\n", encoding="utf-8")
+            gh_script = (
+                "#!/bin/sh\n"
+                'if [ "$1" = "api" ]; then\n'
+                '  echo "commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"\n'
+                '  exit 0\n'
+                'fi\n'
+                f'if [ "$1" = "release" ] && [ "$2" = "create" ]; then touch {created}; exit 0; fi\n'
+                'exit 1\n'
+            )
+            Path(tmp, "gh").write_text(gh_script, encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "RUNNER_TEMP": tmp,
+                "GITHUB_REF_NAME": "v1.6.0",
+                "GITHUB_REPOSITORY": "smk762/argus-ci",
+                "GH_TOKEN": "tok",
+                "VERIFIED_SHA": "a" * 40,
+            }
+            r = subprocess.run(["bash", "-e", "-c", publish["run"]], env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertFalse(created.exists(), "gh release create ran even though tag moved")
+            self.assertIn("not verified commit", r.stdout)
+
 
 class BombadilViolatedStep(unittest.TestCase):
     """bombadil.yml's `Violated properties` step, which runs only after Bombadil failed."""
@@ -526,8 +665,27 @@ class BombadilViolatedStep(unittest.TestCase):
                 Path(tmp, "bombadil-output/trace.jsonl").write_text(trace, encoding="utf-8")
             out = Path(tmp, "out")
             env = {**os.environ, "RUNNER_TEMP": tmp, "GITHUB_WORKSPACE": tmp, "GITHUB_OUTPUT": str(out)}
-            r = subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True, text=True)  # `run:`'s default
+            r = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                env=env,
+                capture_output=True,
+                text=True,
+            )  # GitHub's default bash shell: bash --noprofile --norc -eo pipefail {0}
             return r.returncode, out.read_text(encoding="utf-8") if out.exists() else ""
+
+    def test_violated_uses_github_default_bash_flags(self):
+        from unittest import mock
+
+        seen: list[list[str]] = []
+
+        def fake_run(argv, **kwargs):
+            seen.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(subprocess, "run", fake_run):
+            self.violated("")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][:6], ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c"])
 
     # GitHub's runner has jq, and must run this; a sandbox without it can't.
     @unittest.skipUnless(shutil.which("jq") or os.environ.get("GITHUB_ACTIONS"), "needs jq")
@@ -541,6 +699,40 @@ class BombadilViolatedStep(unittest.TestCase):
             with self.subTest(trace=trace):
                 rc, out = self.violated(trace)
                 self.assertEqual((rc, out), (1, ""))
+
+
+class SuiteRulesPromptsStep(unittest.TestCase):
+    """suite-rules.yml's `Test prompts` step must fail closed when the base ref does not resolve."""
+
+    WF = Path(__file__).resolve().parent.parent / ".github/workflows/suite-rules.yml"
+
+    def test_unresolved_base_fails_instead_of_skipping_prompt_allowlist_guard(self):
+        steps = [s for job in yaml.safe_load(self.WF.read_text(encoding="utf-8"))["jobs"].values() for s in job["steps"]]
+        run = next(s["run"] for s in steps if s.get("name") == "Test prompts")
+        with tempfile.TemporaryDirectory() as tmp:
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@e",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@e",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+            }
+            subprocess.run(["git", "-C", tmp, "init", "-q", "-b", "dev"], check=True, env=git_env)
+            Path(tmp, "x.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", tmp, "add", "x.py"], check=True, env=git_env)
+            subprocess.run(["git", "-C", tmp, "commit", "-qm", "init"], check=True, env=git_env)
+            env = {**git_env, "BASE_REF": "nonexistent-branch", "EVENT_BEFORE": "", "DEFAULT_BRANCH": "dev"}
+            r = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("::error::", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

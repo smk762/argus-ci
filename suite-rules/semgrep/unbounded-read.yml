@@ -260,6 +260,11 @@ rules:
               - metavariable-comparison:
                   metavariable: $N
                   comparison: $N < 0
+          - patterns:
+              - pattern: $TF.extractfile(...).read($N)
+              - metavariable-regex:
+                  metavariable: $N
+                  regex: '^(?!0*[1-9][0-9_]*$)'
       - patterns:
           - pattern-inside: |
               $FH = $TF.extractfile(...)
@@ -272,6 +277,11 @@ rules:
                   - metavariable-comparison:
                       metavariable: $N
                       comparison: $N < 0
+              - patterns:
+                  - pattern: $FH.read($N)
+                  - metavariable-regex:
+                      metavariable: $N
+                      regex: '^(?!0*[1-9][0-9_]*$)'
       - patterns:
           - pattern-inside: |
               with $TF.extractfile(...) as $FH:
@@ -284,3 +294,8 @@ rules:
                   - metavariable-comparison:
                       metavariable: $N
                       comparison: $N < 0
+              - patterns:
+                  - pattern: $FH.read($N)
+                  - metavariable-regex:
+                      metavariable: $N
+                      regex: '^(?!0*[1-9][0-9_]*$)'

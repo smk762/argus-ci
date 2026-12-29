@@ -24,9 +24,42 @@ def lines(src: str) -> list[int]:
 class Fixtures(unittest.TestCase):
     def functions_hit(self, name: str) -> dict[str, bool]:
         text = (FIXTURES / name).read_text(encoding="utf-8")
-        hits = lines(text)
-        return {n.name: any(n.lineno <= h <= n.end_lineno for h in hits)
-                for n in ast.parse(text).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+        return self._definitions_hit(text, lines(text))
+
+    @classmethod
+    def _top_defs(cls, stmts: list[ast.stmt]) -> list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef]:
+        out: list[ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef] = []
+        for n in stmts:
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                out.append(n)
+            else:
+                for attr in ("body", "orelse", "finalbody"):
+                    if isinstance(sub := getattr(n, attr, None), list):
+                        out.extend(cls._top_defs(sub))
+                for h in getattr(n, "handlers", ()):
+                    out.extend(cls._top_defs(h.body))
+                for c in getattr(n, "cases", ()):
+                    out.extend(cls._top_defs(c.body))
+        return out
+
+    @classmethod
+    def _definitions_hit(cls, text: str, hits: list[int]) -> dict[str, bool]:
+        return {
+            n.name: any(n.lineno <= h <= n.end_lineno for h in hits)
+            for n in cls._top_defs(ast.parse(text).body)
+        }
+
+    def test_functions_hit_checks_async_and_nested_definitions(self):
+        src = textwrap.dedent("""
+            async def async_hit(url, tok):
+                get(url, headers={"Authorization": tok})
+
+            if True:
+                def nested_hit(url, tok):
+                    get(url, headers={"Authorization": tok})
+        """)
+        found = self._definitions_hit(src, lines(src))
+        self.assertEqual(found, {"async_hit": True, "nested_hit": True})
 
     def test_every_function_and_class_of_the_positives_is_a_hit(self):
         for name in ("positive.py", "positive_builders.py"):
@@ -89,6 +122,28 @@ class Url(unittest.TestCase):
                 src = f"def f(http, tok):\n    h = {{'Authorization': tok}}\n    {call}\n"
                 self.assertEqual(lines(src), [])
                 self.assertEqual(lines(src.replace("'https://a'", "http.base")), [2])
+
+    def test_unrelated_fixed_arg_does_not_mark_unjudged_url_safe(self):
+        for call in (
+            "send('https://fixed.example', user_url, headers=h)",
+            "fetch('https://fixed.example', target, headers=h)",
+            "get(user_url, 'https://fixed.example', headers=h)",
+            "request('https://fixed.example', user_url, headers=h)",
+            "send('https://fixed.example', url=user_url, headers=h)",
+        ):
+            with self.subTest(call=call):
+                src = f"def f(user_url, target, tok):\n    h = {{'Authorization': tok}}\n    {call}\n"
+                self.assertEqual(lines(src), [2])
+
+    def test_tuple_augassign_and_annassign_header_writes_are_flagged(self):
+        for stmt in (
+            'h["Authorization"], other = tok, 1',
+            'h["Authorization"] += tok',
+            'h["Authorization"]: str = tok',
+        ):
+            with self.subTest(stmt=stmt):
+                src = f"def f(url, tok):\n    h = {{}}\n    {stmt}\n    get(url, headers=h)\n"
+                self.assertEqual(lines(src), [3])
 
 
 class Judged(unittest.TestCase):

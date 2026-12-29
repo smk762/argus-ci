@@ -3,7 +3,7 @@ rules:
   - id: "data-path-join"
     mode: taint
     options:
-      taint_assume_safe_functions: true
+      taint_assume_safe_functions: false
       taint_assume_safe_indexes: true
     languages: [python]
     severity: ERROR

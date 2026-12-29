@@ -120,6 +120,11 @@ runs:
       id: deploy
       shell: bash
       env:
+        EVENT: ${{ github.event_name }}
+        REF: ${{ inputs.ref }}
+        PROD_FROM: ${{ inputs.prod-from }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        REPO: ${{ github.repository }}
         ENVIRONMENT: ${{ inputs.environment }}
         BRANCH: ${{ inputs.branch }}
         DIR: ${{ inputs.dir }}
@@ -136,6 +141,25 @@ runs:
           [ -n "${!v}" ] || { echo "::error::pages-deploy: deploy needs ${v,,} (pass the check step's outputs)"; exit 1; }
         done
         [ -d "$DIR" ] || { echo "::error::pages-deploy: $DIR is not a directory"; exit 1; }
+        # Re-check that this run is still the newest right before uploading, so a slow build
+        # cannot overwrite a newer commit or release that landed during the build window.
+        plan=$(python3 "$GITHUB_ACTION_PATH/plan.py" "$EVENT" "$REF" "$PROD_FROM" true)
+        head=$(sed -n 's/^head=//p' <<<"$plan")
+        case "$head" in
+          branch:*)
+            newest=$(gh api "repos/$REPO/commits/${head#branch:}" -q .sha)
+            if [ "$newest" != "$SHA" ]; then
+              echo "::notice::pages-deploy: skipping upload: ${head#branch:} has moved past ${SHA::7}; its own run deploys"
+              exit 0
+            fi ;;
+          tag)
+            tags=$(gh api --paginate "repos/$REPO/tags" -q '.[].name')
+            newest=$(grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$tags" | sort -V | tail -1 || true)
+            if [ "$newest" != "${REF#refs/tags/}" ]; then
+              echo "::notice::pages-deploy: skipping upload: ${REF#refs/tags/} is not the newest release ($newest)"
+              exit 0
+            fi ;;
+        esac
         indexnow="$GITHUB_ACTION_PATH/../indexnow/indexnow.py"
 
         # What the live check reads back: proof the site serves this commit, whatever the framework.

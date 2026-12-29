@@ -219,25 +219,33 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
     present = _present(root)
     if not present:
         return []
+    resolved_root = root.resolve()
     owners_path = root / CODEOWNERS
     parsed: list[_Rule] | None = None
     owner_lines: list[str] = []
     unreadable = False
-    if not owners_path.is_file():
-        parsed = []
-    else:
-        got = _read(owners_path)
-        if got is None:
+    owners_exists = False
+    if owners_path.is_symlink() or owners_path.exists():
+        resolved_owners = owners_path.resolve()
+        if not resolved_owners.is_relative_to(resolved_root):
             unreadable = True
-        else:
-            try:
-                parsed = parse_codeowners(got[0])
-                owner_lines = got[1]
-            except ValueError:
+        elif resolved_owners.is_file():
+            owners_exists = True
+            got = _read(resolved_owners)
+            if got is None:
                 unreadable = True
+            else:
+                try:
+                    parsed = parse_codeowners(got[0])
+                    owner_lines = got[1]
+                except ValueError:
+                    unreadable = True
+        else:
+            parsed = []
+    else:
+        parsed = []
     hits: list[tuple[str, int, str]] = []
     reported_patterns: set[int] = set()  # CODEOWNERS lines already reported: several stubs can share one
-    resolved_root = root.resolve()
     for rel, match in present:
         target = (resolved_root / rel).resolve()
         if target.is_relative_to(resolved_root):
@@ -246,21 +254,27 @@ def scan(root: Path, paths: list[str], exclude: tuple[str, ...], rule_id: str) -
             stub = None
         stub_lines = stub[1] if stub else []
         if unreadable:
-            if _selected(rel, paths) and not silenced(stub_lines, rule_id, 1):
-                hits.append((rel, 1, f"cannot read {CODEOWNERS}, so /{match} has no owner"))
+            detail = f"cannot read {CODEOWNERS}, so /{match} has no owner"
+            if _selected(rel, paths):
+                if not silenced(stub_lines, rule_id, 1):
+                    hits.append((rel, 1, detail))
+            elif _selected(CODEOWNERS, paths) and not silenced(owner_lines, rule_id, 1):
+                hits.append((CODEOWNERS, 1, detail))
             continue
         assert parsed is not None
         winner = next((rule for rule in reversed(parsed) if rule.matches(match)), None)
         if winner is not None and winner.owners:
             continue
         if winner is None:
-            if not _selected(rel, paths) or silenced(stub_lines, rule_id, 1):
-                continue
-            if owners_path.is_file():
+            if owners_exists:
                 detail = f"no pattern in {CODEOWNERS} matches /{match} with an owner"
             else:
                 detail = f"{CODEOWNERS} does not exist, so /{match} has no owner"
-            hits.append((rel, 1, detail))
+            if _selected(rel, paths):
+                if not silenced(stub_lines, rule_id, 1):
+                    hits.append((rel, 1, detail))
+            elif _selected(CODEOWNERS, paths) and not silenced(owner_lines, rule_id, 1):
+                hits.append((CODEOWNERS, 1, detail))
             continue
         # The last match names no owner. Report that pattern when this scan can see it.
         detail = f"{winner.pattern!r} matches /{match} but names no owner (@user, @org/team, or an email)"

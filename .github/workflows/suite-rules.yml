@@ -109,13 +109,17 @@ jobs:
           elif [ -n "${EVENT_BEFORE:-}" ] && [ "$EVENT_BEFORE" != "0000000000000000000000000000000000000000" ]; then
             base="$EVENT_BEFORE"
             # A force push leaves the previous commit on no branch, so the checkout did not fetch it.
-            git cat-file -e "$base^{commit}" 2> /dev/null || git fetch --quiet --no-tags origin "$base" || true
+            git cat-file -e "$base^{commit}" 2> /dev/null || git fetch --quiet --no-tags origin "$base"
           else
             # The point this commit left the default branch, not its tip: a run on an older ref (`main`, a tag) must
             # not be held to what landed since.
             base="$(git merge-base HEAD "origin/${DEFAULT_BRANCH:-dev}" || true)"
           fi
-          if git rev-parse --verify --quiet "$base^{commit}" > /dev/null && git cat-file -e "$base:.suite-prompts-allowlist.txt" 2> /dev/null; then
+          if ! git rev-parse --verify --quiet "$base^{commit}" > /dev/null; then
+            echo "::error::${base:-the default branch} does not resolve; the prompt check needs the base branch"
+            exit 1
+          fi
+          if git cat-file -e "$base:.suite-prompts-allowlist.txt" 2> /dev/null; then
             if [ ! -f .suite-prompts-allowlist.txt ]; then
               echo "::error::.suite-prompts-allowlist.txt exists on $base and is missing here; the prompt check cannot be turned off by the change under review"
               exit 1

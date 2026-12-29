@@ -168,6 +168,37 @@ class Scan(unittest.TestCase):
         self.assertEqual(codeowners_stubs._strip_inline_comment(r"docs/a\ #b @owner"), r"docs/a\ #b @owner")
         self.assertEqual(codeowners_stubs._tokens(r"docs/a\ #b @owner"), ["docs/a #b", "@owner"])
 
+    def test_scan_does_not_read_codeowners_symlink_escaping_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            outside = parent / "outside-codeowners"
+            outside.write_text("* @smk762\n", encoding="utf-8")
+            root = parent / "repo"
+            (root / ".github").mkdir(parents=True)
+            (root / "AGENTS.md").write_text("stub\n", encoding="utf-8")
+            (root / ".github/CODEOWNERS").symlink_to(outside)
+            hits = codeowners_stubs.scan(root, [], (), "agent-instruction-owners")
+            self.assertEqual(len(hits), 1, hits)
+            self.assertIn("cannot read .github/CODEOWNERS", hits[0][2])
+
+    def test_path_filtered_codeowners_edit_reports_missing_pattern_and_syntax_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github").mkdir(parents=True)
+            (root / "AGENTS.md").write_text("stub\n", encoding="utf-8")
+            # Dropping the pattern that covered AGENTS.md when only CODEOWNERS is in paths:
+            (root / ".github/CODEOWNERS").write_text("/OTHER.md @smk762\n", encoding="utf-8")
+            hits = codeowners_stubs.scan(root, [".github/CODEOWNERS"], (), "agent-instruction-owners")
+            self.assertEqual(len(hits), 1, hits)
+            self.assertEqual(hits[0][0], ".github/CODEOWNERS")
+            self.assertIn("no pattern", hits[0][2])
+            # Introducing a syntax error in CODEOWNERS when only CODEOWNERS is in paths:
+            (root / ".github/CODEOWNERS").write_text("/[z-a] @smk762\n", encoding="utf-8")
+            hits = codeowners_stubs.scan(root, [".github/CODEOWNERS"], (), "agent-instruction-owners")
+            self.assertEqual(len(hits), 1, hits)
+            self.assertEqual(hits[0][0], ".github/CODEOWNERS")
+            self.assertIn("cannot read", hits[0][2])
+
 
 if __name__ == "__main__":
     unittest.main()

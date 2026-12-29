@@ -1,6 +1,10 @@
+from argus_cortex import limits
 from argus_cortex.fs import safe_join, safe_name
+from argus_cortex.limits import TooLarge
+from argus_cortex.limits import read_upload as capped_read
 from argus_cortex.moderation.nudenet import DEFAULT_EXPOSED_LABELS
 from argus_cortex.server import WriteGuard, env_flag
+from fastapi import HTTPException, UploadFile
 
 LABELS = DEFAULT_EXPOSED_LABELS
 GUARD = WriteGuard
@@ -16,3 +20,24 @@ def env_flag_or(name: str, default: bool) -> bool:
 
 class UploadGuard(WriteGuard):
     pass
+
+
+async def read_upload(upload: UploadFile, field: str, limit: int) -> bytes:
+    try:
+        return await limits.read_upload(upload, limit, what=field)
+    except TooLarge as exc:
+        raise HTTPException(413, str(exc)) from exc
+
+
+async def _read_portrait_upload(upload) -> bytes:
+    return await capped_read(upload, 1024)
+
+
+def read_stored_upload(path) -> bytes:
+    with open(path, "rb") as handle:
+        return handle.read(1024)
+
+
+async def save_upload(upload: UploadFile, handle) -> None:
+    while chunk := await upload.read(1024 * 1024):
+        handle.write(chunk)

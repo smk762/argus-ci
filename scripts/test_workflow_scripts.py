@@ -665,8 +665,27 @@ class BombadilViolatedStep(unittest.TestCase):
                 Path(tmp, "bombadil-output/trace.jsonl").write_text(trace, encoding="utf-8")
             out = Path(tmp, "out")
             env = {**os.environ, "RUNNER_TEMP": tmp, "GITHUB_WORKSPACE": tmp, "GITHUB_OUTPUT": str(out)}
-            r = subprocess.run(["bash", "-e", "-c", run], env=env, capture_output=True, text=True)  # `run:`'s default
+            r = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                env=env,
+                capture_output=True,
+                text=True,
+            )  # GitHub's default bash shell: bash --noprofile --norc -eo pipefail {0}
             return r.returncode, out.read_text(encoding="utf-8") if out.exists() else ""
+
+    def test_violated_uses_github_default_bash_flags(self):
+        from unittest import mock
+
+        seen: list[list[str]] = []
+
+        def fake_run(argv, **kwargs):
+            seen.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(subprocess, "run", fake_run):
+            self.violated("")
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][:6], ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c"])
 
     # GitHub's runner has jq, and must run this; a sandbox without it can't.
     @unittest.skipUnless(shutil.which("jq") or os.environ.get("GITHUB_ACTIONS"), "needs jq")
@@ -680,6 +699,40 @@ class BombadilViolatedStep(unittest.TestCase):
             with self.subTest(trace=trace):
                 rc, out = self.violated(trace)
                 self.assertEqual((rc, out), (1, ""))
+
+
+class SuiteRulesPromptsStep(unittest.TestCase):
+    """suite-rules.yml's `Test prompts` step must fail closed when the base ref does not resolve."""
+
+    WF = Path(__file__).resolve().parent.parent / ".github/workflows/suite-rules.yml"
+
+    def test_unresolved_base_fails_instead_of_skipping_prompt_allowlist_guard(self):
+        steps = [s for job in yaml.safe_load(self.WF.read_text(encoding="utf-8"))["jobs"].values() for s in job["steps"]]
+        run = next(s["run"] for s in steps if s.get("name") == "Test prompts")
+        with tempfile.TemporaryDirectory() as tmp:
+            git_env = {
+                **os.environ,
+                "GIT_AUTHOR_NAME": "t",
+                "GIT_AUTHOR_EMAIL": "t@e",
+                "GIT_COMMITTER_NAME": "t",
+                "GIT_COMMITTER_EMAIL": "t@e",
+                "GIT_CONFIG_GLOBAL": "/dev/null",
+                "GIT_CONFIG_NOSYSTEM": "1",
+            }
+            subprocess.run(["git", "-C", tmp, "init", "-q", "-b", "dev"], check=True, env=git_env)
+            Path(tmp, "x.py").write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "-C", tmp, "add", "x.py"], check=True, env=git_env)
+            subprocess.run(["git", "-C", tmp, "commit", "-qm", "init"], check=True, env=git_env)
+            env = {**git_env, "BASE_REF": "nonexistent-branch", "EVENT_BEFORE": "", "DEFAULT_BRANCH": "dev"}
+            r = subprocess.run(
+                ["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                cwd=tmp,
+                env=env,
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("::error::", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

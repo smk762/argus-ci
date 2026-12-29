@@ -194,33 +194,30 @@ rules:
           - pattern: $ZF.read(...)
       - pattern-either:
           - pattern: $TF.extractfile(...).read()
-          - pattern: $TF.extractfile(...).read(None)
           - patterns:
               - pattern: $TF.extractfile(...).read($N)
-              - metavariable-comparison:
+              - metavariable-regex:
                   metavariable: $N
-                  comparison: $N < 0
+                  regex: '^(?!0*[1-9][0-9_]*$)'
       - patterns:
           - pattern-inside: |
               $FH = $TF.extractfile(...)
               ...
           - pattern-either:
               - pattern: $FH.read()
-              - pattern: $FH.read(None)
               - patterns:
                   - pattern: $FH.read($N)
-                  - metavariable-comparison:
+                  - metavariable-regex:
                       metavariable: $N
-                      comparison: $N < 0
+                      regex: '^(?!0*[1-9][0-9_]*$)'
       - patterns:
           - pattern-inside: |
               with $TF.extractfile(...) as $FH:
                 ...
           - pattern-either:
               - pattern: $FH.read()
-              - pattern: $FH.read(None)
               - patterns:
                   - pattern: $FH.read($N)
-                  - metavariable-comparison:
+                  - metavariable-regex:
                       metavariable: $N
-                      comparison: $N < 0
+                      regex: '^(?!0*[1-9][0-9_]*$)'

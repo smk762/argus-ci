@@ -173,9 +173,16 @@ class Judged(unittest.TestCase):
         self.assertEqual(lines(src), [])
         self.assertEqual(lines(src.replace("self._check()", "other._check()")), [13])  # another object's method
 
+    def test_a_test_that_is_true_for_https_has_to_return_ahead(self):
+        head = "def f(url, tok):\n    scheme = urlsplit(url).scheme\n"
+        tests = ("scheme in {'https', 'wss'}", "scheme == 'https'", "url.startswith('https://')", "not scheme != 'https'")
+        raising = [lines(head + f"    if {t}:\n        raise ValueError\n" + self.CALL) for t in tests]
+        returning = [lines(head + f"    if {t}:\n        return\n" + self.CALL) for t in tests]
+        self.assertEqual((raising, returning), ([[5]] * len(tests), [[]] * len(tests)))
+
     def test_https_told_apart_by_hand(self):
         head = "def f(url, tok):\n    scheme = urlsplit(url).scheme\n"
-        for test, judged in (("scheme != 'https'", True), ("scheme in {'https', 'wss'}", True),
+        for test, judged in (("scheme != 'https'", True), ("scheme not in {'https', 'wss'}", True),
                              ("not url.startswith('https://')", True), ("scheme not in ('http', 'https')", False),
                              ("not url.startswith(('http://', 'https://'))", False), ("scheme != 'http'", False)):
             with self.subTest(test):

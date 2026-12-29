@@ -27,6 +27,22 @@ class Fleet(unittest.TestCase):
     def test_only_the_repos_table_is_read(self):
         self.assertEqual(check_fleet.repos(MAP), ["argus-a", "b"])
 
+    def test_repos_heading_edge_cases(self):
+        # Heading on line 1 with no preceding newline.
+        first_line = "## Repos\n\n| Repo |\n|---|\n| **argus-a** | svc |\n\n## Other\n| **nope** | x |\n"
+        self.assertEqual(check_fleet.repos(first_line), ["argus-a"])
+        # Missing "## Repos" section raises instead of falling back to the whole document.
+        no_section = "# Map\n\n## Overview\n\n| **not-a-repo** | x |\n"
+        with self.assertRaises(ValueError):
+            check_fleet.repos(no_section)
+        # Similar prefix headings must not match "## Repos".
+        similar = (
+            "# Map\n\n## Repository Notes\n\n| **wrong** | x |\n\n"
+            "## Repos-archived\n\n| **old** | x |\n\n"
+            "## Repos\n\n| **real** | svc |\n"
+        )
+        self.assertEqual(check_fleet.repos(similar), ["real"])
+
     def test_missing_callers(self):
         both = flow(call("suite-check.yml", SHA[2]), call("suite-rules.yml", SHA[2]))
         self.assertEqual(check_fleet.problems(["pyproject.toml"], both, RELEASES), [])

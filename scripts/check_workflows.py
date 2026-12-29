@@ -261,10 +261,31 @@ def _listed(base: str) -> list[str]:
     return names
 
 
+_FULL_RELEASE_TAG = re.compile(r"v[1-9]\d*\.\d+\.\d+")
+
+
+def _latest_release_tag() -> str:
+    r = subprocess.run(["git", "tag", "-l", "v*.*.*", "--sort=-v:refname"],
+                       capture_output=True, text=True, timeout=GIT_TIMEOUT)
+    if r.returncode:
+        raise RuntimeError(f"cannot list release tags: {r.stderr.strip()}")
+    for tag in r.stdout.splitlines():
+        if _FULL_RELEASE_TAG.fullmatch(tag.strip()):
+            return tag.strip()
+    raise RuntimeError("no vX.Y.Z release tag found; pass BASE explicitly or fetch tags")
+
+
 def main(argv: list[str]) -> int:
     if argv and argv[0] == "--pins":
         return _pins(Path(argv[1] if len(argv) > 1 else "."))
-    base = argv[0] if argv else "v1"
+    if argv:
+        base = argv[0]
+    else:
+        try:
+            base = _latest_release_tag()
+        except RuntimeError as exc:
+            print(f"::error::{exc}")
+            return 2
     if not _RELEASE_TAG.fullmatch(base):
         print(f"::error::BASE `{base}` is not a release tag (v1.5.1): another ref can hold the change being checked")
         return 2

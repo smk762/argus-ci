@@ -99,6 +99,23 @@ class At(unittest.TestCase):
                 code, out = self._main(base)
                 self.assertEqual(code, 2, out)
 
+    def test_default_base_resolves_to_latest_semver_release_tag(self):
+        git = ["git", "-c", "user.name=t", "-c", "user.email=t@t"]
+        wf_with_b = WF + "      b:\n        type: string\n"
+        Path(".github/workflows/w.yml").write_text(wf_with_b, encoding="utf-8")
+        subprocess.run([*git, "commit", "-qam", "add input b"], check=True, capture_output=True)
+        subprocess.run([*git, "tag", "v1.2.0"], check=True, capture_output=True)
+        # Drop input b; comparing against v1 would miss it, comparing against v1.2.0 catches it.
+        Path(".github/workflows/w.yml").write_text(
+            "on:\n  workflow_call:\n    inputs:\n      a:\n        type: string\npermissions:\n  contents: read\n",
+            encoding="utf-8",
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = main([])
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("input `b` was removed", out.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

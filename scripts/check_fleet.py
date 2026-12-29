@@ -42,10 +42,19 @@ _RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 _NOT_ITS_OWN = {"tests", "test", "fixtures", "node_modules", "template"}
 
 
+_REPOS_HEADING = re.compile(r"^## Repos[ \t]*$", re.M)
+_NEXT_HEADING = re.compile(r"^## ", re.M)
+
+
 def repos(suite_map: str) -> list[str]:
     """The names in the map's "## Repos" table, in order."""
-    section = suite_map.split("\n## Repos", 1)[-1].split("\n## ", 1)[0]
-    return [m.group(1) for line in section.splitlines() if (m := _ROW.match(line))]
+    m = _REPOS_HEADING.search(suite_map)
+    if m is None:
+        raise ValueError('suite map has no "## Repos" section')
+    rest = suite_map[m.end():]
+    end = _NEXT_HEADING.search(rest)
+    section = rest[:end.start()] if end else rest
+    return [row.group(1) for line in section.splitlines() if (row := _ROW.match(line))]
 
 
 def calls(workflows: dict[str, str]) -> dict[str, set[str]]:

@@ -413,13 +413,22 @@ class ReleaseNotes(unittest.TestCase):
     def publish(self, *, exists: bool) -> list[str]:
         """The `gh release` commands the publish step runs when a Release for the tag does or does not exist."""
         step = next(s for s in self.JOBS["github-release"]["steps"] if s.get("name") == "Create or update the GitHub Release")
+        sha = "a" * 40
         with tempfile.TemporaryDirectory() as d:
             gh = Path(d) / "gh"
-            gh.write_text(f'#!/bin/sh\n[ "$2" != view ] || exit {0 if exists else 1}\necho "$*" >> "{d}/calls"\n',
-                          encoding="utf-8")
+            gh.write_text(
+                f'#!/bin/sh\n'
+                f'if [ "$1" = api ]; then echo "commit {sha}"; exit 0; fi\n'
+                f'[ "$2" != view ] || exit {0 if exists else 1}\n'
+                f'echo "$*" >> "{d}/calls"\n',
+                encoding="utf-8",
+            )
             gh.chmod(0o755)
-            subprocess.run(["bash", "-e", "-c", step["run"]], cwd=d, check=True, capture_output=True, timeout=30,
-                           env={"PATH": f"{d}:{os.environ['PATH']}", "GITHUB_REF_NAME": "v1.4.0", "RUNNER_TEMP": d})
+            subprocess.run(
+                ["bash", "-e", "-c", step["run"]], cwd=d, check=True, capture_output=True, timeout=30,
+                env={"PATH": f"{d}:{os.environ['PATH']}", "GITHUB_REF_NAME": "v1.4.0",
+                     "GITHUB_REPOSITORY": "smk762/argus-ci", "VERIFIED_SHA": sha, "RUNNER_TEMP": d},
+            )
             return (Path(d) / "calls").read_text(encoding="utf-8").splitlines()
 
     def test_an_existing_draft_release_is_published(self):
@@ -510,6 +519,86 @@ class PagesDeployNewestTag(unittest.TestCase):
         rc, out = self.check("v1.2.0", "echo v1.1.0; exit 1")
         self.assertNotEqual(rc, 0)
         self.assertEqual(out, "")
+
+    def test_deploy_step_skips_upload_when_branch_or_tag_moved(self):
+        steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+        deploy_step = next(s for s in steps if s.get("id") == "deploy")
+        run = deploy_step["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp, "dist")
+            dist.mkdir()
+            ran = Path(tmp, "npx_ran")
+            Path(tmp, "gh").write_text("#!/bin/sh\necho bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            Path(tmp, "npx").write_text(f"#!/bin/sh\ntouch {ran}\necho https://x.y.pages.dev\n", encoding="utf-8")
+            Path(tmp, "npx").chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "GITHUB_ACTION_PATH": str(self.ACTION),
+                "GITHUB_OUTPUT": str(Path(tmp, "out")),
+                "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary")),
+                "RUNNER_TEMP": tmp,
+                "EVENT": "push",
+                "REF": "refs/heads/dev",
+                "PROD_FROM": "tag",
+                "REPO": "o/r",
+                "GH_TOKEN": "tok",
+                "ENVIRONMENT": "staging",
+                "BRANCH": "dev",
+                "DIR": str(dist),
+                "PROJECT": "demo",
+                "SITE": "https://demo.example",
+                "SHA": "a" * 40,
+                "KEY": "k",
+                "INDEXNOW": "false",
+                "WRANGLER": "4.162.0",
+            }
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(ran.exists(), "wrangler was invoked even though branch moved past SHA")
+            self.assertIn("skipping upload", r.stdout)
+
+
+class ReleaseTagPublish(unittest.TestCase):
+    """release-tag.yml verifies the tag still points to the verified commit before creating a Release."""
+
+    WF = Path(__file__).resolve().parent.parent / ".github/workflows/release-tag.yml"
+
+    def test_release_job_refuses_moved_tag(self):
+        wf = yaml.safe_load(self.WF.read_text(encoding="utf-8"))
+        self.assertIn("sha", wf["jobs"]["signed"].get("outputs") or {})
+        steps = wf["jobs"]["github-release"]["steps"]
+        publish = next(s for s in steps if s.get("name") == "Create or update the GitHub Release")
+        self.assertIn("VERIFIED_SHA", publish.get("env") or {})
+        with tempfile.TemporaryDirectory() as tmp:
+            created = Path(tmp, "created")
+            Path(tmp, "notes.md").write_text("notes\n", encoding="utf-8")
+            gh_script = (
+                "#!/bin/sh\n"
+                'if [ "$1" = "api" ]; then\n'
+                '  echo "commit bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"\n'
+                '  exit 0\n'
+                'fi\n'
+                f'if [ "$1" = "release" ] && [ "$2" = "create" ]; then touch {created}; exit 0; fi\n'
+                'exit 1\n'
+            )
+            Path(tmp, "gh").write_text(gh_script, encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "RUNNER_TEMP": tmp,
+                "GITHUB_REF_NAME": "v1.6.0",
+                "GITHUB_REPOSITORY": "smk762/argus-ci",
+                "GH_TOKEN": "tok",
+                "VERIFIED_SHA": "a" * 40,
+            }
+            r = subprocess.run(["bash", "-e", "-c", publish["run"]], env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, r.stdout)
+            self.assertFalse(created.exists(), "gh release create ran even though tag moved")
+            self.assertIn("not verified commit", r.stdout)
 
 
 class BombadilViolatedStep(unittest.TestCase):

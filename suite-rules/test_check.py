@@ -1635,6 +1635,17 @@ class Batch5Scan(unittest.TestCase):
         lines = sorted(h.line for h in hits if h.rule == "http-middleware")
         self.assertEqual(lines, [2, 3])
 
+    def _lines(self, rule_id, src):
+        rule = next(r for r in check.load_rules()[0] if r.id == rule_id)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(src, encoding="utf-8")
+            return sorted(h.line for h in check.scan(Path(d), ["app.py"], rules=[rule], exclude=()) if h.rule == rule_id)
+
+    def test_http_middleware_names_only_the_module_that_exists(self):
+        src = ("from fastapi.middleware.base import BaseHTTPMiddleware\n"
+               "from starlette.middleware.base import BaseHTTPMiddleware\n")
+        self.assertEqual(self._lines("http-middleware", src), [2])
+
     def test_unbounded_read_flags_variable_size_tar_extractfile(self):
         src = (
             "def f(tf, member, size):\n"

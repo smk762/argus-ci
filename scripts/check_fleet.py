@@ -149,7 +149,7 @@ def read_repo(name: str) -> tuple[list[str], dict[str, str]] | None:
 
 
 def release_tags() -> list[tuple[str, str]]:
-    r = subprocess.run(["git", "for-each-ref", "--format=%(refname:short) %(*objectname) %(objectname)", "refs/tags/v*"],
+    r = subprocess.run(["git", "for-each-ref", "--format=%(refname) %(*objectname) %(objectname)", "refs/tags/v*"],
                        capture_output=True, text=True, check=True, timeout=TIMEOUT)
     found = []
     for line in r.stdout.splitlines():

@@ -26,6 +26,7 @@ the Release page does not resolve relative ones.
 ### Fixed
 
 - A quoted value after a `---` document marker is read as YAML by `adr/decisions.py`, the image pin check and the Dependabot check.
+- The fleet check finds a release tag that shares its name with a branch.
 
 ## [1.6.0] - 2026-12-28
 

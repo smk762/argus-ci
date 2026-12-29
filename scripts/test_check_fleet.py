@@ -1,6 +1,9 @@
 """check_fleet.py: the map's rows, what a repo calls, and how far behind its pin is. No network."""
 import io
+import os
+import subprocess
 import sys
+import tempfile
 import unittest
 import urllib.error
 from contextlib import redirect_stdout
@@ -139,6 +142,22 @@ class Fleet(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not https"):
             check_fleet._fetch("http://api.github.com/repos/smk762/argus-a")
 
+
+class Shapes(unittest.TestCase):
+    def test_a_tag_is_found_beside_a_branch_of_its_name(self):
+        with tempfile.TemporaryDirectory() as d:
+            git = ["git", "-C", d, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "tag.gpgsign=false",
+                   "-c", "commit.gpgsign=false"]
+            for args in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "a"], ["tag", "v1.2.0"],
+                         ["branch", "v1.2.0"]):
+                subprocess.run([*git, *args], check=True, capture_output=True)
+            back = os.getcwd()
+            os.chdir(d)
+            try:
+                found = [tag for tag, _ in check_fleet.release_tags()]
+            finally:
+                os.chdir(back)
+        self.assertEqual(found, ["v1.2.0"])
 
 if __name__ == "__main__":
     unittest.main()

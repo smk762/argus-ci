@@ -1391,6 +1391,12 @@ class OracleTest(unittest.TestCase):
         )
         self.assertEqual(ipj.analyze_source(good_resolver), [])
 
+    def test_fullmatch_of_a_keyword_string_checks_it(self):
+        for check in ("re.fullmatch(PAT, string=name)", "fullmatch(PAT, string=name)", "PAT.fullmatch(string=name)"):
+            with self.subTest(check):
+                src = f"def f(root, name):\n    if not {check}:\n        raise ValueError\n    (root / name).read_text()\n"
+                self.assertEqual(ipj.analyze_source(src), [])
+
 
 if __name__ == "__main__":
     unittest.main()

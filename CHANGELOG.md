@@ -17,6 +17,10 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Fixed
+
+- `inter-path-join` no longer reports a name checked by `fullmatch(..., string=name)`.
+
 ## [1.6.0] - 2026-12-28
 
 ### Added

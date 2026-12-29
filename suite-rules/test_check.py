@@ -1487,8 +1487,9 @@ class Batch5Rules(unittest.TestCase):
 
     def test_admin_fail_open_matches_additional_credential_names(self):
         text = (check.HERE / "semgrep" / "admin-fail-open.yml").read_text(encoding="utf-8")
-        rx = re.compile(r"(?i)^[\w.]*(token|secret|api_?key|password|passwd|credential|expected|admin_?key)\w*$")
-        self.assertIn("password|passwd|credential|expected|admin_?key", text)
+        found = set(re.findall(r"regex: (\(\?i\)\^\[\\w\.\]\*\(token.*)$", text, re.MULTILINE))
+        self.assertEqual(len(found), 1, found)  # every use of it reads one regex
+        rx = re.compile(found.pop())
         for name in ("password", "passwd", "credential", "expected", "admin_key", "api_token"):
             self.assertIsNotNone(rx.match(name), name)
 

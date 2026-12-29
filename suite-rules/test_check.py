@@ -1646,6 +1646,27 @@ class Batch5Scan(unittest.TestCase):
                "from starlette.middleware.base import BaseHTTPMiddleware\n")
         self.assertEqual(self._lines("http-middleware", src), [2])
 
+    def test_subprocess_timeout_follows_a_popen_kept_on_self(self):
+        src = (
+            "import asyncio\n"
+            "from subprocess import Popen\n"
+            "class Child:\n"
+            "    def start(self, cmd):\n"
+            "        if cmd:\n"
+            "            self.proc = Popen(cmd)\n"
+            "    def stop(self):\n"
+            "        self.proc.wait()\n"
+            "        self.proc.communicate()\n"
+            "        self.proc.wait(timeout=5)\n"
+            "        self.proc.communicate(None, 5)\n"
+            "class Other:\n"
+            "    async def start(self, cmd):\n"
+            "        self.proc = await asyncio.create_subprocess_exec(cmd)\n"
+            "    async def stop(self):\n"
+            "        await self.proc.wait()\n"
+        )
+        self.assertEqual(self._lines("subprocess-timeout", src), [8, 9])
+
     def test_unbounded_read_flags_variable_size_tar_extractfile(self):
         src = (
             "def f(tf, member, size):\n"

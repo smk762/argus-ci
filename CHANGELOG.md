@@ -26,6 +26,7 @@ the Release page does not resolve relative ones.
 ### Fixed
 
 - Suite rule `http-middleware` no longer looks for `fastapi.middleware.base`, a module that doesn't exist.
+- Suite rule `subprocess-timeout` also reports a `Popen` kept on `self` and waited on with no timeout in another method. A caller with that shape sees a new hit.
 
 ## [1.6.0] - 2026-12-28
 

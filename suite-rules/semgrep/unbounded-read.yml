@@ -194,6 +194,12 @@ rules:
           - pattern: $ZF.read(...)
       - pattern-either:
           - pattern: $TF.extractfile(...).read()
+          - pattern: $TF.extractfile(...).read(None)
+          - patterns:
+              - pattern: $TF.extractfile(...).read($N)
+              - metavariable-comparison:
+                  metavariable: $N
+                  comparison: $N < 0
           - patterns:
               - pattern: $TF.extractfile(...).read($N)
               - metavariable-regex:
@@ -205,6 +211,12 @@ rules:
               ...
           - pattern-either:
               - pattern: $FH.read()
+              - pattern: $FH.read(None)
+              - patterns:
+                  - pattern: $FH.read($N)
+                  - metavariable-comparison:
+                      metavariable: $N
+                      comparison: $N < 0
               - patterns:
                   - pattern: $FH.read($N)
                   - metavariable-regex:
@@ -216,6 +228,12 @@ rules:
                 ...
           - pattern-either:
               - pattern: $FH.read()
+              - pattern: $FH.read(None)
+              - patterns:
+                  - pattern: $FH.read($N)
+                  - metavariable-comparison:
+                      metavariable: $N
+                      comparison: $N < 0
               - patterns:
                   - pattern: $FH.read($N)
                   - metavariable-regex:

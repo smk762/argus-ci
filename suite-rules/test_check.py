@@ -820,10 +820,11 @@ class RuleExclusions(unittest.TestCase):
 
     def test_a_type_or_kind_is_compared_with_a_token_or_enum_constant(self):
         rx = self.regex("token-compare", "$L")
-        for name in ("Token.COMMA", "lexer.Token.COMMA", "tokens.OP", "Token.Comment.Single", "TOKEN_COMMA",
+        for name in ("Token.COMMA", "lexer.Token.COMMA", "token.OP", "Token.Comment.Single", "TOKEN_COMMA",
                      "lexer.TOKEN_COMMA", "AuthMethod.BEARER", "models.Credential.API_KEY"):
             self.assertTrue(rx.match(name), name)
-        for name in ("api_token", "token.value", "API_TOKEN", "settings.API_TOKEN", "client_secret", "Settings.api_token"):
+        for name in ("api_token", "token.value", "tokens.ADMIN", "tokens.OP", "API_TOKEN", "settings.API_TOKEN",
+                     "client_secret", "Settings.api_token"):
             self.assertFalse(rx.match(name), name)
 
     def test_only_http_and_https_are_a_scheme_allowlist(self):

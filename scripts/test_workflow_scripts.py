@@ -198,19 +198,56 @@ class Actionlint(unittest.TestCase):
             self.assertIn("actionlint.tar.gz: FAILED", r.stdout)
 
 
+_OWNER_TOKEN = re.compile(
+    r"^@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:/[A-Za-z0-9_.-]+)?$|^[^@\s]+@[^@\s]+\.[^@\s]+$"
+)
+_PINNED_SECRET_REF = re.compile(r"@(?:<sha>|[0-9a-f]{40}|v\d+\.\d+\.\d+)$")
+
+
+def _parse_codeowners(text: str) -> dict[str, list[str]]:
+    owned: dict[str, list[str]] = {}
+    for raw in text.splitlines():
+        stripped = raw.lstrip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        # Strip inline comment starting at the first unescaped '#'.
+        line = re.split(r"(?<!\\)#", stripped, maxsplit=1)[0].strip()
+        if not line:
+            continue
+        parts = line.split()
+        owners = [tok for tok in parts[1:] if _OWNER_TOKEN.match(tok)]
+        owned[parts[0]] = owners
+    return owned
+
+
 class Codeowners(unittest.TestCase):
     """The review gate covers itself: a PR can't drop an owner, or change a workflow, without asking one."""
 
     def test_the_gate_and_the_workflows_have_an_owner(self):
         text = (Path(__file__).resolve().parent.parent / ".github/CODEOWNERS").read_text(encoding="utf-8")
-        owned = {line.split()[0]: line.split()[1:] for line in text.splitlines() if line.strip() and line[0] != "#"}
+        owned = _parse_codeowners(text)
         for path in ("/.github/", "/.github/CODEOWNERS", "/AGENTS.md", "/CLAUDE.md",
                      "/.bolt/", "/scripts/", "/adr/", "/typecheck/", "/INVARIANTS.md"):
             self.assertTrue(owned.get(path), path)
 
+    def test_inline_comments_and_non_owners_do_not_satisfy_gate(self):
+        base_paths = ("/.github/CODEOWNERS", "/AGENTS.md", "/CLAUDE.md",
+                      "/.bolt/", "/scripts/", "/adr/", "/typecheck/", "/INVARIANTS.md")
+        valid_rest = "\n".join(f"{p} @smk762" for p in base_paths)
+        for bad_line in (
+            "/.github/ # owner removed",
+            "/.github/ placeholder",
+            "  # /.github/ @smk762",
+        ):
+            with self.subTest(bad_line=bad_line):
+                fake = f"{bad_line}\n{valid_rest}\n"
+                with mock.patch.object(Path, "read_text", return_value=fake):
+                    with self.assertRaises(AssertionError):
+                        self.test_the_gate_and_the_workflows_have_an_owner()
+
 
 class ReadmeExamples(unittest.TestCase):
-    """An example that hands argus-ci a secret pins it: `v1` moves, and what it moves to runs with the secret."""
+    """An example that hands argus-ci a secret pins it: moving refs change what runs with the secret."""
 
     def test_no_example_passes_a_secret_to_a_moving_tag(self):
         readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
@@ -220,8 +257,21 @@ class ReadmeExamples(unittest.TestCase):
             for ref, given in re.findall(r"uses: (smk762/argus-ci/\S+)(.*?)(?=\buses:|\Z)", block, re.DOTALL):
                 if re.search(r"\bsecrets\s*:|secrets\.", given):
                     checked += 1
-                    self.assertFalse(ref.endswith("@v1"), ref)
+                    self.assertRegex(ref, _PINNED_SECRET_REF, ref)
         self.assertGreaterEqual(checked, 3)
+
+    def test_rejects_any_moving_ref_not_only_v1(self):
+        for bad_ref in ("@main", "@dev", "@v2", "@v1.2", "@v1"):
+            with self.subTest(bad_ref=bad_ref):
+                fake = (
+                    "```yaml\n"
+                    f"uses: smk762/argus-ci/.github/workflows/docs-check.yml{bad_ref}\n"
+                    "secrets: inherit\n"
+                    "```\n"
+                ) * 3
+                with mock.patch.object(Path, "read_text", return_value=fake):
+                    with self.assertRaises(AssertionError):
+                        self.test_no_example_passes_a_secret_to_a_moving_tag()
 
 
 class SuiteRulesBaseline(unittest.TestCase):

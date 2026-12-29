@@ -181,7 +181,7 @@ jobs:
             echo "::error::Bombadil failed without writing $trace (tool error, bad version, or spec load failure)"
             exit 1
           fi
-          names="$((jq -r '.violations[]?.name' "$trace" 2>/dev/null || true) | sort -u | tr '\n' ' ' | sed 's/ *$//')"
+          names="$( (jq -r '.violations[]?.name' "$trace" 2>/dev/null || true) | sort -u | tr '\n' ' ' | sed 's/ *$//')"
           if [ -z "$names" ]; then
             echo "::error::Bombadil failed with no violations recorded in $trace (likely a crash or spec load failure)"
             exit 1

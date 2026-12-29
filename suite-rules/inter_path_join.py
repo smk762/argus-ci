@@ -1171,8 +1171,11 @@ def _fn_passthru_vars(fn: ast.FunctionDef | ast.AsyncFunctionDef,
                 unguarded, unresolved = _reassigned([stmt])
                 bound = _block_names(stmt) | _walrus_names(*(item.context_expr for item in stmt.items))
                 body_end = _walk(stmt.body, guarded - bound, resolved - bound)
-                # A context manager may swallow the body's raise, so the code after it stays reachable.
-                guarded, resolved = body_end if body_end is not None else (guarded - unguarded, resolved - unresolved)
+                # A context manager may swallow a raise partway through the body, so guards added
+                # inside may not have run even when the body can fall through normally.
+                merged = _merge(body_end, (guarded - unguarded, resolved - unresolved))
+                assert merged is not None
+                guarded, resolved = merged
         return guarded, resolved
 
     _walk(fn.body, set(), set())

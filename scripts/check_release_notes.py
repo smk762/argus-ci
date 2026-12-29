@@ -27,7 +27,7 @@ _RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 def needs_notes(path: str) -> bool:
     p = PurePosixPath(path)
     is_test = p.name.startswith("test_") or any(part in ("tests", "fixtures") for part in p.parts[:-1])
-    return p.parts[0] in CONSUMER_DIRS and len(p.parts) > 1 and not is_test
+    return len(p.parts) > 1 and p.parts[0] in CONSUMER_DIRS and not is_test
 
 
 def changelog_problem(changed: list[str], body: str) -> str | None:

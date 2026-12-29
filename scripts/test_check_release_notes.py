@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from check_release_notes import CONSUMER_DIRS, base_problem, changelog_problem  # noqa: E402
+from check_release_notes import CONSUMER_DIRS, base_problem, changelog_problem, needs_notes  # noqa: E402
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -45,6 +45,12 @@ class ConsumerDirs(unittest.TestCase):
                 self.assertRegex(owners, rf"(?m)^/{re.escape(d)}/ @\w")
                 self.assertIn(d, CONSUMER_DIRS)
 
+
+class EmptyPath(unittest.TestCase):
+    def test_an_empty_or_dot_path_needs_no_notes(self):
+        for path in ("", "."):
+            with self.subTest(path):
+                self.assertFalse(needs_notes(path))
 
 if __name__ == "__main__":
     unittest.main()

@@ -28,6 +28,7 @@ the Release page does not resolve relative ones.
 - A quoted value after a `---` document marker is read as YAML by `adr/decisions.py`, the image pin check and the Dependabot check.
 - The fleet check finds a release tag that shares its name with a branch.
 - The fleet check and the workflow checker report a workflow whose `jobs` is not a mapping instead of crashing.
+- The release-notes check no longer crashes on an empty path.
 
 ## [1.6.0] - 2026-12-28
 

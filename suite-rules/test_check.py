@@ -1619,6 +1619,73 @@ class Batch5Scan(unittest.TestCase):
             hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
         self.assertEqual(len([h for h in hits if h.rule == "unbounded-read"]), 2)
 
+    def test_http_middleware_reports_qualified_subclass_after_bare_import(self):
+        src = (
+            "import starlette.middleware.base\n"
+            "from starlette.middleware.base import BaseHTTPMiddleware\n"
+            "class Qualified(starlette.middleware.base.BaseHTTPMiddleware):\n"
+            "    pass\n"
+        )
+        rule = next(r for r in check.load_rules()[0] if r.id == "http-middleware")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app.py"
+            p.write_text(src, encoding="utf-8")
+            hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
+        lines = sorted(h.line for h in hits if h.rule == "http-middleware")
+        self.assertEqual(lines, [2, 3])
+
+    def test_unbounded_read_flags_variable_size_tar_extractfile(self):
+        src = (
+            "def f(tf, member, size):\n"
+            "    a = tf.extractfile(member).read(member.size)\n"
+            "    fh = tf.extractfile(member)\n"
+            "    b = fh.read(size)\n"
+            "    with tf.extractfile(member) as h:\n"
+            "        c = h.read(size)\n"
+            "        ok = h.read(65536)\n"
+            "    return a, b, c, ok\n"
+        )
+        rule = next(r for r in check.load_rules()[0] if r.id == "unbounded-read")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app.py"
+            p.write_text(src, encoding="utf-8")
+            hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
+        lines = sorted(h.line for h in hits if h.rule == "unbounded-read")
+        self.assertEqual(lines, [2, 4, 6])
+
+    def test_token_compare_flags_plural_tokens_credential_constant(self):
+        src = (
+            "import token\n"
+            "def check_auth(tok, tokens, Token):\n"
+            "    a = tok.type == tokens.ADMIN\n"
+            "    b = tok.type == Token.COMMA\n"
+            "    c = tok.type == token.OP\n"
+            "    return a, b, c\n"
+        )
+        rule = next(r for r in check.load_rules()[0] if r.id == "token-compare")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app.py"
+            p.write_text(src, encoding="utf-8")
+            hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
+        lines = sorted(h.line for h in hits if h.rule == "token-compare")
+        self.assertEqual(lines, [3])
+
+    def test_data_path_join_propagates_taint_through_unlisted_helper(self):
+        src = (
+            "import json\n"
+            "from pathlib import Path\n"
+            "def load(raw, root, normalize):\n"
+            "    data = json.loads(raw)\n"
+            "    rel = normalize(data['name'])\n"
+            "    return (Path(root) / rel).read_text()\n"
+        )
+        rule = next(r for r in check.load_rules()[0] if r.id == "data-path-join")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app.py"
+            p.write_text(src, encoding="utf-8")
+            hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
+        self.assertEqual(len([h for h in hits if h.rule == "data-path-join"]), 1)
+
 
 class BaselineCli(unittest.TestCase):
     def test_baseline_refuses_explicit_paths_and_preserves_existing_file(self):

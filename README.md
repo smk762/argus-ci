@@ -529,7 +529,9 @@ auditor doesn't count their hits as findings:
 - `sibling-checkout-read`: no path into a sibling repo's checkout (`../argus-x`, `/home/<user>/argus-x`,
   `.parent / "argus-x"`). Repos talk over HTTP or a versioned schema (SUITE.md's shared rules).
 - `cortex-copy`: no local copy of a helper cortex ships (`safe_join`, `safe_name`, `env_flag`,
-  `WriteGuard`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`.
+  `WriteGuard`, `limits.read_upload`, `DEFAULT_EXPOSED_LABELS`). Import it from `argus_cortex`. An upload reader needs
+  the name and a body that reads the upload itself, so a wrapper around cortex's `read_upload` that maps `TooLarge` to
+  a 413 is left alone.
 - `cortex-fs-copy`: no copy of `argus_cortex.fs.safe_join` under another name: a function named like a path helper
   (`_inside`, `_within`, `_resolve_within`, `resolve_under_root`, `contained`, `_confined`, `_confine_folder`, ...)
   that resolves a path, checks it is under a root, and hands it back or raises. A predicate (`-> bool`) is left

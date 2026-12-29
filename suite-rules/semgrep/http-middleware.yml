@@ -17,7 +17,3 @@ rules:
       - patterns:
           - pattern: "class $C(..., starlette.middleware.base.BaseHTTPMiddleware, ...): ..."
           - focus-metavariable: $C
-          # The import line already reports a class that names it bare.
-          - pattern-not-inside: |
-              from starlette.middleware.base import BaseHTTPMiddleware
-              ...

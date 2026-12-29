@@ -23,6 +23,8 @@ env:
 jobs:
   signed:
     runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.verify.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -39,11 +41,13 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: git fetch --no-tags --unshallow origin "+refs/tags/$TAG:refs/tags/$TAG"
       - name: git bolt verify tag
+        id: verify
         env:
           TAG: ${{ github.ref_name }}
         run: |
           git config gpg.ssh.allowedSignersFile "$GITHUB_WORKSPACE/.bolt/release-signers"
           git bolt verify tag "$TAG"
+          echo "sha=$(git rev-parse "$TAG^{commit}")" >> "$GITHUB_OUTPUT"
 
   github-release:
     needs: signed
@@ -53,6 +57,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.signed.outputs.sha }}
           persist-credentials: false
       # The same extraction as argus-pkg-template's release.yml.
       - name: Take the release notes from CHANGELOG.md
@@ -67,11 +72,28 @@ jobs:
       - name: Create or update the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERIFIED_SHA: ${{ needs.signed.outputs.sha }}
         run: |
           tag="$GITHUB_REF_NAME"
+          if [ -z "$VERIFIED_SHA" ]; then
+            echo "::error::missing verified commit SHA from signed job"
+            exit 1
+          fi
+          remote_obj=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.type + " " + .object.sha')
+          obj_type=${remote_obj%% *}
+          obj_sha=${remote_obj#* }
+          if [ "$obj_type" = "tag" ]; then
+            remote_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$obj_sha" --jq '.object.sha')
+          else
+            remote_sha="$obj_sha"
+          fi
+          if [ "$remote_sha" != "$VERIFIED_SHA" ]; then
+            echo "::error::tag $tag now points to $remote_sha, not verified commit $VERIFIED_SHA"
+            exit 1
+          fi
           if gh release view "$tag" >/dev/null 2>&1; then # a re-run, or a Release made by hand
             # `view` finds a draft too, and `edit` leaves it one unless told otherwise.
-            gh release edit "$tag" --draft=false --verify-tag --notes-file "$RUNNER_TEMP/notes.md"
+            gh release edit "$tag" --draft=false --verify-tag --target "$VERIFIED_SHA" --notes-file "$RUNNER_TEMP/notes.md"
           else
-            gh release create "$tag" --verify-tag --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release create "$tag" --verify-tag --target "$VERIFIED_SHA" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
           fi

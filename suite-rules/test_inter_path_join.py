@@ -1403,6 +1403,84 @@ class OracleTest(unittest.TestCase):
                 src = f"def f(root, name):\n    match name:\n        case {pattern}:\n            (root / name).read_text()\n"
                 self.assertEqual(ipj.analyze_source(src), [])
 
+    def test_inside_root_rejects_and_boolop(self):
+        import ast
+
+        and_expr = ast.parse("p == root and root in p.parents", mode="eval").body
+        self.assertIsNone(ipj._inside_root(and_expr, {"p"}))
+        or_expr = ast.parse("p == root or root in p.parents", mode="eval").body
+        self.assertEqual(ipj._inside_root(or_expr, {"p"}), "p")
+
+    def test_return_joined_unwraps_set_dict_and_starred(self):
+        for ret in ("{p}", "{'k': p}", "{p: 1}", "[*p]", "(prefix, *p)", "{**p}"):
+            with self.subTest(ret=ret):
+                src = (
+                    "def build_paths(root, name, prefix):\n"
+                    "    p = root / name\n"
+                    f"    return {ret}\n"
+                )
+                self.assertTrue(ipj.analyze_source(src))
+        safe = (
+            "def build_paths(root, name):\n"
+            "    p = safe_join(root, name)\n"
+            "    return {'k': p}\n"
+        )
+        self.assertEqual(ipj.analyze_source(safe), [])
+
+    def test_resolver_helper_invalidates_rebound_parameter(self):
+        rebound = (
+            "def fake_resolver(p):\n"
+            "    p = load()\n"
+            "    return p.resolve()\n"
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    r = fake_resolver(p)\n"
+            "    if not r.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(rebound))
+        branch_rebound = (
+            "def maybe_fake(p, cond):\n"
+            "    if cond:\n"
+            "        p = load()\n"
+            "    return p.resolve()\n"
+            "def f(root, name, cond):\n"
+            "    p = root / name\n"
+            "    r = maybe_fake(p, cond)\n"
+            "    if not r.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(branch_rebound))
+        deep_chain = (
+            "def deep_resolver(p):\n"
+            "    a = p\n"
+            "    b = a\n"
+            "    c = b\n"
+            "    d = c\n"
+            "    return d.resolve()\n"
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    r = deep_resolver(p)\n"
+            "    if not r.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertEqual(ipj.analyze_source(deep_chain), [])
+
+    def test_with_block_swallowed_exception_does_not_preserve_inner_guard(self):
+        src = (
+            "from contextlib import suppress\n"
+            "def maybe_clean(name):\n"
+            "    with suppress(Exception):\n"
+            "        check()\n"
+            "        name = safe_name(name)\n"
+            "    return name\n"
+        )
+        fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
+        self.assertIn("name", ipj._fn_passthru_vars(fn))
+
 
 if __name__ == "__main__":
     unittest.main()

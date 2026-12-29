@@ -17,6 +17,12 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Changed
+
+- Suite rule `cortex-copy` also reports a local copy of `argus_cortex.limits.read_upload`. A wrapper that calls
+  cortex's is left alone. A baseline already covers this rule, so a new hit can't enter it: import cortex's helper
+  ([agent-composer#267](https://github.com/smk762/agent-composer/issues/267)).
+
 ### Fixed
 
 - `inter-path-join` no longer reports a name checked by `fullmatch(..., string=name)`.

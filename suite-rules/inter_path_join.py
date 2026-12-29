@@ -1339,9 +1339,11 @@ def _is_suppress(node: ast.AST) -> bool:
 
 
 def _literal_pattern(pattern: ast.AST) -> bool:
-    """A `case` pattern that matches only constants: `"a"`, `"a" | "b"`."""
+    """A `case` pattern that matches only constants: `"a"`, `"a" | "b"`, `None`, `True`."""
     if isinstance(pattern, ast.MatchOr):
         return all(_literal_pattern(p) for p in pattern.patterns)
+    if isinstance(pattern, ast.MatchSingleton):
+        return True
     return isinstance(pattern, ast.MatchValue) and _is_constant_expr(pattern.value)
 
 

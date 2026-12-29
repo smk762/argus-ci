@@ -1397,6 +1397,12 @@ class OracleTest(unittest.TestCase):
                 src = f"def f(root, name):\n    if not {check}:\n        raise ValueError\n    (root / name).read_text()\n"
                 self.assertEqual(ipj.analyze_source(src), [])
 
+    def test_a_singleton_case_is_a_literal(self):
+        for pattern in ("None", "True | False", "'a' | None"):
+            with self.subTest(pattern):
+                src = f"def f(root, name):\n    match name:\n        case {pattern}:\n            (root / name).read_text()\n"
+                self.assertEqual(ipj.analyze_source(src), [])
+
 
 if __name__ == "__main__":
     unittest.main()

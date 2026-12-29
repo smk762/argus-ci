@@ -20,6 +20,7 @@ the Release page does not resolve relative ones.
 ### Fixed
 
 - `inter-path-join` no longer reports a name checked by `fullmatch(..., string=name)`.
+- `inter-path-join` treats `case None`, `case True` and `case False` as literal cases.
 
 ## [1.6.0] - 2026-12-28
 

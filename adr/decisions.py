@@ -10,7 +10,7 @@ The triggers, read from the diff between REF and HEAD (this list is their only s
   * a compose service or a port added, in a `*compose*.yml` / `.yaml` file;
   (files under a tests/, test/, fixtures/ or testdata/ directory are test data and never trigger)
   * a wire schema's major version bumped: a `*_version` property's default or const in a `*schema*.json` whose major
-    number goes up. Within a list (`oneOf` branches) a major counts as bumped when it goes away and a higher one is
+    number goes up (or a wire schema removed with no matching replacement). Within a list (`oneOf` branches) a major counts as bumped when it goes away and a higher one is
     there; a branch added beside the old ones, or the branches reordered, is not a bump;
   * a public module removed under `src/` (no path part starting with `_`), or a name removed from a module's
     `__all__`, or the whole `__all__` removed. In a library repo (LIBRARIES: argus-cortex, whose modules every stage imports, and argus-atlas,
@@ -399,14 +399,17 @@ def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
 
 
 def wire_schema_renames(changes: list[Change]) -> list[str]:
-    """Compare deleted and added schema files so a renamed or moved schema cannot hide a major bump."""
+    """Compare deleted and added schema files so a renamed, moved, or removed schema cannot hide a breaking change."""
     deleted = [(p, old) for p, old, new in changes if relevant(p) and _is_schema(p) and old is not None and new is None]
     added = [(p, new) for p, old, new in changes if relevant(p) and _is_schema(p) and old is None and new is not None]
     out: list[str] = []
     for dp, old in deleted:
         d_path = PurePosixPath(dp)
         same = [(ap, new) for ap, new in added if PurePosixPath(ap).parent == d_path.parent or PurePosixPath(ap).name == d_path.name]
-        for ap, new in (same or added):
+        if not same:
+            out.append(f"{dp}: removes wire schema")
+            continue
+        for ap, new in same:
             out.extend(wire_schema(ap, old, new))
     return out
 

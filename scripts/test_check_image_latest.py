@@ -274,5 +274,16 @@ class ImageLatest(unittest.TestCase):
             self.assertFalse(_opens_scalar(s, s.index("'"), in_flow=True), msg=s)
 
 
+class DocumentMarker(unittest.TestCase):
+    def test_a_quote_after_the_document_marker_opens_a_value(self):
+        import check_dependabot
+        import check_image_latest
+
+        for module in (check_image_latest, check_dependabot):
+            for line in ("--- 'ubuntu:latest'", '---  "a # b"', "--- ['x']"):
+                with self.subTest(module.__name__, line=line):
+                    self.assertTrue(module._opens_scalar(line, line.index(line.strip("- ")[0])))
+            self.assertFalse(module._opens_scalar("a --- 'x'", 6))
+
 if __name__ == "__main__":
     unittest.main()

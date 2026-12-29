@@ -23,6 +23,10 @@ the Release page does not resolve relative ones.
   cortex's is left alone. A baseline already covers this rule, so a new hit can't enter it: import cortex's helper
   ([agent-composer#267](https://github.com/smk762/agent-composer/issues/267)).
 
+### Fixed
+
+- A quoted value after a `---` document marker is read as YAML by `adr/decisions.py`, the image pin check and the Dependabot check.
+
 ## [1.6.0] - 2026-12-28
 
 ### Added

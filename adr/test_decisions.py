@@ -529,5 +529,9 @@ class Git(unittest.TestCase):
         self.assertEqual(moved_renamed, ["schemas/v2/new_schema.json: `schema_version` major version 1.0 -> 2.0"])
 
 
+class DocumentMarker(unittest.TestCase):
+    def test_a_quote_after_the_document_marker_opens_a_value(self):
+        self.assertTrue(decisions._opens_scalar("--- 'a # b'", 4, False))
+
 if __name__ == "__main__":
     unittest.main()

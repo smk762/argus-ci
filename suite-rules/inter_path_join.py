@@ -540,6 +540,8 @@ _NEGATED = {ast.In: ast.NotIn, ast.Eq: ast.NotEq}
 
 def _inside_root(expr: ast.BoolOp, resolved: Set[str]) -> str | None:
     """The resolved `<var>` in `<var> == root or root in <var>.parents`: the negation of what `_outside_root` reads."""
+    if not isinstance(expr.op, ast.Or):
+        return None
     values: list[ast.expr] = []
     for v in expr.values:
         if not (isinstance(v, ast.Compare) and len(v.ops) == 1 and type(v.ops[0]) in _NEGATED):
@@ -1234,11 +1236,20 @@ def _return_joined(
         return jt
     if isinstance(val, ast.Name) and val.id in joined_vars and val.id not in sanitized:
         return joined_vars[val.id]
-    if isinstance(val, (ast.Tuple, ast.List)):
+    if isinstance(val, ast.Starred):
+        return _return_joined(val.value, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
+    if isinstance(val, (ast.Tuple, ast.List, ast.Set)):
         for el in val.elts:
             sub = _return_joined(el, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
             if sub:
                 return sub
+    if isinstance(val, ast.Dict):
+        for k, v in zip(val.keys, val.values):
+            for part in (k, v):
+                if part is not None:
+                    sub = _return_joined(part, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
+                    if sub:
+                        return sub
     if isinstance(val, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
         inner_tainted = set(tainted)
         inner_sanitized = set(sanitized)
@@ -1782,33 +1793,161 @@ def _is_resolver(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
     args = _positional_args(fn)
     if not args:
         return False
-    chain = {args[0].arg}
-    resolved: set[str] = set()
-    body = [n for s in fn.body for n in _walk_no_nested_defs(s)]
-    for _ in range(3):
-        for n in body:
-            if isinstance(n, ast.Assign):
-                src = _unwrap_path(n.value)
-                if isinstance(src, ast.Name) and src.id in chain:
-                    names = {t.id for t in n.targets if isinstance(t, ast.Name)}
-                    chain |= names
-                    if _resolve_source(n.value)[0]:
-                        resolved |= names
-    for n in body:  # nothing else may be stored in a name the result can come from
-        if isinstance(n, ast.Assign):
-            ok, s = _resolve_source(n.value)
-            if not (ok and s in chain):
-                resolved -= {x for t in n.targets for x in _stored_names(t)}
-        elif isinstance(n, (ast.AugAssign, ast.AnnAssign, ast.NamedExpr, ast.For)):
-            resolved -= _stored_names(n.target)
-    values = [n.value for n in body if isinstance(n, ast.Return) and n.value is not None
-              and not (isinstance(n.value, ast.Constant) and n.value.value is None)]
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+    saw_return = False
+    all_resolved = True
+    loop_exits: list[list[tuple[set[str], set[str]]]] = []
 
-    def is_resolved(v: ast.expr) -> bool:
-        ok, src = _resolve_source(v)
-        return (ok and src in chain) or (isinstance(v, ast.Name) and v.id in resolved)
+    def _merge_state(*states: tuple[set[str], set[str]] | None) -> tuple[set[str], set[str]] | None:
+        live = [s for s in states if s is not None]
+        if not live:
+            return None
+        return set.intersection(*(s[0] for s in live)), set.intersection(*(s[1] for s in live))
 
-    return bool(values) and all(is_resolved(v) for v in values)
+    def _bound_in_stmt(stmt: ast.AST) -> set[str]:
+        out: set[str] = set()
+        for n in _walk_no_nested_defs(stmt):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+                out.add(n.id)
+            elif isinstance(n, ast.ExceptHandler) and n.name:
+                out.add(n.name)
+            elif hasattr(ast, "match_case") and isinstance(n, ast.match_case):
+                for p in ast.walk(n.pattern):
+                    if name := (getattr(p, "name", None) or getattr(p, "rest", None)):
+                        out.add(name)
+        return out
+
+    def _apply_assign(targets: list[ast.expr], val: ast.expr, chain: set[str], resolved: set[str]) -> None:
+        whole = {t.id for t in targets if isinstance(t, ast.Name)}
+        unpacked = {x for t in targets for x in _stored_names(t)} - whole
+        chain -= unpacked
+        resolved -= unpacked
+        if not whole:
+            return
+        ok, rsrc = _resolve_source(val)
+        if ok and rsrc in chain:
+            chain |= whole
+            resolved |= whole
+            return
+        src = _unwrap_path(val)
+        if isinstance(src, ast.Name) and src.id in chain:
+            chain |= whole
+            if isinstance(val, ast.Name) and val.id in resolved:
+                resolved |= whole
+            else:
+                resolved -= whole
+        else:
+            chain -= whole
+            resolved -= whole
+
+    def _apply_walrus(expr: ast.AST | None, chain: set[str], resolved: set[str]) -> None:
+        if expr is None:
+            return
+        for n in _walk_no_nested_defs(expr):
+            if isinstance(n, ast.NamedExpr):
+                _apply_assign([n.target], n.value, chain, resolved)
+
+    def _walk(stmts: list[ast.stmt], chain: set[str], resolved: set[str]) -> tuple[set[str], set[str]] | None:
+        nonlocal saw_return, all_resolved
+        chain, resolved = set(chain), set(resolved)
+        for stmt in stmts:
+            if isinstance(stmt, defs):
+                continue
+            for f in ("value", "test", "subject", "iter"):
+                _apply_walrus(getattr(stmt, f, None), chain, resolved)
+            if isinstance(stmt, ast.Return):
+                v = stmt.value
+                if v is not None and not (isinstance(v, ast.Constant) and v.value is None):
+                    saw_return = True
+                    ok, src = _resolve_source(v)
+                    if not ((ok and src in chain) or (isinstance(v, ast.Name) and v.id in resolved)):
+                        all_resolved = False
+                return None
+            if isinstance(stmt, ast.Raise):
+                return None
+            if isinstance(stmt, (ast.Break, ast.Continue)):
+                if loop_exits:
+                    loop_exits[-1].append((set(chain), set(resolved)))
+                return None
+            if isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                if stmt.value is not None:
+                    targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+                    _apply_assign(targets, stmt.value, chain, resolved)
+                continue
+            if isinstance(stmt, ast.AugAssign):
+                bound = _stored_names(stmt.target)
+                chain -= bound
+                resolved -= bound
+                continue
+            if isinstance(stmt, ast.If):
+                merged = _merge_state(_walk(stmt.body, chain, resolved), _walk(stmt.orelse, chain, resolved))
+                if merged is None:
+                    return None
+                chain, resolved = merged
+                continue
+            if isinstance(stmt, (ast.For, ast.AsyncFor, ast.While)):
+                bound = _stored_names(stmt.target) if isinstance(stmt, (ast.For, ast.AsyncFor)) else set()
+                while True:
+                    exits: list[tuple[set[str], set[str]]] = []
+                    loop_exits.append(exits)
+                    body_end = _walk(stmt.body, chain - bound, resolved - bound)
+                    loop_exits.pop()
+                    nxt = _merge_state((chain, resolved), body_end, *exits)
+                    assert nxt is not None
+                    if nxt == (chain, resolved):
+                        break
+                    chain, resolved = nxt
+                merged = _merge_state((chain, resolved), _walk(stmt.orelse, chain, resolved))
+                assert merged is not None
+                chain, resolved = merged
+                continue
+            if isinstance(stmt, (ast.With, ast.AsyncWith)):
+                for item in stmt.items:
+                    _apply_walrus(item.context_expr, chain, resolved)
+                    if item.optional_vars is not None:
+                        bound = _stored_names(item.optional_vars)
+                        chain -= bound
+                        resolved -= bound
+                body_end = _walk(stmt.body, chain, resolved)
+                if body_end is not None:
+                    chain, resolved = body_end
+                else:
+                    bound = _bound_in_stmt(stmt)
+                    chain -= bound
+                    resolved -= bound
+                continue
+            if isinstance(stmt, _TRY_TYPES):
+                body_bound = _bound_in_stmt(stmt)
+                body_end = _walk(stmt.body, chain, resolved)
+                ends = [_walk(stmt.orelse, *body_end) if body_end is not None else None]
+                for h in stmt.handlers:
+                    hb = {h.name} if h.name else set()
+                    ends.append(_walk(h.body, chain - body_bound - hb, resolved - body_bound - hb))
+                _walk(stmt.finalbody, chain - body_bound, resolved - body_bound)
+                merged = _merge_state(*ends)
+                if merged is None:
+                    return None
+                merged = _walk(stmt.finalbody, *merged)
+                if merged is None:
+                    return None
+                chain, resolved = merged
+                continue
+            if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
+                case_ends = []
+                for case in stmt.cases:
+                    bound = {name for n in ast.walk(case.pattern)
+                             if (name := getattr(n, "name", None) or getattr(n, "rest", None))}
+                    c, r = chain - bound, resolved - bound
+                    _apply_walrus(case.guard, c, r)
+                    case_ends.append(_walk(case.body, c, r))
+                merged = _merge_state((chain, resolved), *case_ends)
+                assert merged is not None
+                chain, resolved = merged
+                continue
+        return chain, resolved
+
+    _walk(fn.body, {args[0].arg}, set())
+    return saw_return and all_resolved
 
 
 def _containment_check(

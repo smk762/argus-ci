@@ -5,7 +5,7 @@ rules:
     message: >-
       This redefines a helper that argus-cortex already ships. Shared code lives in cortex: import it
       (argus_cortex.fs.safe_join / safe_name, argus_cortex.server.env_flag / WriteGuard,
-      argus_cortex.moderation.nudenet.DEFAULT_EXPOSED_LABELS) so fixes reach every repo. The paved-road codemods
+      argus_cortex.limits.read_upload, argus_cortex.moderation.nudenet.DEFAULT_EXPOSED_LABELS) so fixes reach every repo. The paved-road codemods
       (ai-code-auditor#56) rewrite the common cases.
     metadata:
       class: fail_open
@@ -37,3 +37,32 @@ rules:
             ...
       - pattern: DEFAULT_EXPOSED_LABELS = ...
       - pattern: 'DEFAULT_EXPOSED_LABELS: $T = ...'
+      # A capped upload read. The name alone isn't enough: a repo may wrap cortex's read_upload to turn TooLarge into
+      # its own 413. So the body must read the upload it was given, async (`await upload.read(n)`) or through its
+      # `.file`. A read of something else (a stored upload on disk) is left alone.
+      - patterns:
+          - focus-metavariable: $F
+          - metavariable-regex:
+              metavariable: $F
+              regex: ^_*read_(\w+_)?upload(_(file|bytes|capped|bounded|limited))?$
+          - pattern-either:
+              - pattern: |
+                  def $F(..., $U, ...):
+                    ...
+                    <... await $U.read(...) ...>
+                    ...
+              - pattern: |
+                  def $F(..., $U: $T, ...):
+                    ...
+                    <... await $U.read(...) ...>
+                    ...
+              - pattern: |
+                  def $F(..., $U, ...):
+                    ...
+                    <... $U.file.read(...) ...>
+                    ...
+              - pattern: |
+                  def $F(..., $U: $T, ...):
+                    ...
+                    <... $U.file.read(...) ...>
+                    ...

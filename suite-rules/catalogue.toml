@@ -193,11 +193,12 @@ message = "This path reaches into a sibling repo's checkout. Call its service, o
 id = "cortex-copy"
 class = "fail_open"
 # SUITE.md shared rule: shared code lives in cortex, import it, don't copy it. A local copy of a
-# guard (safe_join, WriteGuard, the moderation labels) misses cortex's fixes and fails open.
+# guard (safe_join, WriteGuard, the moderation labels) misses cortex's fixes and fails open. read_upload needs the name
+# and the body, so a wrapper that calls cortex's and maps TooLarge to a 413 is left alone (agent-composer#267).
 kind = "convention"
 tool = "semgrep"
 severity = "LOW"
-message = "This redefines a helper argus-cortex ships (safe_join, safe_name, env_flag, WriteGuard, DEFAULT_EXPOSED_LABELS). Import it from argus_cortex instead."
+message = "This redefines a helper argus-cortex ships (safe_join, safe_name, env_flag, WriteGuard, limits.read_upload, DEFAULT_EXPOSED_LABELS). Import it from argus_cortex instead."
 
 [[rules]]
 id = "cortex-fs-copy"

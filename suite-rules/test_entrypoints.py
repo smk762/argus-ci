@@ -242,7 +242,9 @@ class Imports(unittest.TestCase):
             "src/widget/lib.py": "from widget.helpers import server\n",
             "src/widget/helpers.py": "def server():\n    return 1\n",
             "src/widget/cli.py": "",
-            ".importlinter": _contract("widget.lib\n            widget.helpers", "widget.cli"),
+            "src/widget/server.py": "",
+            ".importlinter": _contract("widget.lib\n            widget.helpers",
+                                       "widget.cli\n            widget.server"),
         }), [])
 
     def test_broken_importlinter_in_flat_layout_is_reported(self):

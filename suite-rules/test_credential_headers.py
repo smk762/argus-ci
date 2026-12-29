@@ -90,6 +90,28 @@ class Url(unittest.TestCase):
                 self.assertEqual(lines(src), [])
                 self.assertEqual(lines(src.replace("'https://a'", "http.base")), [2])
 
+    def test_unrelated_fixed_arg_does_not_mark_unjudged_url_safe(self):
+        for call in (
+            "send('https://fixed.example', user_url, headers=h)",
+            "fetch('https://fixed.example', target, headers=h)",
+            "get(user_url, 'https://fixed.example', headers=h)",
+            "request('https://fixed.example', user_url, headers=h)",
+            "send('https://fixed.example', url=user_url, headers=h)",
+        ):
+            with self.subTest(call=call):
+                src = f"def f(user_url, target, tok):\n    h = {{'Authorization': tok}}\n    {call}\n"
+                self.assertEqual(lines(src), [2])
+
+    def test_tuple_augassign_and_annassign_header_writes_are_flagged(self):
+        for stmt in (
+            'h["Authorization"], other = tok, 1',
+            'h["Authorization"] += tok',
+            'h["Authorization"]: str = tok',
+        ):
+            with self.subTest(stmt=stmt):
+                src = f"def f(url, tok):\n    h = {{}}\n    {stmt}\n    get(url, headers=h)\n"
+                self.assertEqual(lines(src), [3])
+
 
 class Judged(unittest.TestCase):
     CALL = "    get(url, headers={'Authorization': tok})\n"

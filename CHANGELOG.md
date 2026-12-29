@@ -21,6 +21,7 @@ the Release page does not resolve relative ones.
 
 - `inter-path-join` no longer reports a name checked by `fullmatch(..., string=name)`.
 - `inter-path-join` treats `case None`, `case True` and `case False` as literal cases.
+- A suite rule's comment waiver is read from anywhere in a comma-separated `noqa:` or `nosemgrep:` list.
 
 ## [1.6.0] - 2026-12-28
 

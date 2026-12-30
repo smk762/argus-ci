@@ -2060,7 +2060,9 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
                 grew = True
 
     sink_fns: dict[str, set[int | str]] = {}
-    for _ in range(2):
+    grew = True
+    while grew:
+        grew = False
         for fn in funcs:
             positional = [a.arg for a in _positional_args(fn)]
             by_position_only = {a.arg for a in fn.args.posonlyargs}
@@ -2068,8 +2070,9 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
             for name in _sunk_params(fn, sink_fns, passthru_fns):
                 params |= {positional.index(name)} if name in positional else set()
                 params |= {name} if name not in by_position_only else set()
-            if params:
+            if not params <= sink_fns.get(fn.name, set()):
                 sink_fns.setdefault(fn.name, set()).update(params)
+                grew = True
 
     # Pass 2: path-builder helpers returning unchecked joins (list per name so methods don't clobber each other)
     path_builders: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int, set[str], bool]]] = {}

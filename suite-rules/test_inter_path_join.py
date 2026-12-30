@@ -1529,6 +1529,19 @@ class OracleTest(unittest.TestCase):
             with self.subTest(expr=expr):
                 self.assertTrue(ipj.analyze_source(src))
 
+    def test_sink_parameter_propagation_reaches_fixpoint(self):
+        src = (
+            "def a(p):\n"
+            "    return b(p)\n"
+            "def b(p):\n"
+            "    return c(p)\n"
+            "def c(p):\n"
+            "    return open(p).read()\n"
+            "def entry(root, name):\n"
+            "    return a(root / name)\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+
 
 if __name__ == "__main__":
     unittest.main()

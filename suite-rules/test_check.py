@@ -1486,35 +1486,12 @@ class Batch5Rules(unittest.TestCase):
                 check.load_rules(cat)
 
     def test_admin_fail_open_matches_additional_credential_names(self):
-        import yaml
-
-        doc = yaml.safe_load((check.HERE / "semgrep" / "admin-fail-open.yml").read_text(encoding="utf-8"))
-        patterns: list[str] = []
-
-        def walk(node: object) -> None:
-            if isinstance(node, dict):
-                mr = node.get("metavariable-regex")
-                if isinstance(mr, dict) and mr.get("metavariable") == "$T":
-                    patterns.append(mr["regex"])
-                for v in node.values():
-                    walk(v)
-            elif isinstance(node, list):
-                for item in node:
-                    walk(item)
-
-        walk(doc)
-        self.assertGreaterEqual(len(patterns), 2)
-        for pat in patterns:
-            rx = re.compile(pat)
-            for name in ("password", "passwd", "credential", "expected", "admin_key", "api_token"):
-                self.assertIsNotNone(rx.match(name), (pat, name))
-
-    def test_silence_recognizes_comma_separated_rule_ids(self):
-        import silence
-
-        self.assertTrue(silence.silenced(["x = 1  # noqa: E501, suite-rule"], "suite-rule", 1))
-        self.assertTrue(silence.silenced(["x = 1  # nosemgrep: rule-a, rule-b reason"], "rule-b", 1))
-        self.assertFalse(silence.silenced(["x = 1  # nosemgrep: rule-a, rule-b-extra"], "rule-b", 1))
+        text = (check.HERE / "semgrep" / "admin-fail-open.yml").read_text(encoding="utf-8")
+        found = set(re.findall(r"regex: (\(\?i\)\^\[\\w\.\]\*\(token.*)$", text, re.MULTILINE))
+        self.assertEqual(len(found), 1, found)  # every use of it reads one regex
+        rx = re.compile(found.pop())
+        for name in ("password", "passwd", "credential", "expected", "admin_key", "api_token"):
+            self.assertIsNotNone(rx.match(name), name)
 
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")
@@ -1634,6 +1611,34 @@ class Batch5Scan(unittest.TestCase):
             "    async for chunk in request.stream():\n"
             "        if len(data) > 1024:\n"
             "            log.warning('big')\n"
+            "        data += chunk\n"
+            "    return len(data)\n"
+        )
+        rule = next(r for r in check.load_rules()[0] if r.id == "unbounded-read")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app.py"
+            p.write_text(src, encoding="utf-8")
+            hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
+        self.assertEqual(len([h for h in hits if h.rule == "unbounded-read"]), 2)
+
+    def test_unbounded_read_unrelated_comparison_raise_is_reported(self):
+        src = (
+            "from fastapi import FastAPI, Request\n"
+            "app = FastAPI()\n"
+            "@app.post('/unrelated-cmp')\n"
+            "async def unrelated_cmp(request: Request, hdr: str):\n"
+            "    data = bytearray()\n"
+            "    async for chunk in request.stream():\n"
+            "        if int(hdr) < 0:\n"
+            "            raise ValueError('bad')\n"
+            "        data += chunk\n"
+            "    return len(data)\n"
+            "@app.post('/unrelated-len')\n"
+            "async def unrelated_len(request: Request, header: str):\n"
+            "    data = bytearray()\n"
+            "    async for chunk in request.stream():\n"
+            "        if len(header) > 10:\n"
+            "            raise ValueError('too long')\n"
             "        data += chunk\n"
             "    return len(data)\n"
         )

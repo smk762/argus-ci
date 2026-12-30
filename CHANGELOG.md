@@ -23,6 +23,17 @@ the Release page does not resolve relative ones.
   cortex's is left alone. A baseline already covers this rule, so a new hit can't enter it: import cortex's helper
   ([agent-composer#267](https://github.com/smk762/agent-composer/issues/267)).
 
+### Fixed
+
+- A quoted value after a `---` document marker is read as YAML by `adr/decisions.py`, the image pin check and the Dependabot check.
+- The fleet check finds a release tag that shares its name with a branch.
+- The fleet check and the workflow checker report a workflow whose `jobs` is not a mapping instead of crashing.
+- The release-notes check no longer crashes on an empty path.
+- `inter-path-join` no longer reports a name checked by `fullmatch(..., string=name)`.
+- `inter-path-join` treats `case None`, `case True` and `case False` as literal cases.
+- A suite rule's comment waiver is read from anywhere in a comma-separated `noqa:` or `nosemgrep:` list.
+- `check.py scan` and `check` exit 2 on a named path outside `--root`, where some rules skipped it and reported no hits.
+
 ## [1.6.0] - 2026-12-28
 
 ### Added
@@ -137,7 +148,7 @@ the Release page does not resolve relative ones.
 ### Deprecated
 
 - The moving `v1` tag. It stays at v1.0.0 and gets no fixes: pin a release by commit SHA
-  ([ADR-0014](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0014-retire-the-moving-v1-tag.md)).
+  ([ADR-0014](https://github.com/smk762/argus-ci/blob/v1.5.1/docs/adr/0014-retire-the-moving-v1-tag.md)).
 
 ## [1.5.0] - 2026-12-24
 
@@ -253,7 +264,7 @@ the Release page does not resolve relative ones.
 
 - Release tags are signed with git-bolt and carry BLAKE3 digests of the commit they name, so a caller can verify its
   argus-ci pin (README, "Versioning";
-  [ADR-0013](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md)) (#124).
+  [ADR-0013](https://github.com/smk762/argus-ci/blob/v1.3.0/docs/adr/0013-sign-releases-with-git-bolt-consumers-verify-pins.md)) (#124).
 
 ### Changed
 
@@ -281,7 +292,7 @@ the Release page does not resolve relative ones.
 ### Added
 
 - `python-ci.yml`: an opt-in type check (`typecheck`, `typecheck-paths`), which is pinned mypy with a baseline that only
-  shrinks ([ADR-0012](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0012-python-ci-type-check-is-mypy-with-a-shrinking-baseline.md)), and an opt-in coverage
+  shrinks ([ADR-0012](https://github.com/smk762/argus-ci/blob/v1.1.0/docs/adr/0012-python-ci-type-check-is-mypy-with-a-shrinking-baseline.md)), and an opt-in coverage
   floor (`cov-fail-under`) (#118).
 - Suite rules `urllib-scheme-allowlist` (`ssrf`) (#92) and `admin-fail-open` (`fail_open`) (#112).
 - Convention suite rules `compose-loopback` (#107), `dockerfile-user-copy` (#110), `agent-instruction-owners` and
@@ -321,9 +332,9 @@ The first immutable release tag. Before it, callers could only follow the moving
 ### Changed
 
 - Every third-party action is pinned to a commit SHA
-  ([ADR-0010](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0010-pin-third-party-actions-to-commit-shas.md)) (#86).
+  ([ADR-0010](https://github.com/smk762/argus-ci/blob/v1.0.0/docs/adr/0010-pin-third-party-actions-to-commit-shas.md)) (#86).
 - A reusable workflow reads its scripts from the commit it was called at, so a caller can pin argus-ci by SHA
-  ([ADR-0011](https://github.com/smk762/argus-ci/blob/dev/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
+  ([ADR-0011](https://github.com/smk762/argus-ci/blob/v1.0.0/docs/adr/0011-consumers-pin-a-sha-scripts-follow-the-called-commit.md)) (#88).
 
 [Unreleased]: https://github.com/smk762/argus-ci/compare/v1.6.0...dev
 [1.6.0]: https://github.com/smk762/argus-ci/compare/v1.5.1...v1.6.0

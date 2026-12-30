@@ -62,3 +62,23 @@ async def len_comparison_no_exit(request: Request, log):
             log.warning("big")
         data += chunk
     return len(data)
+
+
+@app.post("/unrelated-cmp")
+async def unrelated_comparison_raise(request: Request, hdr: str):
+    data = bytearray()
+    async for chunk in request.stream():
+        if int(hdr) < 0:
+            raise ValueError("bad header")
+        data += chunk
+    return len(data)
+
+
+@app.post("/unrelated-len")
+async def unrelated_len_raise(request: Request, header: str):
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(header) > 10:
+            raise ValueError("header too long")
+        data += chunk
+    return len(data)

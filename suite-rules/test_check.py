@@ -1823,6 +1823,17 @@ class Batch5Scan(unittest.TestCase):
         )
         self.assertEqual(self._lines("subprocess-timeout", src), [5])
 
+    def test_subprocess_timeout_skips_awaited_waits(self):
+        src = (
+            "import subprocess\n"
+            "async def f(cmd):\n"
+            "    p = subprocess.Popen(cmd)\n"
+            "    await p.wait()\n"
+            "    await p.communicate()\n"
+            "    p.wait()\n"
+        )
+        self.assertEqual(self._lines("subprocess-timeout", src), [6])
+
 
 class BaselineCli(unittest.TestCase):
     def test_baseline_refuses_explicit_paths_and_preserves_existing_file(self):

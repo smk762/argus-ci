@@ -264,6 +264,7 @@ class Imports(unittest.TestCase):
             (pkg_root / "__init__.py").write_text("")
             pkg = entrypoints.Package("widget", pkg_root)
             pkg.public.add("widget.cli")
+            pkg.private.add("widget._cli")
             parser = entrypoints._parser(
                 "[importlinter:contract:entrypoints-on-top]\n"
                 "name = entry points on top\n"
@@ -272,6 +273,7 @@ class Imports(unittest.TestCase):
                 "    widget\n"
                 "layers =\n"
                 "    cli\n"
+                "    _cli\n"
             )
             self.assertEqual(entrypoints._ghost_entry_problems(pkg, parser), [])
 

@@ -1664,6 +1664,38 @@ class Batch5Scan(unittest.TestCase):
         lines = sorted(h.line for h in hits if h.rule == "http-middleware")
         self.assertEqual(lines, [2, 3])
 
+    def _lines(self, rule_id, src):
+        rule = next(r for r in check.load_rules()[0] if r.id == rule_id)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "app.py").write_text(src, encoding="utf-8")
+            return sorted(h.line for h in check.scan(Path(d), ["app.py"], rules=[rule], exclude=()) if h.rule == rule_id)
+
+    def test_http_middleware_names_only_the_module_that_exists(self):
+        src = ("from fastapi.middleware.base import BaseHTTPMiddleware\n"
+               "from starlette.middleware.base import BaseHTTPMiddleware\n")
+        self.assertEqual(self._lines("http-middleware", src), [2])
+
+    def test_subprocess_timeout_follows_a_popen_kept_on_self(self):
+        src = (
+            "import asyncio\n"
+            "from subprocess import Popen\n"
+            "class Child:\n"
+            "    def start(self, cmd):\n"
+            "        if cmd:\n"
+            "            self.proc = Popen(cmd)\n"
+            "    def stop(self):\n"
+            "        self.proc.wait()\n"
+            "        self.proc.communicate()\n"
+            "        self.proc.wait(timeout=5)\n"
+            "        self.proc.communicate(None, 5)\n"
+            "class Other:\n"
+            "    async def start(self, cmd):\n"
+            "        self.proc = await asyncio.create_subprocess_exec(cmd)\n"
+            "    async def stop(self):\n"
+            "        await self.proc.wait()\n"
+        )
+        self.assertEqual(self._lines("subprocess-timeout", src), [8, 9])
+
     def test_unbounded_read_flags_variable_size_tar_extractfile(self):
         src = (
             "def f(tf, member, size):\n"

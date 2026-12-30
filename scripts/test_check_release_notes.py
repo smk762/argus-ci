@@ -29,7 +29,9 @@ class Base(unittest.TestCase):
     def test_base_is_the_newest_release_of_its_major(self):
         tags = ["v1", "v1.5.1", "v1.10.0", "v1.9.2", "v2.0.0", "v1.11.0-rc1"]
         self.assertIsNone(base_problem("v1.10.0", tags))  # by number, not by text
+        self.assertIsNone(base_problem("1.10.0", tags))  # unprefixed BASE matches v1.10.0
         self.assertIn("v1.10.0", base_problem("v1.9.2", tags))
+        self.assertIn("v1.10.0", base_problem("1.9.2", tags))
         self.assertIsNone(base_problem("v2.0.0", tags))
         self.assertIn("can't be checked", base_problem("v1.5.1", []))
 

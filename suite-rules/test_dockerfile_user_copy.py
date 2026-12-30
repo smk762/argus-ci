@@ -3,6 +3,8 @@
 The signal spellings live in fixtures/dockerfile-user-copy/. This module builds the same shapes
 with the tokens split, so the file itself is not a copy of the parser.
 """
+import contextlib
+import io
 import sys
 import tempfile
 import unittest
@@ -58,6 +60,16 @@ class Walk(unittest.TestCase):
             for paths in (["tests/test_in.py"], ["tests/../tests/test_in.py"], ["tests"]):
                 with self.subTest(paths):
                     self.assertTrue(dockerfile_user_copy.scan(root, paths, (), "dockerfile-user-copy"))
+
+    def test_the_cli_fails_on_a_named_path_outside_the_repo(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d) / "repo"
+            root.mkdir()
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                code = check.main(["scan", "--root", str(root), "../elsewhere"])
+            self.assertEqual(code, 2)
+            self.assertIn("../elsewhere", err.getvalue())
 
     def test_only_test_files_are_scanned_and_a_bare_mark_does_not_silence(self):
         with tempfile.TemporaryDirectory() as d:

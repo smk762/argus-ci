@@ -41,12 +41,13 @@ def changelog_problem(changed: list[str], body: str) -> str | None:
 
 def base_problem(current: str, tags: list[str]) -> str | None:
     """BASE's own major only: a deliberate break moves BASE to the new major's tag."""
-    major = current.removeprefix("v").split(".")[0]
+    normalized = "v" + current.removeprefix("v")
+    major = normalized.removeprefix("v").split(".")[0]
     releases = [tuple(map(int, m.groups())) for t in tags if (m := _RELEASE.fullmatch(t)) and m.group(1) == major]
     if not releases:
         return f"no v{major}.*.* release tag is fetched, so BASE {current} can't be checked"
     newest = "v" + ".".join(map(str, max(releases)))
-    return None if newest == current else f"BASE is {current} and the newest release is {newest}: raise it in self-check.yml"
+    return None if newest == normalized else f"BASE is {current} and the newest release is {newest}: raise it in self-check.yml"
 
 
 def _git(*args: str) -> list[str]:

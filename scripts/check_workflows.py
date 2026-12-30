@@ -134,9 +134,14 @@ def hygiene(name: str, doc: object) -> list[str]:
     return out
 
 
+def _jobs(doc: dict) -> list[object]:
+    jobs = doc.get("jobs")
+    return list(jobs.values()) if isinstance(jobs, dict) else []  # `unpinned` reports any other shape
+
+
 def _steps(doc: dict) -> list[dict]:
     steps = []
-    for job in (doc.get("jobs") or {}).values():
+    for job in _jobs(doc):
         if isinstance(job, dict):
             steps += job.get("steps") or []
     runs = doc.get("runs")
@@ -180,8 +185,10 @@ def unpinned(name: str, doc: object) -> list[str]:
     """Every third-party `uses:` in a workflow or composite action that is not pinned."""
     if not isinstance(doc, dict):
         return []
+    if not isinstance(doc.get("jobs") or {}, dict):
+        return [f"{name}: `jobs` is not a mapping"]
     refs = []
-    for job in (doc.get("jobs") or {}).values():
+    for job in _jobs(doc):
         if isinstance(job, dict):
             refs.append(job.get("uses"))
             refs += [step.get("uses") for step in job.get("steps") or [] if isinstance(step, dict)]

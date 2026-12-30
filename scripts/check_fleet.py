@@ -65,7 +65,10 @@ def calls(workflows: dict[str, str]) -> dict[str, set[str]]:
             doc = yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise ValueError(f"{name} is not YAML: {exc}") from exc
-        for job in ((doc or {}).get("jobs") or {}).values():
+        jobs = (doc or {}).get("jobs") if isinstance(doc or {}, dict) else doc
+        if not isinstance(jobs or {}, dict):
+            raise ValueError(f"{name}: not a workflow mapping with a `jobs` mapping")
+        for job in (jobs or {}).values():
             m = _USES.fullmatch(str(job.get("uses", ""))) if isinstance(job, dict) else None
             if m:
                 found.setdefault(m.group(1), set()).add(m.group(2) or "")
@@ -149,11 +152,12 @@ def read_repo(name: str) -> tuple[list[str], dict[str, str]] | None:
 
 
 def release_tags() -> list[tuple[str, str]]:
-    r = subprocess.run(["git", "for-each-ref", "--format=%(refname:short) %(*objectname) %(objectname)", "refs/tags/v*"],
+    r = subprocess.run(["git", "for-each-ref", "--format=%(refname) %(*objectname) %(objectname)", "refs/tags/v*"],
                        capture_output=True, text=True, check=True, timeout=TIMEOUT)
     found = []
     for line in r.stdout.splitlines():
-        tag, *shas = line.split()
+        ref, *shas = line.split()
+        tag = ref.removeprefix("refs/tags/")  # git's short name is `tags/v1.2.0` beside a branch of that name
         if m := _RELEASE.fullmatch(tag):
             found.append((tuple(map(int, m.groups())), tag, shas[0]))  # a signed tag's commit, else the tag's own
     return [(tag, sha) for _, tag, sha in sorted(found)]

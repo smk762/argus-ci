@@ -57,7 +57,7 @@ _FIX = (
 
 
 _KEY_LINE = re.compile(r"""^(['"]?)([A-Za-z0-9_-]+)\1\s*:(.*)$""")
-_BLOCK_SCALAR = re.compile(r"""[|>][+-]?[1-9]?$""")
+_BLOCK_SCALAR = re.compile(r"""[|>](?:[+-]?[1-9]?|[1-9][+-]?)\s*(?:#.*)?$""")
 
 
 def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:

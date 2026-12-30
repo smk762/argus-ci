@@ -25,6 +25,10 @@ the Release page does not resolve relative ones.
 
 ### Fixed
 
+- Suite rule `credential-plain-http` no longer accepts `if scheme == "https": raise`, or another test that is true
+  for https and doesn't end in `return`, as a check. A caller with that shape sees a new hit.
+- Suite rule `http-middleware` no longer looks for `fastapi.middleware.base`, a module that doesn't exist.
+- Suite rule `subprocess-timeout` also reports a `Popen` kept on `self` and waited on with no timeout in another method. A caller with that shape sees a new hit.
 - A quoted value after a `---` document marker is read as YAML by `adr/decisions.py`, the image pin check and the Dependabot check.
 - The fleet check finds a release tag that shares its name with a branch.
 - The fleet check and the workflow checker report a workflow whose `jobs` is not a mapping instead of crashing.

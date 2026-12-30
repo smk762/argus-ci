@@ -107,7 +107,13 @@ runs:
               newest=$(grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$tags" | sort -V | tail -1 || true)
               [ "$newest" = "${REF#refs/tags/}" ] || reason="${REF#refs/tags/} is not the newest release ($newest)" ;;
           esac
-          [ -z "${reason:-}" ] || plan=$(sed -e 's/^go=.*/go=false/' -e "s|^reason=.*|reason=$reason|" <<<"$plan")
+          if [ -n "${reason:-}" ]; then
+            plan=$(REASON="$reason" awk '
+              /^go=/ { print "go=false"; next }
+              /^reason=/ { print "reason=" ENVIRON["REASON"]; next }
+              { print }
+            ' <<<"$plan")
+          fi
         fi
         echo "$plan" >> "$GITHUB_OUTPUT"
         if [ "$(sed -n 's/^go=//p' <<<"$plan")" = true ]; then

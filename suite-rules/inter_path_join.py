@@ -453,11 +453,14 @@ def _checked_arg(call: ast.Call) -> set[str]:
 
 def _fullmatch_arg(call: ast.Call) -> set[str]:
     """The variable a `fullmatch` call checks: the second argument of `re.fullmatch(pat, x)` and of a bare
-    `fullmatch(pat, x)`, else the first (`RE.fullmatch(x)`, or a bare `fullmatch(x)` bound from a compiled pattern)."""
+    `fullmatch(pat, x)`, else the first (`RE.fullmatch(x)`, or a bare `fullmatch(x)` bound from a compiled pattern).
+    `string=x` names it in any of these."""
     func = call.func
     from_re = isinstance(func, ast.Name) or (
         isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name) and func.value.id == "re")
-    arg = call.args[1] if from_re and len(call.args) >= 2 else call.args[0] if call.args else None
+    arg = next((kw.value for kw in call.keywords if kw.arg == "string"), None)
+    if arg is None:
+        arg = call.args[1] if from_re and len(call.args) >= 2 else call.args[0] if call.args else None
     return {arg.id} if isinstance(arg, ast.Name) else set()
 
 
@@ -1350,9 +1353,11 @@ def _is_suppress(node: ast.AST) -> bool:
 
 
 def _literal_pattern(pattern: ast.AST) -> bool:
-    """A `case` pattern that matches only constants: `"a"`, `"a" | "b"`."""
+    """A `case` pattern that matches only constants: `"a"`, `"a" | "b"`, `None`, `True`."""
     if isinstance(pattern, ast.MatchOr):
         return all(_literal_pattern(p) for p in pattern.patterns)
+    if isinstance(pattern, ast.MatchSingleton):
+        return True
     return isinstance(pattern, ast.MatchValue) and _is_constant_expr(pattern.value)
 
 

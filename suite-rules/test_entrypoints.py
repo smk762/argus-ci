@@ -264,6 +264,7 @@ class Imports(unittest.TestCase):
             (pkg_root / "__init__.py").write_text("")
             pkg = entrypoints.Package("widget", pkg_root)
             pkg.public.add("widget.cli")
+            pkg.private.add("widget._cli")
             parser = entrypoints._parser(
                 "[importlinter:contract:entrypoints-on-top]\n"
                 "name = entry points on top\n"
@@ -272,6 +273,7 @@ class Imports(unittest.TestCase):
                 "    widget\n"
                 "layers =\n"
                 "    cli\n"
+                "    _cli\n"
             )
             self.assertEqual(entrypoints._ghost_entry_problems(pkg, parser), [])
 
@@ -324,6 +326,20 @@ class Imports(unittest.TestCase):
         details = [detail for _rel, detail in hits]
         self.assertTrue(any("widget.cli" in d for d in details), details)
         self.assertTrue(any("mixes" in d for d in details), details)
+
+
+class Silenced(unittest.TestCase):
+    """The waiver comment the stdlib rules share."""
+
+    def test_the_rule_id_may_follow_others_in_a_list(self):
+        for comment in ("# noqa: E501, my-rule", "# nosemgrep: rule-a, my-rule", "# nosemgrep: a.b,c,my-rule reason"):
+            with self.subTest(comment):
+                self.assertTrue(entrypoints.silenced([comment], "my-rule", 1))
+
+    def test_another_id_or_prose_after_one_is_not_it(self):
+        for comment in ("# noqa: E501, my-rule-extra", "# nosemgrep: rule-a see my-rule", "# noqa: E501"):
+            with self.subTest(comment):
+                self.assertFalse(entrypoints.silenced([comment], "my-rule", 1))
 
 
 if __name__ == "__main__":

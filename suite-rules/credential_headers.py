@@ -103,18 +103,34 @@ class _Module:
     def _refuses_plain_http(node: ast.If) -> bool:
         """`if scheme != "https": raise`, `if not url.startswith("https://"): return`, or the other way round:
         `if scheme in {"https", "wss"}: return` ahead of what happens to the rest."""
-        leaves = any(isinstance(n, (ast.Raise, ast.Return)) for s in node.body for n in ast.walk(s))
-        if not leaves:
+        raises = any(isinstance(n, ast.Raise) for s in node.body for n in ast.walk(s))
+        returns = any(isinstance(n, ast.Return) for s in node.body for n in ast.walk(s))
+        if not (raises or returns):
             return False
-        for t in ast.walk(node.test):
-            if isinstance(t, ast.Compare) and len(t.ops) == 1:
-                sides = {n.value for n in ast.walk(t) if isinstance(n, ast.Constant)}
-                if isinstance(t.ops[0], (ast.NotEq, ast.Eq, ast.In, ast.NotIn)) and "https" in sides and "http" not in sides:
-                    return True
-            elif isinstance(t, ast.Call) and _name(t.func) == "startswith" and len(t.args) == 1:
-                if isinstance(t.args[0], ast.Constant) and t.args[0].value == "https://":
-                    return True
-        return False
+
+        def check_test(expr: ast.AST, negated: bool) -> bool:
+            if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, ast.Not):
+                return check_test(expr.operand, not negated)
+            if isinstance(expr, ast.BoolOp):
+                return any(check_test(v, negated) for v in expr.values)
+            if isinstance(expr, ast.Compare) and len(expr.ops) == 1:
+                sides = {n.value for n in ast.walk(expr) if isinstance(n, ast.Constant)}
+                if "https" in sides and "http" not in sides:
+                    op = expr.ops[0]
+                    if isinstance(op, (ast.NotEq, ast.NotIn)):
+                        is_non_https_branch = not negated
+                    elif isinstance(op, (ast.Eq, ast.In)):
+                        is_non_https_branch = negated
+                    else:
+                        return False
+                    # Non-https branch may raise or return; an https branch only counts when it returns (not raises).
+                    return (raises or returns) if is_non_https_branch else (returns and not raises)
+            elif isinstance(expr, ast.Call) and _name(expr.func) == "startswith" and len(expr.args) == 1:
+                if isinstance(expr.args[0], ast.Constant) and expr.args[0].value == "https://":
+                    return (raises or returns) if negated else (returns and not raises)
+            return False
+
+        return check_test(node.test, False)
 
     # ── is the URL fixed ─────────────────────────────────────────────────────
 
@@ -348,7 +364,8 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "credent
     writes = _writes(tree)
     if not writes:
         return []
-    module, lines = _Module(tree), src.splitlines()
+    module = _Module(tree)
+    lines = src.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     return sorted({(line, f"the {header} header is given to a request whose URL may be plain http")
                    for line, header, node, holder in writes
                    if not _silenced(lines, rule_id, line) and not module.safe(node, holder)})

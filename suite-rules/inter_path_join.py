@@ -945,6 +945,16 @@ def _join_tainted_rhs(
     return None
 
 
+def _is_separator_expr(expr: ast.AST) -> bool:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return any(sep in expr.value for sep in ("/", "\\"))
+    if isinstance(expr, ast.Attribute) and expr.attr in {"sep", "altsep"}:
+        return True
+    if isinstance(expr, ast.Name) and expr.id.lower() in {"sep", "altsep", "path_sep", "dir_sep"}:
+        return True
+    return False
+
+
 def _join_tainted_fstring(
     node: ast.JoinedStr,
     tainted: set[str],
@@ -967,6 +977,8 @@ def _join_tainted_fstring(
                 inner = _join_tainted_rhs(part.value, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
                 if inner:
                     return inner
+            if _is_separator_expr(part.value):
+                past_separator = True
     return None
 
 

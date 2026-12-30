@@ -1518,6 +1518,17 @@ class OracleTest(unittest.TestCase):
         )
         self.assertTrue(ipj.analyze_source(src))
 
+    def test_fstring_formatted_separator_is_recognised(self):
+        for expr in ("f'{root}{os.sep}{name}'", "f'{root}{os.path.sep}{name}'", "f'{root}{\"/\"}{name}'", "f'{root}{sep}{name}'"):
+            src = (
+                "import os\n"
+                "def f(root, name, sep='/'):\n"
+                f"    p = {expr}\n"
+                "    return open(p).read()\n"
+            )
+            with self.subTest(expr=expr):
+                self.assertTrue(ipj.analyze_source(src))
+
 
 if __name__ == "__main__":
     unittest.main()

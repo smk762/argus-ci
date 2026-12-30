@@ -1716,6 +1716,44 @@ class Batch5Scan(unittest.TestCase):
             hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
         self.assertEqual(len([h for h in hits if h.rule == "data-path-join"]), 1)
 
+    def test_unbounded_read_flags_break_based_stream_cap(self):
+        src = (
+            "from fastapi import FastAPI, Request\n"
+            "app = FastAPI()\n"
+            "@app.post('/break-cap')\n"
+            "async def break_cap(request: Request):\n"
+            "    data = bytearray()\n"
+            "    async for chunk in request.stream():\n"
+            "        if len(data) > 1024:\n"
+            "            break\n"
+            "        data += chunk\n"
+            "    return len(data)\n"
+        )
+        rule = next(r for r in check.load_rules()[0] if r.id == "unbounded-read")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app.py"
+            p.write_text(src, encoding="utf-8")
+            hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
+        self.assertEqual(len([h for h in hits if h.rule == "unbounded-read"]), 1)
+
+    def test_token_compare_flags_credential_object_token_attribute_chains(self):
+        src = (
+            "import token\n"
+            "def f(auth, request, self_obj, Token):\n"
+            "    a = auth.type == request.token.VALUE\n"
+            "    b = auth.kind == self_obj.token.ADMIN\n"
+            "    c = auth.type == token.OP\n"
+            "    d = auth.type == Token.COMMA\n"
+            "    return a, b, c, d\n"
+        )
+        rule = next(r for r in check.load_rules()[0] if r.id == "token-compare")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app.py"
+            p.write_text(src, encoding="utf-8")
+            hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
+        lines = sorted(h.line for h in hits if h.rule == "token-compare")
+        self.assertEqual(lines, [3, 4])
+
 
 class BaselineCli(unittest.TestCase):
     def test_baseline_refuses_explicit_paths_and_preserves_existing_file(self):

@@ -357,7 +357,8 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "credent
     writes = _writes(tree)
     if not writes:
         return []
-    module, lines = _Module(tree), src.splitlines()
+    module = _Module(tree)
+    lines = src.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     return sorted({(line, f"the {header} header is given to a request whose URL may be plain http")
                    for line, header, node, holder in writes
                    if not _silenced(lines, rule_id, line) and not module.safe(node, holder)})

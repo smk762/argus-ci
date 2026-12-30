@@ -188,7 +188,30 @@ class Judged(unittest.TestCase):
             with self.subTest(test):
                 hits = lines(head + f"    if {test}:\n        raise ValueError\n" + self.CALL)
                 self.assertEqual(hits, [] if judged else [5])
+        self.assertEqual(lines(head + "    if scheme in {'https', 'wss'}:\n        return\n" + self.CALL), [])
         self.assertEqual(lines(head + "    if scheme != 'https':\n        log(url)\n" + self.CALL), [5])
+
+    def test_refusing_https_does_not_judge_plain_http(self):
+        head = "def f(url, tok):\n    scheme = urlsplit(url).scheme\n"
+        for test in ("scheme == 'https'", "scheme in {'https', 'wss'}", "url.startswith('https://')"):
+            with self.subTest(test):
+                hits = lines(head + f"    if {test}:\n        raise ValueError\n" + self.CALL)
+                self.assertEqual(hits, [5])
+
+    def test_non_newline_linebreaks_do_not_shift_waiver_lines(self):
+        # \f and \u2028 are split by str.splitlines() but do not increment ast line numbers.
+        src = (
+            "NOTE = 'a\\fb'\n"
+            "def f(url, tok):\n"
+            "    get(url, headers={'Authorization': tok})  # nosemgrep: credential-plain-http ok\n"
+        ).replace("\\f", "\f")
+        self.assertEqual(lines(src), [])
+        unwaived = (
+            "NOTE = 'a\\fb'  # nosemgrep: credential-plain-http decoy\n"
+            "def f(url, tok):\n"
+            "    get(url, headers={'Authorization': tok})\n"
+        ).replace("\\f", "\f")
+        self.assertEqual(lines(unwaived), [3])
 
 
 class Header(unittest.TestCase):

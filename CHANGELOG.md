@@ -23,6 +23,13 @@ the Release page does not resolve relative ones.
   cortex's is left alone. A baseline already covers this rule, so a new hit can't enter it: import cortex's helper
   ([agent-composer#267](https://github.com/smk762/agent-composer/issues/267)).
 
+### Fixed
+
+- `inter-path-join` no longer reports a name checked by `fullmatch(..., string=name)`.
+- `inter-path-join` treats `case None`, `case True` and `case False` as literal cases.
+- A suite rule's comment waiver is read from anywhere in a comma-separated `noqa:` or `nosemgrep:` list.
+- `check.py scan` and `check` exit 2 on a named path outside `--root`, where some rules skipped it and reported no hits.
+
 ## [1.6.0] - 2026-12-28
 
 ### Added

@@ -688,6 +688,10 @@ def main(argv: list[str] | None = None) -> int:
     if not root.is_dir():
         print(f"no such directory: {root}", file=sys.stderr)
         return 2
+    # Some rules skip a path outside the repo, which would read as a clean scan of it.
+    if outside := [p for p in a.paths if not (root / p).resolve().is_relative_to(root)]:
+        print(f"error: not inside {root}: {', '.join(outside)}", file=sys.stderr)
+        return 2
     if a.cmd == "baseline" and not all(p in (".", "./") for p in a.paths):
         print("error: baseline requires a full repo scan (do not pass explicit paths)", file=sys.stderr)
         return 2

@@ -33,6 +33,8 @@ def _opens_scalar(line: str, i: int, in_flow: bool = False) -> bool:
     prev = before.rstrip(" \t")
     if not prev:
         return True
+    if prev == "---" and len(prev) != len(before):  # `--- "x"`: the value of a document
+        return True
     if in_flow and prev[-1] in "[{,":
         return True
     if len(prev) == len(before):

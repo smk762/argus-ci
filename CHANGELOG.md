@@ -25,6 +25,10 @@ the Release page does not resolve relative ones.
 
 ### Fixed
 
+- A quoted value after a `---` document marker is read as YAML by `adr/decisions.py`, the image pin check and the Dependabot check.
+- The fleet check finds a release tag that shares its name with a branch.
+- The fleet check and the workflow checker report a workflow whose `jobs` is not a mapping instead of crashing.
+- The release-notes check no longer crashes on an empty path.
 - `inter-path-join` no longer reports a name checked by `fullmatch(..., string=name)`.
 - `inter-path-join` treats `case None`, `case True` and `case False` as literal cases.
 - A suite rule's comment waiver is read from anywhere in a comma-separated `noqa:` or `nosemgrep:` list.

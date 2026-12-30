@@ -251,6 +251,16 @@ class ScriptInjection(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+class JobsShape(unittest.TestCase):
+    def test_jobs_that_are_not_a_mapping_are_reported_not_crashed_on(self):
+        doc = {"jobs": ["a"]}
+        try:
+            found = templated_runs("w", doc), unpinned("w", doc)
+        except AttributeError as exc:
+            self.fail(f"crashed: {exc}")
+        self.assertEqual(found, ([], ["w: `jobs` is not a mapping"]))
+
+
 class Ownership(unittest.TestCase):
     """Domains other repos own stay out of this one (CLAUDE.md, "Must never happen")."""
 

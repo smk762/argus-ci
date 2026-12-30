@@ -68,6 +68,8 @@ def _opens_scalar(s: str, i: int, in_flow: bool = True) -> bool:
         before = s[:i].rstrip()
         if not before:
             return True
+        if before.rpartition("\n")[2] == "---" and i > len(before):  # `--- "x"`: the value of a document
+            return True
         if before[-1] in "[{":
             i = len(before) - 1  # the bracket: is it where a value starts?
             continue

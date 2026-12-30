@@ -223,13 +223,19 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             parent, _, pairs = open_items.pop()
             items.add((parent, _show_pairs(pairs)))
             add_to_list(parent, pairs)  # an item of a list that an outer item holds is part of that item
+    block_blanks = 0
     for raw in text.split("\n"):
         line = _strip_comment(raw)
         raw_indent = len(raw) - len(raw.lstrip())
-        if block is not None and block_indent is not None and raw.strip() and raw_indent > block_indent:
-            # A line of a `|` / `>` scalar is content as written, its `#` included; only its indent is not.
-            body_indent = body_indent or raw_indent
-            block[0][block[1]] = f"{block[0][block[1]]}\n{raw[min(raw_indent, body_indent):].rstrip()}"
+        if block is not None and block_indent is not None:
+            if not raw.strip():
+                block_blanks += 1
+            elif raw_indent > block_indent:
+                # A line of a `|` / `>` scalar is content as written, its `#` included; only its indent is not.
+                body_indent = body_indent or raw_indent
+                pad = "\n" * block_blanks
+                block_blanks = 0
+                block[0][block[1]] = f"{block[0][block[1]]}{pad}\n{raw[min(raw_indent, body_indent):].rstrip()}"
         if not line.strip():
             continue
         indent = len(line) - len(line.lstrip())
@@ -238,6 +244,7 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
                 continue
             flush_list_block()
             block_indent = block = None
+            block_blanks = 0
         s = line.strip()
         if s in ("---", "...") or s.startswith("%"):
             continue

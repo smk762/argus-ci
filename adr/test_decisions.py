@@ -147,11 +147,11 @@ class Yaml(unittest.TestCase):
     def test_a_block_scalar_in_a_list_item_is_skipped(self):
         keys, items = decisions.yaml_entries("steps:\n  - run: |\n      echo key: val\n      - x\n  - |\n    a: b\n")
         self.assertEqual(keys, {("steps",), ("steps", "run")})
-        self.assertEqual({i for _, i in items}, {"run: |\necho key: val\n- x"})
+        self.assertEqual({i for _, i in items}, {"run: |\necho key: val\n- x", "|\na: b"})
 
     def test_a_list_items_anchor_tag_or_block_indicator_is_not_its_value(self):
         _, items = decisions.yaml_entries("a:\n  - &first foo\n  - !!str bar\n  - >-\n    folded\n  - baz\n")
-        self.assertEqual({i for _, i in items}, {"foo", "bar", "baz"})
+        self.assertEqual({i for _, i in items}, {"foo", "bar", ">-\nfolded", "baz"})
 
     def test_a_mapping_in_a_list_item_keeps_its_keys_together(self):
         keys, _ = decisions.yaml_entries("jobs:\n  - name: foo\n    value: bar\n    with:\n      x: 1\n")
@@ -541,6 +541,15 @@ class Git(unittest.TestCase):
             ("b/bar.schema.json", None, unrelated),
         ])
         self.assertEqual(hits, ["a/foo.schema.json: removes wire schema"])
+
+    def test_yaml_entries_records_list_item_block_scalars(self):
+        old = "services:\n  app:\n    command:\n      - |\n        echo hello\n"
+        new = "services:\n  app:\n    command:\n      - |\n        echo goodbye\n"
+        _, old_items = decisions.yaml_entries(old)
+        _, new_items = decisions.yaml_entries(new)
+        self.assertNotEqual(old_items, new_items)
+        self.assertIn((("services", "app", "command"), "|\necho hello"), old_items)
+        self.assertIn((("services", "app", "command"), "|\necho goodbye"), new_items)
 
 
 class DocumentMarker(unittest.TestCase):

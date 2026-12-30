@@ -1486,11 +1486,35 @@ class Batch5Rules(unittest.TestCase):
                 check.load_rules(cat)
 
     def test_admin_fail_open_matches_additional_credential_names(self):
-        text = (check.HERE / "semgrep" / "admin-fail-open.yml").read_text(encoding="utf-8")
-        rx = re.compile(r"(?i)^[\w.]*(token|secret|api_?key|password|passwd|credential|expected|admin_?key)\w*$")
-        self.assertIn("password|passwd|credential|expected|admin_?key", text)
-        for name in ("password", "passwd", "credential", "expected", "admin_key", "api_token"):
-            self.assertIsNotNone(rx.match(name), name)
+        import yaml
+
+        doc = yaml.safe_load((check.HERE / "semgrep" / "admin-fail-open.yml").read_text(encoding="utf-8"))
+        patterns: list[str] = []
+
+        def walk(node: object) -> None:
+            if isinstance(node, dict):
+                mr = node.get("metavariable-regex")
+                if isinstance(mr, dict) and mr.get("metavariable") == "$T":
+                    patterns.append(mr["regex"])
+                for v in node.values():
+                    walk(v)
+            elif isinstance(node, list):
+                for item in node:
+                    walk(item)
+
+        walk(doc)
+        self.assertGreaterEqual(len(patterns), 2)
+        for pat in patterns:
+            rx = re.compile(pat)
+            for name in ("password", "passwd", "credential", "expected", "admin_key", "api_token"):
+                self.assertIsNotNone(rx.match(name), (pat, name))
+
+    def test_silence_recognizes_comma_separated_rule_ids(self):
+        import silence
+
+        self.assertTrue(silence.silenced(["x = 1  # noqa: E501, suite-rule"], "suite-rule", 1))
+        self.assertTrue(silence.silenced(["x = 1  # nosemgrep: rule-a, rule-b reason"], "rule-b", 1))
+        self.assertFalse(silence.silenced(["x = 1  # nosemgrep: rule-a, rule-b-extra"], "rule-b", 1))
 
 
 @unittest.skipUnless(_semgrep_available(), "needs semgrep ($SEMGREP or on PATH); CI sets $SEMGREP")

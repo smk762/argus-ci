@@ -273,6 +273,13 @@ class ImageLatest(unittest.TestCase):
         for s in ("{a:'b'}", "[it:'s, b]"):  # the apostrophe is part of a plain scalar
             self.assertFalse(_opens_scalar(s, s.index("'"), in_flow=True), msg=s)
 
+    def test_block_scalar_regex_accepts_indent_before_chomping(self):
+        from check_image_latest import _BLOCK_SCALAR
+
+        for hdr in ("|2-", "|2+", ">1-", ">2+", "|-2", "|+2", "|2- # comment"):
+            with self.subTest(hdr=hdr):
+                self.assertIsNotNone(_BLOCK_SCALAR.search(hdr))
+
 
 class DocumentMarker(unittest.TestCase):
     def test_a_quote_after_the_document_marker_opens_a_value(self):

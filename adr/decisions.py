@@ -207,6 +207,16 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
                 held = node[k] = []
             held.append(value)
 
+    list_block: tuple[tuple[str, ...], dict[str, str]] | None = None
+
+    def flush_list_block() -> None:
+        nonlocal list_block
+        if list_block is not None:
+            lb_path, lb_holder = list_block
+            items.add((lb_path, lb_holder["v"]))
+            add_to_list(lb_path, lb_holder["v"])
+            list_block = None
+
     def close_items(indent: int) -> None:
         """Record each open item that a line at `indent` has backed out of (all of them for -1)."""
         while open_items and indent < open_items[-1][1]:
@@ -226,6 +236,7 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
         if block_indent is not None:
             if indent > block_indent:
                 continue
+            flush_list_block()
             block_indent = block = None
         s = line.strip()
         if s in ("---", "...") or s.startswith("%"):
@@ -237,8 +248,10 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             value = s[1:].strip()
             cleaned = _PROPS.sub("", value).strip()
             if not _KEY.match(value):
-                if cleaned[:1] in ("|", ">"):  # a block scalar's indicator is not its value
-                    block_indent = indent
+                if cleaned[:1] in ("|", ">"):
+                    holder = {"v": cleaned}
+                    list_block = (tuple(k for _, k in stack), holder)
+                    block_indent, block, body_indent = indent, (holder, "v"), 0
                 else:
                     items.add((tuple(k for _, k in stack), _unquote(cleaned)))
                     add_to_list(tuple(k for _, k in stack), _unquote(cleaned))
@@ -264,6 +277,7 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             block_indent, block, body_indent = indent, at, 0
         if not rest or rest[:1] in ("|", ">"):
             stack.append((indent, key))
+    flush_list_block()
     close_items(-1)
     return keys, items
 

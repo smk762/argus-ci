@@ -570,6 +570,31 @@ class PagesDeployNewestTag(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertEqual(out, "")
 
+    def test_branch_moved_reason_handles_sed_metacharacters(self):
+        steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+        run = next(s["run"] for s in steps if s.get("id") == "check")
+        # Override plan.py output indirectly by testing a branch with & and | via a fake plan.py?
+        # Even better: test the exact check step with a fake plan.py wrapper or special branch name.
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "out")
+            # Stub python3 to emit a branch head containing '&' and '|' (valid git branch chars)
+            Path(tmp, "python3").write_text(
+                "#!/bin/sh\nprintf 'go=true\\nhead=branch:feat/a&b|c\\nreason=\\n'\n",
+                encoding="utf-8",
+            )
+            Path(tmp, "python3").chmod(0o755)
+            Path(tmp, "gh").write_text("#!/bin/sh\necho bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n", encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(self.ACTION),
+                   "GITHUB_OUTPUT": str(out), "EVENT": "push", "REF": "refs/heads/feat/a&b|c", "SHA": "a" * 40,
+                   "PROD_FROM": "tag", "HAS_TOKEN": "true", "REPO": "o/r"}
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            text = out.read_text(encoding="utf-8")
+            self.assertIn("go=false\n", text)
+            self.assertIn("reason=feat/a&b|c has moved past aaaaaaa; its own run deploys\n", text)
+
     def test_deploy_step_skips_upload_when_branch_or_tag_moved(self):
         steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
         deploy_step = next(s for s in steps if s.get("id") == "deploy")

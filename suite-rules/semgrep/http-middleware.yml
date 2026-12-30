@@ -12,7 +12,6 @@ rules:
       exclude: ["tests/", "test_*.py", "*_test.py", "conftest.py"]
     pattern-either:
       - pattern: from starlette.middleware.base import BaseHTTPMiddleware
-      - pattern: from fastapi.middleware.base import BaseHTTPMiddleware
       - pattern: $APP.middleware("http")
       - patterns:
           - pattern: "class $C(..., starlette.middleware.base.BaseHTTPMiddleware, ...): ..."

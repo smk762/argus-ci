@@ -59,3 +59,24 @@ rules:
                   - metavariable-regex:
                       metavariable: $TYPE
                       regex: .*\bPopen\b
+      # 3. A Popen kept on self and waited on in another method of the class. One stored elsewhere (a module
+      # global, another object, a container filled in one function and waited on in another) is not followed.
+      - patterns:
+          - pattern-either:
+              - pattern: self.$X.wait()
+              - pattern: self.$X.wait(None)
+              - pattern: self.$X.wait(timeout=None)
+              - pattern: self.$X.communicate($INPUT, None)
+              - pattern: self.$X.communicate(..., timeout=None, ...)
+              - patterns:
+                  - pattern: self.$X.communicate(...)
+                  - pattern-not: self.$X.communicate(..., timeout=$T, ...)
+                  - pattern-not: self.$X.communicate($INPUT, $T)
+          - pattern-inside: |
+              class $C:
+                ...
+                def $F(...):
+                  ...
+                  self.$X = subprocess.Popen(...)
+                  ...
+                ...

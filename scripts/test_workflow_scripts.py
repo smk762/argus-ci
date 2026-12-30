@@ -635,6 +635,31 @@ class PagesDeployNewestTag(unittest.TestCase):
             self.assertFalse(ran.exists(), "wrangler was invoked even though branch moved past SHA")
             self.assertIn("skipping upload", r.stdout)
 
+    def test_workflow_run_tag_release_passes_newest_check(self):
+        steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+        run = next(s["run"] for s in steps if s.get("id") == "check")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "out")
+            gh = (
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                '  *"git/ref/tags/v1.2.0"*) exit 0 ;;\n'
+                '  *"repos/o/r/tags"*) printf "%s\\n" v1.1.0 v1.2.0 ;;\n'
+                '  *) exit 1 ;;\n'
+                'esac\n'
+            )
+            Path(tmp, "gh").write_text(gh, encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(self.ACTION),
+                   "GITHUB_OUTPUT": str(out), "EVENT": "workflow_run", "REF": "refs/heads/v1.2.0", "SHA": "a" * 40,
+                   "PROD_FROM": "tag", "HAS_TOKEN": "true", "REPO": "o/r"}
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            text = out.read_text(encoding="utf-8")
+            self.assertIn("go=true\n", text)
+            self.assertIn("environment=production\n", text)
+            self.assertIn("head=tag\n", text)
 
 class ReleaseTagPublish(unittest.TestCase):
     """release-tag.yml verifies the tag still points to the verified commit before creating a Release."""

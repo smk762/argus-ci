@@ -661,6 +661,59 @@ class PagesDeployNewestTag(unittest.TestCase):
             self.assertIn("environment=production\n", text)
             self.assertIn("head=tag\n", text)
 
+    def test_deploy_step_prefers_deployment_url_over_branch_alias(self):
+        steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+        run = next(s["run"] for s in steps if s.get("id") == "deploy")
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp, "dist")
+            dist.mkdir()
+            out = Path(tmp, "out")
+            Path(tmp, "gh").write_text("#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            npx = (
+                "#!/bin/sh\n"
+                "echo 'Deployment alias URL: https://dev.demo.pages.dev'\n"
+                "echo 'Deployment complete! Take a peek over at https://deadbeef.demo.pages.dev'\n"
+            )
+            Path(tmp, "npx").write_text(npx, encoding="utf-8")
+            Path(tmp, "npx").chmod(0o755)
+            curl = (
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                '  *-I*) printf "HTTP/2 200\\nx-robots-tag: noindex\\n" ;;\n'
+                '  *) printf "%s" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;\n'
+                'esac\n'
+            )
+            Path(tmp, "curl").write_text(curl, encoding="utf-8")
+            Path(tmp, "curl").chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "GITHUB_ACTION_PATH": str(self.ACTION),
+                "GITHUB_OUTPUT": str(out),
+                "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary")),
+                "RUNNER_TEMP": tmp,
+                "EVENT": "push",
+                "REF": "refs/heads/dev",
+                "PROD_FROM": "tag",
+                "REPO": "o/r",
+                "GH_TOKEN": "tok",
+                "ENVIRONMENT": "staging",
+                "BRANCH": "dev",
+                "DIR": str(dist),
+                "PROJECT": "demo",
+                "SITE": "https://demo.example",
+                "SHA": "a" * 40,
+                "KEY": "k",
+                "INDEXNOW": "false",
+                "WRANGLER": "4.162.0",
+            }
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("url=https://deadbeef.demo.pages.dev\n", out.read_text(encoding="utf-8"))
+
+
 class ReleaseTagPublish(unittest.TestCase):
     """release-tag.yml verifies the tag still points to the verified commit before creating a Release."""
 

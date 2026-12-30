@@ -187,7 +187,9 @@ runs:
         out=$(npx --yes "wrangler@$WRANGLER" pages deploy "$DIR" --project-name "$PROJECT" --branch "$BRANCH" \
           --commit-hash "$SHA" --commit-message "$ENVIRONMENT ${SHA::7}" 2>&1) || { echo "$out"; exit 1; }
         echo "$out"
-        url=$(grep -oE 'https://[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev' <<<"$out" | head -1 || true)
+        url=$(grep -i 'take a peek' <<<"$out" | grep -oE 'https://[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev' | head -1 || true)
+        [ -n "$url" ] || url=$(grep -oE 'https://[0-9a-f]{8}\.[a-z0-9-]+\.pages\.dev' <<<"$out" | head -1 || true)
+        [ -n "$url" ] || url=$(grep -oE 'https://[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev' <<<"$out" | head -1 || true)
         [ -n "$url" ] || { echo "::error::pages-deploy: no pages.dev URL in wrangler's output"; exit 1; }
         echo "url=$url" >> "$GITHUB_OUTPUT"
 

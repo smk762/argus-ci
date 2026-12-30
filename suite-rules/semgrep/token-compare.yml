@@ -88,7 +88,7 @@ rules:
                 regex: '^(?:type|kind|exact_type)$'
             - metavariable-regex:
                 metavariable: $L
-                regex: '^(?!(?:\w+\.)*(?i:settings?|config(?:s|uration)?|conf|cfg|secrets?|env|environ)\.)(?:\w+\.)*(?:(?:[tT]oken|tokenize)(?:\.[A-Z]\w*)+|TOKEN_[A-Z0-9_]+|[A-Z]\w*\.[A-Z][A-Z0-9_]*)$'
+                regex: '^(?!(?:\w+\.)*(?i:settings?|config(?:s|uration)?|conf|cfg|secrets?|env|environ)\.)(?:(?:token|tokenize)\.[A-Z]\w*|(?:\w+\.)*(?:Token(?:\.[A-Z]\w*)+|TOKEN_[A-Z0-9_]+|[A-Z]\w*\.[A-Z][A-Z0-9_]*))$'
       # SQL filters compare in the database, not in Python.
       - pattern-not-inside: $Q.where(...)
       - pattern-not-inside: $Q.filter(...)

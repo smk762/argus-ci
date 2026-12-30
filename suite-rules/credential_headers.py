@@ -101,20 +101,29 @@ class _Module:
 
     @staticmethod
     def _refuses_plain_http(node: ast.If) -> bool:
-        """`if scheme != "https": raise`, `if not url.startswith("https://"): return`, or the other way round:
-        `if scheme in {"https", "wss"}: return` ahead of what happens to the rest."""
-        leaves = any(isinstance(n, (ast.Raise, ast.Return)) for s in node.body for n in ast.walk(s))
-        if not leaves:
+        """`if scheme != "https": raise` (or `return`), `if not url.startswith("https://"): raise`, or the other way
+        round: `if scheme in {"https", "wss"}: return` ahead of what happens to the rest. A test that is true for
+        https has to end in that `return`: `if scheme == "https": raise` lets plain http through."""
+        if not any(isinstance(n, (ast.Raise, ast.Return)) for s in node.body for n in ast.walk(s)):
             return False
-        for t in ast.walk(node.test):
+        ahead = isinstance(node.body[-1], ast.Return)
+
+        def judged(t: ast.AST, negated: bool) -> bool:
+            if isinstance(t, ast.UnaryOp) and isinstance(t.op, ast.Not):
+                return judged(t.operand, not negated)
+            https = None  # whether *t* being true means the URL is https
             if isinstance(t, ast.Compare) and len(t.ops) == 1:
                 sides = {n.value for n in ast.walk(t) if isinstance(n, ast.Constant)}
                 if isinstance(t.ops[0], (ast.NotEq, ast.Eq, ast.In, ast.NotIn)) and "https" in sides and "http" not in sides:
-                    return True
+                    https = isinstance(t.ops[0], (ast.Eq, ast.In))
             elif isinstance(t, ast.Call) and _name(t.func) == "startswith" and len(t.args) == 1:
                 if isinstance(t.args[0], ast.Constant) and t.args[0].value == "https://":
-                    return True
-        return False
+                    https = True
+            if https is not None and (ahead or https is negated):
+                return True
+            return any(judged(child, negated) for child in ast.iter_child_nodes(t))
+
+        return judged(node.test, False)
 
     # ── is the URL fixed ─────────────────────────────────────────────────────
 

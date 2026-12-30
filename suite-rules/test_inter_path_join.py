@@ -1481,6 +1481,43 @@ class OracleTest(unittest.TestCase):
         fn = next(n for n in ipj.ast.parse(src).body if isinstance(n, ipj.ast.FunctionDef))
         self.assertIn("name", ipj._fn_passthru_vars(fn))
 
+    def test_resolver_helper_unbinds_match_captures(self):
+        src = (
+            "def fake_resolver(p, val, cond):\n"
+            "    p = p.resolve()\n"
+            "    match val:\n"
+            "        case p if cond:\n"
+            "            raise ValueError\n"
+            "    return p\n"
+            "def f(root, name, val, cond):\n"
+            "    p = root / name\n"
+            "    r = fake_resolver(p, val, cond)\n"
+            "    if not r.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return p.read_text()\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+
+    def test_checked_follows_multi_hop_resolve_links(self):
+        src = (
+            "def f(root, name):\n"
+            "    r = root / name\n"
+            "    p = r.resolve()\n"
+            "    q = p.resolve()\n"
+            "    if not q.is_relative_to(root):\n"
+            "        raise ValueError\n"
+            "    return r.read_text()\n"
+        )
+        self.assertEqual(ipj.analyze_source(src), [])
+
+    def test_fstring_backslash_separator_is_recognised(self):
+        src = (
+            "def f(root, name):\n"
+            "    p = f'{root}\\\\{name}'\n"
+            "    return open(p).read()\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -957,7 +957,7 @@ def _join_tainted_fstring(
     past_separator = False
     for i, part in enumerate(node.values):
         if isinstance(part, ast.Constant):
-            past_separator = past_separator or "/" in str(part.value)
+            past_separator = past_separator or any(sep in str(part.value) for sep in ("/", "\\"))
         elif isinstance(part, ast.FormattedValue):
             if past_separator:
                 rhs = _expr_tainted(part.value, tainted, sanitized, passthru_fns, walk_vars)
@@ -1312,8 +1312,18 @@ class _State:
     def checked(self, names: set[str]) -> _State:
         """This state once *names* have passed a check. A check on `p.resolve()` is one on `p`, and the reverse."""
         out = self.copy()
-        same = {self.links.get(n, n) for n in names}
-        for n in names | same | {q for q, p in self.links.items() if p in same}:
+
+        def root_of(name: str) -> str:
+            seen: set[str] = set()
+            cur = name
+            while cur in self.links and cur not in seen:
+                seen.add(cur)
+                cur = self.links[cur]
+            return cur
+
+        roots = {root_of(n) for n in names}
+        group = set(names) | roots | {q for q in self.links if root_of(q) in roots}
+        for n in group:
             out.tainted.discard(n)
             out.joined.pop(n, None)
             out.builders.pop(n, None)
@@ -1939,13 +1949,15 @@ def _is_resolver(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
                 continue
             if hasattr(ast, "Match") and isinstance(stmt, ast.Match):
                 case_ends = []
+                all_bound: set[str] = set()
                 for case in stmt.cases:
                     bound = {name for n in ast.walk(case.pattern)
                              if (name := getattr(n, "name", None) or getattr(n, "rest", None))}
+                    all_bound |= bound
                     c, r = chain - bound, resolved - bound
                     _apply_walrus(case.guard, c, r)
                     case_ends.append(_walk(case.body, c, r))
-                merged = _merge_state((chain, resolved), *case_ends)
+                merged = _merge_state((chain - all_bound, resolved - all_bound), *case_ends)
                 assert merged is not None
                 chain, resolved = merged
                 continue

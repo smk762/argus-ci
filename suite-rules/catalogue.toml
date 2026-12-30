@@ -60,6 +60,9 @@ id = "predictable-tmp"
 class = "path_traversal"
 tool = "ruff"
 codes = ["S108"]
+# S108 matches any /tmp string literal. In a test it is usually a value that is compared and never opened, and a test
+# file named to `scan` is not covered by the tree-wide tests/ exclusion, so this rule skips test files by path.
+skip_tests = true
 severity = "LOW"
 message = "A fixed /tmp path can be planted by another user. Use tempfile.mkstemp / TemporaryDirectory."
 

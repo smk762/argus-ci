@@ -494,6 +494,12 @@ again with a timeout: a grandchild can hold the pipe open.
 It leaves alone a call that passes `**kwargs`, which may carry the timeout, a timeout given as a variable, asyncio's
 processes, and test files. A wait meant to last as long as the child takes `# nosemgrep: subprocess-timeout <reason>`.
 
+### Fixed temporary paths
+
+`predictable-tmp` (ruff S108) reports a fixed `/tmp` path. It skips test files (`tests/`, `test_*.py`,
+`*_test.py`, `conftest.py`), where such a string is usually a value that is compared and never opened. A test that
+does create a fixed `/tmp` file is not reported either.
+
 ### Published ports
 
 **`compose-loopback`** reads every `*compose*.yml` / `*compose*.yaml` (not under `.github/`) as YAML and

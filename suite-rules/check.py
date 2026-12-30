@@ -63,6 +63,7 @@ class Rule:
     message: str
     codes: tuple[str, ...] = ()
     kind: str = "guard"
+    skip_tests: bool = False
 
     @property
     def semgrep_config(self) -> Path:
@@ -98,7 +99,8 @@ def load_rules(path: Path = CATALOGUE) -> tuple[list[Rule], dict[str, str]]:
         else:
             raise ValueError(f"{r['id']}: codes must be a list of strings")
         rule = Rule(id=r["id"], cls=r["class"], tool=r["tool"], severity=r.get("severity", "MEDIUM"),
-                    message=r["message"], codes=codes, kind=r.get("kind", "guard"))
+                    message=r["message"], codes=codes, kind=r.get("kind", "guard"),
+                    skip_tests=r.get("skip_tests", False))
         if rule.kind not in ("guard", "convention"):
             raise ValueError(f"{rule.id}: kind must be guard or convention")
         if rule.tool == "ruff" and not rule.codes:
@@ -175,7 +177,9 @@ def run_ruff(rules: list[Rule], root: Path, paths: list[str], *, exclude: tuple[
         line_text = _line(root, rel, n)
         detail = f"{d.get('code')}: {d.get('message', '')}"
         for rule in matched:
-            hits.append(Hit(rule.id, rel, n, line_text, detail))
+            # A named path overrides --extend-exclude, so a rule that skips test files checks the path itself.
+            if not (rule.skip_tests and _is_test(Path(rel))):
+                hits.append(Hit(rule.id, rel, n, line_text, detail))
     return hits
 
 

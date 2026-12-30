@@ -362,6 +362,18 @@ class Catalogue(unittest.TestCase):
                 hits = check.run_ruff([r1, r2], root, [])
         self.assertEqual([h.rule for h in hits], ["rule-one", "rule-two"])
 
+    def test_predictable_tmp_skips_a_named_test_file(self):
+        rules = [r for r in check.load_rules()[0] if r.id == "predictable-tmp"]
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "tests").mkdir()
+            for name in ("tests/helpers.py", "test_a.py", "a_test.py", "conftest.py", "app.py"):
+                (root / name).write_text('p = "/tmp/x"\n')  # noqa: S108 source text for the scan, never opened
+            named = check.scan(root, ["tests/helpers.py", "test_a.py", "a_test.py", "conftest.py", "app.py"], rules=rules)
+            tree = check.scan(root, rules=rules)
+        self.assertEqual([h.path for h in named], ["app.py"])
+        self.assertEqual([h.path for h in tree], ["app.py"])
+
     def test_walk_raises_on_unreadable_directory(self):
         err = PermissionError(13, "Permission denied", "/unreadable")
 

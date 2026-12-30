@@ -541,6 +541,11 @@ class Git(unittest.TestCase):
             ("b/bar.schema.json", None, unrelated),
         ])
         self.assertEqual(hits, ["a/foo.schema.json: removes wire schema"])
+        same_dir_hits = decisions.triggers([
+            ("schemas/foo_schema.json", old, None),
+            ("schemas/bar_schema.json", None, old),
+        ])
+        self.assertEqual(same_dir_hits, ["schemas/foo_schema.json: removes wire schema"])
 
     def test_yaml_entries_records_list_item_block_scalars(self):
         old = "services:\n  app:\n    command:\n      - |\n        echo hello\n"

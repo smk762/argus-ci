@@ -414,6 +414,27 @@ def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
     return [f"{path}: `{name(w)}` major version {a} -> {b}" for w, (a, b) in sorted(bumped.items())]
 
 
+def _schema_identity(text: str) -> str | None:
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(doc, dict):
+        return None
+    for key in ("$id", "title"):
+        val = doc.get(key)
+        if isinstance(val, str) and val.strip():
+            return f"{key}:{val.strip()}"
+    return None
+
+
+def _schema_stem(name: str) -> str:
+    stem = name[:-5] if name.endswith(".json") else name
+    stem = re.sub(r"[-_.]?schema$", "", stem, flags=re.IGNORECASE)
+    stem = re.sub(r"[-_.]v\d+(?:\.\d+)*$", "", stem, flags=re.IGNORECASE)
+    return stem.lower()
+
+
 def wire_schema_renames(changes: list[Change]) -> list[str]:
     """Compare deleted and added schema files so a renamed, moved, or removed schema cannot hide a breaking change."""
     deleted = [(p, old) for p, old, new in changes if relevant(p) and _is_schema(p) and old is not None and new is None]
@@ -421,7 +442,18 @@ def wire_schema_renames(changes: list[Change]) -> list[str]:
     out: list[str] = []
     for dp, old in deleted:
         d_path = PurePosixPath(dp)
-        same = [(ap, new) for ap, new in added if PurePosixPath(ap).parent == d_path.parent or PurePosixPath(ap).name == d_path.name]
+        d_id = _schema_identity(old)
+        d_stem = _schema_stem(d_path.name)
+        same = []
+        for ap, new in added:
+            a_path = PurePosixPath(ap)
+            a_id = _schema_identity(new)
+            if a_path.name == d_path.name:
+                same.append((ap, new))
+            elif d_id is not None and a_id == d_id:
+                same.append((ap, new))
+            elif a_path.parent == d_path.parent and d_stem and _schema_stem(a_path.name) == d_stem:
+                same.append((ap, new))
         if not same:
             out.append(f"{dp}: removes wire schema")
             continue

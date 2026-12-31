@@ -482,6 +482,20 @@ class OracleTest(unittest.TestCase):
         )
         self.assertTrue(ipj.analyze_source(src))
 
+    def test_non_os_sep_attribute_is_not_treated_as_path_separator(self):
+        non_path = (
+            "def f(prefix, config, name):\n"
+            "    return open(f'{prefix}{config.sep}{name}').read()\n"
+        )
+        self.assertEqual(ipj.analyze_source(non_path), [])
+        for sep_expr in ("os.sep", "os.path.sep", "os.altsep", "posixpath.sep", "ntpath.altsep"):
+            with self.subTest(sep_expr=sep_expr):
+                path_src = (
+                    "import os, posixpath, ntpath\n"
+                    f"def f(prefix, name):\n    return open(f'{{prefix}}{{{sep_expr}}}{{name}}').read()\n"
+                )
+                self.assertTrue(ipj.analyze_source(path_src))
+
     def test_dictcomp_return_builder_is_tracked(self):
         src = (
             "def _build(root, files):\n"

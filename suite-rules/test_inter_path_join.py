@@ -1518,6 +1518,20 @@ class OracleTest(unittest.TestCase):
         )
         self.assertTrue(ipj.analyze_source(src))
 
+    def test_merge_keeps_join_records_from_both_branches(self):
+        src = (
+            "def f(root, cond, name, slug):\n"
+            "    if cond:\n"
+            "        p = root / name\n"
+            "    else:\n"
+            "        p = root / slug\n"
+            "    return p.read_text()\n"
+        )
+        findings = ipj.analyze_source(src)
+        self.assertEqual([f.line for f in findings], [3, 5])
+        self.assertIn("name", findings[0].detail)
+        self.assertIn("slug", findings[1].detail)
+
 
 if __name__ == "__main__":
     unittest.main()

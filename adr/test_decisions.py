@@ -547,6 +547,24 @@ class Git(unittest.TestCase):
         ])
         self.assertEqual(same_dir_hits, ["schemas/foo_schema.json: removes wire schema"])
 
+    def test_cross_directory_same_basename_different_identity_reports_removal(self):
+        old = '{"$id": "urn:one", "properties": {"schema_version": {"const": "1.0"}}}'
+        new = '{"$id": "urn:two", "properties": {"schema_version": {"const": "1.0"}}}'
+        hits = decisions.triggers([
+            ("schemas/v1/foo.schema.json", old, None),
+            ("schemas/v2/foo.schema.json", None, new),
+        ])
+        self.assertEqual(hits, ["schemas/v1/foo.schema.json: removes wire schema"])
+
+    def test_cross_directory_ambiguous_basename_without_identity_reports_removal(self):
+        body = '{"properties": {"schema_version": {"const": "1.0"}}}'
+        hits = decisions.triggers([
+            ("schemas/v1/foo.schema.json", body, None),
+            ("schemas/v2/foo.schema.json", None, body),
+            ("schemas/v3/foo.schema.json", None, body),
+        ])
+        self.assertEqual(hits, ["schemas/v1/foo.schema.json: removes wire schema"])
+
     def test_schema_stem_handles_version_after_schema_and_uppercase_json(self):
         self.assertEqual(decisions._schema_stem("foo_schema_v2"), "foo")
         self.assertEqual(decisions._schema_stem("foo.schema.v1"), "foo")

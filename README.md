@@ -283,10 +283,19 @@ jobs:
 | `exit-on-violation` | `true`                 | Stop at the first violation (a PR gate); `false` keeps exploring (a long run).  |
 | `continue-on-error` | `false`                | Report a violation (summary, trace, `violations` output) with the job still green, while a new spec beds in. The job still fails when Bombadil fails without recording a violation (a bad version, a spec that doesn't load, a crash before any violation). |
 | `timeout-minutes`   | `20`                   | Job timeout.                                                                    |
+| `runs-on`           | `'["ubuntu-latest"]'`  | Runner label(s) as a JSON array. Keep the default on public repos; private repos may opt into a self-hosted runner such as `'["self-hosted", "linux", "x64", "bombadil"]'`. |
 
 Output: `violations`, the space-separated names of the violated properties (empty when none).
 `bombadil-self-test.yml` runs it on `bombadil-fixture/`: the clean build must pass, and a build that
 logs a console error must report `noConsoleErrors`.
+
+### Self-hosted Bombadil runner image
+
+For **private** repos that want to offload Bombadil runs off billed GitHub-hosted minutes,
+`runners/bombadil/Dockerfile` builds `ghcr.io/smk762/argus-ci-bombadil-runner:latest` (an ephemeral,
+non-root `myoung34/github-runner:ubuntu-noble` image with Chromium's shared libraries, `curl` and `jq`).
+See `runners/bombadil/compose.example.yml` for a template. Never attach a self-hosted runner to a public
+repo: fork PRs would run arbitrary code on the host.
 
 ## `suite-rules.yml`
 

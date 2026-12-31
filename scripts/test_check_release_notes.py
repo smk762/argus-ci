@@ -87,12 +87,30 @@ class ConsumerDirs(unittest.TestCase):
         )
         self.assertEqual(self._sparse_checkout_dirs(wf), {"adr", "suite-rules", "typecheck", "scripts"})
 
+    @staticmethod
+    def _workflow_dirs(workflow_text: str) -> set[str]:
+        return set(re.findall(r"\.argus-ci/([\w.-]+)(?:/|\b|\s|$)", workflow_text)) | ConsumerDirs._sparse_checkout_dirs(
+            workflow_text
+        )
+
+    def test_workflow_dirs_matches_references_without_trailing_slash(self):
+        wf = (
+            "jobs:\n"
+            "  a:\n"
+            "    steps:\n"
+            "      - run: cp -r .argus-ci/typecheck dest\n"
+            "      - uses: actions/cache@v4\n"
+            "        with:\n"
+            "          path: .argus-ci/branch-rules\n"
+            "      - run: python3 .argus-ci/scripts/check.py\n"
+        )
+        self.assertEqual(self._workflow_dirs(wf), {"typecheck", "branch-rules", "scripts"})
+
     def test_every_directory_a_workflow_reads_is_owned_and_listed(self):
         workflows = [p.read_text(encoding="utf-8") for p in (ROOT / ".github/workflows").glob("*.yml")]
-        text = "".join(workflows)
-        read = set(re.findall(r"\.argus-ci/([\w.-]+)/", text))
+        read: set[str] = set()
         for wf in workflows:
-            read |= self._sparse_checkout_dirs(wf)
+            read |= self._workflow_dirs(wf)
         self.assertTrue({"adr", "suite-rules", "branch-rules", "import-contracts", "typecheck"} <= read, read)
         owners = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
         for d in sorted(read | {".github"}):

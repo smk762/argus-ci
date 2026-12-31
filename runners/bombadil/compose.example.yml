@@ -1,0 +1,26 @@
+# Example Docker Compose file for running an ephemeral Bombadil runner on a private repo.
+# Copy to your host, set REPO_URL and GH_RUNNER_TOKEN (fine-grained PAT scoped to that repo
+# with Administration: Read and write), and run: docker compose up -d
+#
+# Never attach a self-hosted runner to a public repo (fork PRs run arbitrary code on the host).
+
+services:
+  bombadil-runner:  # nosemgrep: service-peer-label  self-hosted CI runner, not a suite peer
+    image: ghcr.io/smk762/argus-ci-bombadil-runner:latest
+    restart: unless-stopped
+    cpus: 2.0
+    mem_limit: 4g
+    memswap_limit: 4g
+    shm_size: 2g
+    environment:
+      REPO_URL: https://github.com/OWNER/PRIVATE-REPO
+      ACCESS_TOKEN: ${GH_RUNNER_TOKEN}
+      RUNNER_NAME_PREFIX: bombadil
+      RUNNER_WORKDIR: /tmp/runner-work
+      LABELS: bombadil
+      EPHEMERAL: "true"
+      RUN_AS_ROOT: "false"
+      DISABLE_AUTO_UPDATE: "false"
+    tmpfs:
+      - /tmp/runner-work:rw,exec,size=2g,mode=1777
+      - /tmp:rw,exec,size=1g,mode=1777

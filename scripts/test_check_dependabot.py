@@ -236,6 +236,13 @@ updates:
         self.assertTrue(_opens_scalar("  - 'deps", 4))
         self.assertTrue(_opens_scalar("- - 'deps", 4))
 
+    def test_unspaced_flow_mapping_colon_opens_scalar(self):
+        from check_dependabot import _opens_scalar
+        self.assertTrue(_opens_scalar('{"a":"b"}', 5, in_flow=True))
+        self.assertTrue(_opens_scalar('{"a":["b"]}', 5, in_flow=True))
+        self.assertTrue(_opens_scalar('{:"v"}', 2, in_flow=True))
+        self.assertFalse(_opens_scalar('a:"b"', 2, in_flow=False))
+
 
 if __name__ == "__main__":
     unittest.main()

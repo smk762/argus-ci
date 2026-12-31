@@ -35,7 +35,7 @@ def _opens_scalar(line: str, i: int, in_flow: bool = False) -> bool:
         return True
     if prev == "---" and len(prev) != len(before):  # `--- "x"`: the value of a document
         return True
-    if in_flow and prev[-1] in "[{,":
+    if in_flow and prev[-1] in "[{,:":
         return True
     if len(prev) == len(before):
         return False  # `a:'b'` and `x-'y'`: no space after the indicator, so the quote is plain text

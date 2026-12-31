@@ -4,6 +4,8 @@ import sys
 import unittest
 from pathlib import Path
 
+import yaml
+
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_release_notes import CONSUMER_DIRS, base_problem, changelog_problem, needs_notes  # noqa: E402
 
@@ -37,9 +39,60 @@ class Base(unittest.TestCase):
 
 
 class ConsumerDirs(unittest.TestCase):
+    @staticmethod
+    def _sparse_checkout_dirs(workflow_text: str) -> set[str]:
+        doc = yaml.safe_load(workflow_text) or {}
+        found: set[str] = set()
+        for job in (doc.get("jobs") or {}).values():
+            if not isinstance(job, dict):
+                continue
+            for step in job.get("steps") or ():
+                if not isinstance(step, dict):
+                    continue
+                with_cfg = step.get("with") or {}
+                if with_cfg.get("repository") != "smk762/argus-ci" and with_cfg.get("path") != ".argus-ci":
+                    continue
+                raw = with_cfg.get("sparse-checkout")
+                if raw is None:
+                    continue
+                entries = raw if isinstance(raw, list) else str(raw).splitlines()
+                for entry in entries:
+                    for token in str(entry).split():
+                        head = token.strip().strip("/").split("/", 1)[0]
+                        if head:
+                            found.add(head)
+        return found
+
+    def test_sparse_checkout_dirs_reads_multiline_and_unslashed_entries(self):
+        wf = (
+            "jobs:\n"
+            "  a:\n"
+            "    steps:\n"
+            "      - uses: actions/checkout@v4\n"
+            "        with:\n"
+            "          repository: smk762/argus-ci\n"
+            "          path: .argus-ci\n"
+            "          sparse-checkout: |\n"
+            "            adr\n"
+            "            suite-rules/\n"
+            "            typecheck/sub\n"
+            "      - uses: actions/checkout@v4\n"
+            "        with:\n"
+            "          repository: smk762/argus-ci\n"
+            "          sparse-checkout: scripts\n"
+            "      - uses: actions/checkout@v4\n"
+            "        with:\n"
+            "          repository: smk762/argus-cortex\n"
+            "          sparse-checkout: SUITE.md\n"
+        )
+        self.assertEqual(self._sparse_checkout_dirs(wf), {"adr", "suite-rules", "typecheck", "scripts"})
+
     def test_every_directory_a_workflow_reads_is_owned_and_listed(self):
-        text = "".join(p.read_text(encoding="utf-8") for p in (ROOT / ".github/workflows").glob("*.yml"))
-        read = set(re.findall(r"\.argus-ci/([\w.-]+)/", text)) | set(re.findall(r"sparse-checkout: ([\w.-]+)/", text))
+        workflows = [p.read_text(encoding="utf-8") for p in (ROOT / ".github/workflows").glob("*.yml")]
+        text = "".join(workflows)
+        read = set(re.findall(r"\.argus-ci/([\w.-]+)/", text))
+        for wf in workflows:
+            read |= self._sparse_checkout_dirs(wf)
         self.assertTrue({"adr", "suite-rules", "branch-rules", "import-contracts", "typecheck"} <= read, read)
         owners = (ROOT / ".github/CODEOWNERS").read_text(encoding="utf-8")
         for d in sorted(read | {".github"}):

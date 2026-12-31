@@ -398,8 +398,27 @@ class SuiteRulesBaseline(unittest.TestCase):
             self.assertIn("missing here", r.stdout)
 
     def test_generated_rules_drift_check_sees_untracked_files(self):
-        text = (self.ROOT / ".github/workflows/suite-rules-self-test.yml").read_text(encoding="utf-8")
-        self.assertIn("git add -N suite-rules/semgrep/", text)
+        import tempfile
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules-self-test.yml").read_text(encoding="utf-8"))
+        step = next(
+            s for s in wf["jobs"]["self-test"]["steps"] if s.get("name") == "Generated rules are up to date"
+        )["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            semgrep_dir = repo / "suite-rules" / "semgrep"
+            semgrep_dir.mkdir(parents=True)
+            (semgrep_dir / "_generate.py").write_text(
+                "from pathlib import Path\n"
+                "(Path(__file__).parent / 'new-rule.yml').write_text('rules: []\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+            g("init", "-q", "-b", "dev")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+            r = subprocess.run(["bash", "-e", "-c", step], cwd=repo, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("new-rule.yml", r.stdout)
 
 
 class ReleaseNotes(unittest.TestCase):

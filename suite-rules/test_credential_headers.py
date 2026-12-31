@@ -22,7 +22,7 @@ def lines(src: str) -> list[int]:
 
 
 class Fixtures(unittest.TestCase):
-    def functions_hit(self, name: str) -> dict[str, bool]:
+    def functions_hit(self, name: str) -> list[tuple[str, int, bool]]:
         text = (FIXTURES / name).read_text(encoding="utf-8")
         return self._definitions_hit(text, lines(text))
 
@@ -43,11 +43,11 @@ class Fixtures(unittest.TestCase):
         return out
 
     @classmethod
-    def _definitions_hit(cls, text: str, hits: list[int]) -> dict[str, bool]:
-        return {
-            n.name: any(n.lineno <= h <= n.end_lineno for h in hits)
+    def _definitions_hit(cls, text: str, hits: list[int]) -> list[tuple[str, int, bool]]:
+        return [
+            (n.name, n.lineno, any(n.lineno <= h <= n.end_lineno for h in hits))
             for n in cls._top_defs(ast.parse(text).body)
-        }
+        ]
 
     def test_functions_hit_checks_async_and_nested_definitions(self):
         src = textwrap.dedent("""
@@ -59,12 +59,24 @@ class Fixtures(unittest.TestCase):
                     get(url, headers={"Authorization": tok})
         """)
         found = self._definitions_hit(src, lines(src))
-        self.assertEqual(found, {"async_hit": True, "nested_hit": True})
+        self.assertEqual([(name, hit) for name, _lineno, hit in found], [("async_hit", True), ("nested_hit", True)])
+
+    def test_duplicate_definitions_do_not_mask_missed_hit(self):
+        src = textwrap.dedent("""
+            def dup(url, tok):
+                return url
+
+            def dup(url, tok):
+                get(url, headers={"Authorization": tok})
+        """)
+        found = self._definitions_hit(src, lines(src))
+        self.assertEqual([(name, hit) for name, _lineno, hit in found], [("dup", False), ("dup", True)])
+        self.assertNotEqual(found[0][1], found[1][1])
 
     def test_every_function_and_class_of_the_positives_is_a_hit(self):
         for name in ("positive.py", "positive_builders.py"):
-            for fn, hit in self.functions_hit(name).items():
-                with self.subTest(name, function=fn):
+            for fn, lineno, hit in self.functions_hit(name):
+                with self.subTest(name, function=fn, line=lineno):
                     self.assertTrue(hit)
 
     def test_nothing_in_the_negative_is(self):

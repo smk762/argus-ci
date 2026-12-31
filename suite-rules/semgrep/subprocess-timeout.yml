@@ -44,6 +44,9 @@ rules:
                   - pattern: $P.communicate(...)
                   - pattern-not: $P.communicate(..., timeout=$T, ...)
                   - pattern-not: $P.communicate($INPUT, $T)
+                  - pattern-not: $P.communicate(..., **$KW, ...)
+          - pattern-not-inside: await $P.wait(...)
+          - pattern-not-inside: await $P.communicate(...)
           - pattern-either:
               - pattern-inside: |
                   $P = subprocess.Popen(...)
@@ -72,6 +75,9 @@ rules:
                   - pattern: self.$X.communicate(...)
                   - pattern-not: self.$X.communicate(..., timeout=$T, ...)
                   - pattern-not: self.$X.communicate($INPUT, $T)
+                  - pattern-not: self.$X.communicate(..., **$KW, ...)
+          - pattern-not-inside: await self.$X.wait(...)
+          - pattern-not-inside: await self.$X.communicate(...)
           - pattern-inside: |
               class $C:
                 ...

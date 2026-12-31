@@ -2028,7 +2028,13 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
         tree = ast.parse(src, filename=filename)
     except (SyntaxError, ValueError):
         return []
-    lines = src.splitlines()
+    try:
+        return _analyze_tree(tree, src.splitlines(), rule_id)
+    finally:
+        _walk_no_nested_defs.cache_clear()
+
+
+def _analyze_tree(tree: ast.Module, lines: list[str], rule_id: str) -> list[Finding]:
     func_entries = _collect_funcs(tree)
     funcs = [fn for fn, _ in func_entries]
     fn_class = {fn: cls for fn, cls in func_entries}

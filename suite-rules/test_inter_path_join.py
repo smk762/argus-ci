@@ -1532,6 +1532,15 @@ class OracleTest(unittest.TestCase):
         self.assertIn("name", findings[0].detail)
         self.assertIn("slug", findings[1].detail)
 
+    def test_analyze_source_clears_walk_cache_after_module(self):
+        src = (
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    return p.read_text()\n"
+        )
+        ipj.analyze_source(src)
+        self.assertEqual(ipj._walk_no_nested_defs.cache_info().currsize, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

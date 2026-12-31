@@ -35,6 +35,8 @@ the Release page does not resolve relative ones.
 
 ### Fixed
 
+- Suite rule `inter-path-join` only treats `.sep`/`.altsep` attributes on `os`, `os.path`, `posixpath`, or `ntpath`
+  as path separators in f-strings.
 - Suite rule `credential-plain-http` no longer accepts `if scheme == "https": raise`, or another test that is true
   for https and doesn't end in `return`, as a check. A caller with that shape sees a new hit.
 - Suite rule `http-middleware` no longer looks for `fastapi.middleware.base`, a module that doesn't exist.

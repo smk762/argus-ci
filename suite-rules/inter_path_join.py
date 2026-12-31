@@ -949,7 +949,7 @@ def _is_separator_expr(expr: ast.AST) -> bool:
     if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
         return any(sep in expr.value for sep in ("/", "\\"))
     if isinstance(expr, ast.Attribute) and expr.attr in {"sep", "altsep"}:
-        return True
+        return ast.unparse(expr.value) in {"os", "os.path", "posixpath", "ntpath"}
     if isinstance(expr, ast.Name) and expr.id.lower() in {"sep", "altsep", "path_sep", "dir_sep"}:
         return True
     return False

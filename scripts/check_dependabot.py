@@ -35,11 +35,11 @@ def _opens_scalar(line: str, i: int, in_flow: bool = False) -> bool:
         return True
     if prev == "---" and len(prev) != len(before):  # `--- "x"`: the value of a document
         return True
-    if in_flow and prev[-1] in "[{,":
+    if in_flow and prev[-1] in "[{,:":
         return True
     if len(prev) == len(before):
         return False  # `a:'b'` and `x-'y'`: no space after the indicator, so the quote is plain text
-    return prev[-1] == ":" or re.fullmatch(r"[ \t]*(?:-[ \t]+)*-", prev) is not None
+    return prev[-1] == ":" or re.fullmatch(r"(?:[ \t]*|.*:[ \t]+|[ \t]*---[ \t]+)(?:-[ \t]+)*-", prev) is not None
 
 
 def _code(line: str) -> str:

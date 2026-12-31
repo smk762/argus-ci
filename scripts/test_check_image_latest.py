@@ -287,10 +287,19 @@ class DocumentMarker(unittest.TestCase):
         import check_image_latest
 
         for module in (check_image_latest, check_dependabot):
-            for line in ("--- 'ubuntu:latest'", '---  "a # b"', "--- ['x']"):
+            for line in ("--- 'ubuntu:latest'", '---  "a # b"'):
                 with self.subTest(module.__name__, line=line):
                     self.assertTrue(module._opens_scalar(line, line.index(line.strip("- ")[0])))
             self.assertFalse(module._opens_scalar("a --- 'x'", 6))
+
+    def test_a_flow_collection_after_the_document_marker_opens_a_value(self):
+        import check_dependabot
+        import check_image_latest
+
+        for module in (check_image_latest, check_dependabot):
+            for line in ("--- ['x']", "--- {'a': 1}"):
+                with self.subTest(module.__name__, line=line):
+                    self.assertTrue(module._opens_scalar(line, line.index(line.strip("- ")[0])))
 
 if __name__ == "__main__":
     unittest.main()

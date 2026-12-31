@@ -236,6 +236,22 @@ updates:
         self.assertTrue(_opens_scalar("  - 'deps", 4))
         self.assertTrue(_opens_scalar("- - 'deps", 4))
 
+    def test_unspaced_flow_mapping_colon_opens_scalar(self):
+        from check_dependabot import _opens_scalar
+        self.assertTrue(_opens_scalar('{"a":"b"}', 5, in_flow=True))
+        self.assertTrue(_opens_scalar('{"a":["b"]}', 5, in_flow=True))
+        self.assertTrue(_opens_scalar('{:"v"}', 2, in_flow=True))
+        self.assertFalse(_opens_scalar('a:"b"', 2, in_flow=False))
+
+    def test_compact_block_sequence_dash_after_colon_or_doc_opens_scalar(self):
+        from check_dependabot import _opens_scalar
+        for line in ('key: - "item"', '- key: - "item"', '--- - "item"', 'key: - - "item"'):
+            with self.subTest(line=line):
+                self.assertTrue(_opens_scalar(line, line.index('"')))
+        for line in ('use well - "known"', 'key:- "item"'):
+            with self.subTest(line=line):
+                self.assertFalse(_opens_scalar(line, line.index('"')))
+
 
 if __name__ == "__main__":
     unittest.main()

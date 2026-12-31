@@ -184,7 +184,7 @@ class Yaml(unittest.TestCase):
                 "    after: x\n")
         _, items = decisions.yaml_entries(text)
         item = ("after: x, env: [A=1, {name: B, value: 2}], name: build, "
-                "run: |\nmake all\n  # indented, and no comment\nmake test, with: {jobs: 2, target: dist}")
+                "run: |\nmake all\n  # indented, and no comment\n\nmake test, with: {jobs: 2, target: dist}")
         self.assertEqual({i for p, i in items if p == ("steps",)}, {item})
         for old, new in (("'dist'", "out"), ("jobs: 2", "jobs: 3"), ("A=1", "A=2"), ("value: 2", "value: 3"),
                          ("make test", "make check"), ("run: |", "run: >"), ("# indented", "# moved")):
@@ -541,6 +541,11 @@ class Git(unittest.TestCase):
             ("b/bar.schema.json", None, unrelated),
         ])
         self.assertEqual(hits, ["a/foo.schema.json: removes wire schema"])
+        same_dir_hits = decisions.triggers([
+            ("schemas/foo_schema.json", old, None),
+            ("schemas/bar_schema.json", None, old),
+        ])
+        self.assertEqual(same_dir_hits, ["schemas/foo_schema.json: removes wire schema"])
 
     def test_yaml_entries_records_list_item_block_scalars(self):
         old = "services:\n  app:\n    command:\n      - |\n        echo hello\n"
@@ -551,10 +556,37 @@ class Git(unittest.TestCase):
         self.assertIn((("services", "app", "command"), "|\necho hello"), old_items)
         self.assertIn((("services", "app", "command"), "|\necho goodbye"), new_items)
 
+    def test_yaml_entries_preserves_blank_lines_inside_block_scalar(self):
+        no_blank = "services:\n  app:\n    command:\n      - |\n        echo a\n        echo b\n\n  other:\n    image: x\n"
+        with_blank = "services:\n  app:\n    command:\n      - |\n        echo a\n\n        echo b\n\n  other:\n    image: x\n"
+        _, items_a = decisions.yaml_entries(no_blank)
+        _, items_b = decisions.yaml_entries(with_blank)
+        self.assertNotEqual(items_a, items_b)
+        self.assertIn((("services", "app", "command"), "|\necho a\necho b"), items_a)
+        self.assertIn((("services", "app", "command"), "|\necho a\n\necho b"), items_b)
+
 
 class DocumentMarker(unittest.TestCase):
     def test_a_quote_after_the_document_marker_opens_a_value(self):
         self.assertTrue(decisions._opens_scalar("--- 'a # b'", 4, False))
+
+
+class GitRefs(unittest.TestCase):
+    def test_dash_prefixed_ref_is_rejected_without_running_git_option(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+            g("init", "-q", "-b", "dev")
+            (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+            out_file = Path(tmp) / "pwned.txt"
+            with self.assertRaises(SystemExit):
+                decisions.git_changes(repo, f"--output={out_file}", "HEAD")
+            self.assertFalse(out_file.exists())
 
 if __name__ == "__main__":
     unittest.main()

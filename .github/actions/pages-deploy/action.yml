@@ -94,6 +94,11 @@ runs:
         GH_TOKEN: ${{ inputs.github-token }}
         REPO: ${{ github.repository }}
       run: |
+        if [ "$EVENT" = workflow_run ] && [[ "$REF" == refs/heads/* ]]; then
+          if gh api "repos/$REPO/git/ref/tags/${REF#refs/heads/}" >/dev/null 2>&1; then
+            REF="refs/tags/${REF#refs/heads/}"
+          fi
+        fi
         plan=$(python3 "$GITHUB_ACTION_PATH/plan.py" "$EVENT" "$REF" "$PROD_FROM" "$HAS_TOKEN")
         go=$(sed -n 's/^go=//p' <<<"$plan"); head=$(sed -n 's/^head=//p' <<<"$plan")
         if [ "$go" = true ]; then
@@ -105,7 +110,8 @@ runs:
             tag)
               tags=$(gh api --paginate "repos/$REPO/tags" -q '.[].name')
               newest=$(grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$tags" | sort -V | tail -1 || true)
-              [ "$newest" = "${REF#refs/tags/}" ] || reason="${REF#refs/tags/} is not the newest release ($newest)" ;;
+              tag="${REF#refs/tags/}"; tag="${tag#refs/heads/}"
+              [ "$newest" = "$tag" ] || reason="$tag is not the newest release ($newest)" ;;
           esac
           if [ -n "${reason:-}" ]; then
             plan=$(REASON="$reason" awk '
@@ -149,6 +155,11 @@ runs:
         [ -d "$DIR" ] || { echo "::error::pages-deploy: $DIR is not a directory"; exit 1; }
         # Re-check that this run is still the newest right before uploading, so a slow build
         # cannot overwrite a newer commit or release that landed during the build window.
+        if [ "$EVENT" = workflow_run ] && [[ "$REF" == refs/heads/* ]]; then
+          if gh api "repos/$REPO/git/ref/tags/${REF#refs/heads/}" >/dev/null 2>&1; then
+            REF="refs/tags/${REF#refs/heads/}"
+          fi
+        fi
         plan=$(python3 "$GITHUB_ACTION_PATH/plan.py" "$EVENT" "$REF" "$PROD_FROM" true)
         head=$(sed -n 's/^head=//p' <<<"$plan")
         case "$head" in
@@ -161,8 +172,9 @@ runs:
           tag)
             tags=$(gh api --paginate "repos/$REPO/tags" -q '.[].name')
             newest=$(grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' <<<"$tags" | sort -V | tail -1 || true)
-            if [ "$newest" != "${REF#refs/tags/}" ]; then
-              echo "::notice::pages-deploy: skipping upload: ${REF#refs/tags/} is not the newest release ($newest)"
+            tag="${REF#refs/tags/}"; tag="${tag#refs/heads/}"
+            if [ "$newest" != "$tag" ]; then
+              echo "::notice::pages-deploy: skipping upload: $tag is not the newest release ($newest)"
               exit 0
             fi ;;
         esac
@@ -175,7 +187,9 @@ runs:
         out=$(npx --yes "wrangler@$WRANGLER" pages deploy "$DIR" --project-name "$PROJECT" --branch "$BRANCH" \
           --commit-hash "$SHA" --commit-message "$ENVIRONMENT ${SHA::7}" 2>&1) || { echo "$out"; exit 1; }
         echo "$out"
-        url=$(grep -oE 'https://[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev' <<<"$out" | head -1 || true)
+        url=$(grep -i 'take a peek' <<<"$out" | grep -oE 'https://[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev' | head -1 || true)
+        [ -n "$url" ] || url=$(grep -oE 'https://[0-9a-f]{8}\.[a-z0-9-]+\.pages\.dev' <<<"$out" | head -1 || true)
+        [ -n "$url" ] || url=$(grep -oE 'https://[a-z0-9-]+\.[a-z0-9-]+\.pages\.dev' <<<"$out" | head -1 || true)
         [ -n "$url" ] || { echo "::error::pages-deploy: no pages.dev URL in wrangler's output"; exit 1; }
         echo "url=$url" >> "$GITHUB_OUTPUT"
 

@@ -1518,6 +1518,29 @@ class OracleTest(unittest.TestCase):
         )
         self.assertTrue(ipj.analyze_source(src))
 
+    def test_merge_keeps_join_records_from_both_branches(self):
+        src = (
+            "def f(root, cond, name, slug):\n"
+            "    if cond:\n"
+            "        p = root / name\n"
+            "    else:\n"
+            "        p = root / slug\n"
+            "    return p.read_text()\n"
+        )
+        findings = ipj.analyze_source(src)
+        self.assertEqual([f.line for f in findings], [3, 5])
+        self.assertIn("name", findings[0].detail)
+        self.assertIn("slug", findings[1].detail)
+
+    def test_analyze_source_clears_walk_cache_after_module(self):
+        src = (
+            "def f(root, name):\n"
+            "    p = root / name\n"
+            "    return p.read_text()\n"
+        )
+        ipj.analyze_source(src)
+        self.assertEqual(ipj._walk_no_nested_defs.cache_info().currsize, 0)
+
     def test_fstring_formatted_separator_is_recognised(self):
         for expr in ("f'{root}{os.sep}{name}'", "f'{root}{os.path.sep}{name}'", "f'{root}{\"/\"}{name}'", "f'{root}{sep}{name}'"):
             src = (

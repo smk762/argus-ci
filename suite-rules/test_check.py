@@ -1798,6 +1798,42 @@ class Batch5Scan(unittest.TestCase):
         lines = sorted(h.line for h in hits if h.rule == "token-compare")
         self.assertEqual(lines, [3, 4])
 
+    def test_unbounded_read_flags_unannotated_request_parameter(self):
+        src = (
+            "from fastapi import FastAPI\n"
+            "app = FastAPI()\n"
+            "@app.post('/raw')\n"
+            "async def raw(request):\n"
+            "    return await request.body()\n"
+        )
+        rule = next(r for r in check.load_rules()[0] if r.id == "unbounded-read")
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "app.py"
+            p.write_text(src, encoding="utf-8")
+            hits = check.scan(Path(d), ["app.py"], rules=[rule], exclude=())
+        self.assertEqual([h.line for h in hits if h.rule == "unbounded-read"], [5])
+
+    def test_subprocess_timeout_skips_kwargs_communicate(self):
+        src = (
+            "import subprocess\n"
+            "def f(cmd, opts):\n"
+            "    p = subprocess.Popen(cmd)\n"
+            "    p.communicate(**opts)\n"
+            "    p.communicate()\n"
+        )
+        self.assertEqual(self._lines("subprocess-timeout", src), [5])
+
+    def test_subprocess_timeout_skips_awaited_waits(self):
+        src = (
+            "import subprocess\n"
+            "async def f(cmd):\n"
+            "    p = subprocess.Popen(cmd)\n"
+            "    await p.wait()\n"
+            "    await p.communicate()\n"
+            "    p.wait()\n"
+        )
+        self.assertEqual(self._lines("subprocess-timeout", src), [6])
+
 
 class BaselineCli(unittest.TestCase):
     def test_baseline_refuses_explicit_paths_and_preserves_existing_file(self):

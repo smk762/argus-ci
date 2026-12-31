@@ -869,10 +869,10 @@ def _join_tainted_rhs(
     node: ast.AST,
     tainted: set[str],
     sanitized: set[str],
-    joined_vars: dict[str, tuple[int, set[str]]],
+    joined_vars: dict[str, dict[int, set[str]]],
     passthru_fns: dict[str, set[int | str]],
     walk_vars: set[str],
-) -> tuple[int, set[str]] | None:
+) -> dict[int, set[str]] | None:
     node = _unwrap_path(node)
     if isinstance(node, ast.Name):  # another name for a join
         return joined_vars.get(node.id) if node.id not in sanitized else None
@@ -883,7 +883,7 @@ def _join_tainted_rhs(
             return None
         rhs = _expr_tainted(node.right, tainted, sanitized, passthru_fns, walk_vars)
         if rhs:
-            return node.lineno, rhs
+            return {node.lineno: rhs}
         # Multi-step join on an existing unchecked joined variable: `(repo_dir / "INDEX.json")`
         left_u = _unwrap_path(node.left)
         if isinstance(left_u, ast.Name) and left_u.id in joined_vars and left_u.id not in sanitized:
@@ -905,7 +905,7 @@ def _join_tainted_rhs(
             for arg in node.args[1:]:
                 rhs = _expr_tainted(arg, tainted, sanitized, passthru_fns, walk_vars)
                 if rhs:
-                    return node.lineno, rhs
+                    return {node.lineno: rhs}
             if node.args:
                 a0 = _unwrap_path(node.args[0])
                 if isinstance(a0, ast.Name) and a0.id in joined_vars and a0.id not in sanitized:
@@ -919,7 +919,7 @@ def _join_tainted_rhs(
                     arg = _without_own_name(arg, node.func.value)
                 rhs = _expr_tainted(arg, tainted, sanitized, passthru_fns, walk_vars)
                 if rhs:
-                    return node.lineno, rhs
+                    return {node.lineno: rhs}
             if isinstance(node.func, ast.Attribute):
                 ru = _unwrap_path(node.func.value)
                 if isinstance(ru, ast.Name) and ru.id in joined_vars and ru.id not in sanitized:
@@ -931,7 +931,7 @@ def _join_tainted_rhs(
             for arg in node.args[1:]:
                 rhs = _expr_tainted(arg, tainted, sanitized, passthru_fns, walk_vars)
                 if rhs:
-                    return node.lineno, rhs
+                    return {node.lineno: rhs}
             a0 = _unwrap_path(node.args[0])
             if isinstance(a0, ast.Name) and a0.id in joined_vars and a0.id not in sanitized:
                 return joined_vars[a0.id]
@@ -959,10 +959,10 @@ def _join_tainted_fstring(
     node: ast.JoinedStr,
     tainted: set[str],
     sanitized: set[str],
-    joined_vars: dict[str, tuple[int, set[str]]],
+    joined_vars: dict[str, dict[int, set[str]]],
     passthru_fns: dict[str, set[int | str]],
     walk_vars: set[str],
-) -> tuple[int, set[str]] | None:
+) -> dict[int, set[str]] | None:
     """`f"{root}/{name}"`: a tainted value after a separator, or a string that starts with an unchecked join."""
     past_separator = False
     for i, part in enumerate(node.values):
@@ -972,7 +972,7 @@ def _join_tainted_fstring(
             if past_separator:
                 rhs = _expr_tainted(part.value, tainted, sanitized, passthru_fns, walk_vars)
                 if rhs:
-                    return node.lineno, rhs
+                    return {node.lineno: rhs}
             elif i == 0:
                 inner = _join_tainted_rhs(part.value, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
                 if inner:
@@ -1240,10 +1240,10 @@ def _return_joined(
     val: ast.AST,
     tainted: set[str],
     sanitized: set[str],
-    joined_vars: dict[str, tuple[int, set[str]]],
+    joined_vars: dict[str, dict[int, set[str]]],
     passthru_fns: dict[str, set[int | str]],
     walk_vars: set[str],
-) -> tuple[int, set[str]] | None:
+) -> dict[int, set[str]] | None:
     if _is_direct_raising_sanitizer(val):
         return None
     jt = _join_tainted_rhs(val, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
@@ -1311,15 +1311,15 @@ class _State:
     after a branch only when it is safe at the end of each branch that falls through.
     """
     tainted: set[str]
-    joined: dict[str, tuple[int, set[str]]]  # an unchecked join: its line and the names that make it unsafe
+    joined: dict[str, dict[int, set[str]]]  # unchecked joins: line -> names that make it unsafe
     builders: dict[str, tuple[str | None, str]]  # the result of a path-builder helper
     resolved: set[str]  # assigned from a `.resolve()`
     links: dict[str, str]  # `q = p.resolve()`: q -> p, two spellings of one file
     fixed: set[str]  # collections holding only constants, or the entry names `os.walk` gave
 
     def copy(self) -> _State:
-        return _State(set(self.tainted), dict(self.joined), dict(self.builders), set(self.resolved), dict(self.links),
-                      set(self.fixed))
+        return _State(set(self.tainted), {n: {ln: set(why) for ln, why in sites.items()} for n, sites in self.joined.items()},
+                      dict(self.builders), set(self.resolved), dict(self.links), set(self.fixed))
 
     def checked(self, names: set[str]) -> _State:
         """This state once *names* have passed a check. A check on `p.resolve()` is one on `p`, and the reverse."""
@@ -1360,9 +1360,10 @@ def _merge(*states: _State | None) -> _State | None:
     out = live[0].copy()
     for s in live[1:]:
         out.tainted |= s.tainted
-        for n, (line, why) in s.joined.items():
-            was = out.joined.get(n)
-            out.joined[n] = (line, why) if was is None else (was[0], was[1] | why) if was[0] == line else was
+        for n, sites in s.joined.items():
+            cur = out.joined.setdefault(n, {})
+            for line, why in sites.items():
+                cur[line] = cur.get(line, set()) | why
         out.builders = {**s.builders, **out.builders}
         out.resolved &= s.resolved
         out.fixed &= s.fixed
@@ -1411,11 +1412,11 @@ class _FnAnalyzer:
         self.follow = follow
         start = _State({a.arg for a in _all_args(fn) if _is_data_param(a)}, {}, {}, set(), {}, set())
         if follow:  # `<name>`: no variable is called that
-            start = _State(set(), {a.arg: (fn.lineno, {f"<{a.arg}>"}) for a in _all_args(fn)}, {}, set(), {}, set())
+            start = _State(set(), {a.arg: {fn.lineno: {f"<{a.arg}>"}} for a in _all_args(fn)}, {}, set(), {}, set())
         self.st: _State | None = start  # None where no path goes
         self.may_raise: list[list[_State]] = []  # per open `try` body: the state before each statement that could raise
         self.loops: list[tuple[list[_State], list[_State]]] = []  # per open loop: the states at its breaks and continues
-        self.returned_join: tuple[int, set[str]] | None = None
+        self.returned_join: dict[int, set[str]] | None = None
         self.returned: list[tuple[ast.expr | None, _State]] = []
         self.string_joins: set[int] = set()  # lines whose join is an f-string: a path only once something opens it
         self.findings: list[tuple[int, str]] = []
@@ -1432,7 +1433,7 @@ class _FnAnalyzer:
         assert self.st is not None
         return _expr_tainted(node, self.st.tainted, set(), self.passthru_fns, self.st.fixed)
 
-    def _join(self, node: ast.AST) -> tuple[int, set[str]] | None:
+    def _join(self, node: ast.AST) -> dict[int, set[str]] | None:
         assert self.st is not None
         return _join_tainted_rhs(node, self.st.tainted, set(), self.st.joined, self.passthru_fns, self.st.fixed)
 
@@ -1506,9 +1507,13 @@ class _FnAnalyzer:
             self._scan_expr(stmt.value)
             ret = _return_joined(stmt.value, self.st.tainted, set(), self.st.joined, self.passthru_fns, self.st.fixed)
             if ret and isinstance(stmt.value, ast.JoinedStr):
-                self.string_joins.add(ret[0])
-            if ret and self.returned_join is None:
-                self.returned_join = ret
+                self.string_joins.update(ret)
+            if ret:
+                if self.returned_join is None:
+                    self.returned_join = {ln: set(why) for ln, why in ret.items()}
+                else:
+                    for ln, why in ret.items():
+                        self.returned_join[ln] = self.returned_join.get(ln, set()) | why
         self.returned.append((stmt.value, self.st))
         self.st = None
 
@@ -1540,7 +1545,7 @@ class _FnAnalyzer:
             self.loops.pop()
             again = _merge(entry, self.st, *continues)
             assert again is not None
-            if again.tainted == entry.tainted and again.joined.keys() == entry.joined.keys() \
+            if again.tainted == entry.tainted and again.joined == entry.joined \
                     and again.builders.keys() == entry.builders.keys() and again.resolved == entry.resolved \
                     and again.links == entry.links and again.fixed == entry.fixed:
                 break
@@ -1689,10 +1694,10 @@ class _FnAnalyzer:
             if builder is not None:
                 st.builders[n] = builder
             elif jt:
-                st.joined[n] = jt
+                st.joined[n] = {ln: set(why) for ln, why in jt.items()}
                 st.tainted.add(n)
                 if isinstance(val, ast.JoinedStr):
-                    self.string_joins.add(jt[0])
+                    self.string_joins.update(jt)
             elif hot or (not self.follow and n in {"changed", "applied", "rel_paths"} and not _is_constant_expr(val)
                          and not _is_direct_raising_sanitizer(val)):
                 st.tainted.add(n)
@@ -1788,10 +1793,12 @@ class _FnAnalyzer:
         jt = self._join(node)
         if jt:
             if self.follow:
-                self.sunk |= {why[1:-1] for why in jt[1] if why.startswith("<")}
+                for why in jt.values():
+                    self.sunk |= {w[1:-1] for w in why if w.startswith("<")}
                 return
             label = node.id if isinstance(node, ast.Name) else "unchecked join"
-            self.findings.append((jt[0], f"{label}({', '.join(sorted(jt[1]))}) reaches {sink}"))
+            for ln, why in sorted(jt.items()):
+                self.findings.append((ln, f"{label}({', '.join(sorted(why))}) reaches {sink}"))
         elif isinstance(node, ast.Call) and _call_name(node) in self.path_builders:
             self.builders_used.add(_builder_key(node, self.current_class))
         elif isinstance(node, ast.Name) and node.id in self.st.builders:
@@ -2033,7 +2040,13 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
         tree = ast.parse(src, filename=filename)
     except (SyntaxError, ValueError):
         return []
-    lines = src.splitlines()
+    try:
+        return _analyze_tree(tree, src.splitlines(), rule_id)
+    finally:
+        _walk_no_nested_defs.cache_clear()
+
+
+def _analyze_tree(tree: ast.Module, lines: list[str], rule_id: str) -> list[Finding]:
     func_entries = _collect_funcs(tree)
     funcs = [fn for fn, _ in func_entries]
     fn_class = {fn: cls for fn, cls in func_entries}
@@ -2079,9 +2092,9 @@ def analyze_source(src: str, filename: str = "<mem>", *, rule_id: str = "inter-p
     for fn in funcs:
         a = _FnAnalyzer(fn, passthru_fns, sink_fns, {}, emit=False, current_class=fn_class.get(fn))
         a.run()
-        if a.returned_join is not None:
-            ln, why = a.returned_join
-            path_builders.setdefault(fn.name, []).append((fn, ln, why, ln in a.string_joins))
+        if a.returned_join:
+            for ln, why in sorted(a.returned_join.items()):
+                path_builders.setdefault(fn.name, []).append((fn, ln, why, ln in a.string_joins))
 
     # Pass 3: collect all direct sink findings and all path-builder usages across the whole module
     findings: list[Finding] = []

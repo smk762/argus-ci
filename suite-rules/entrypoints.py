@@ -45,7 +45,7 @@ _SKIP = {"__pycache__", ".git"}
 def _selected(rel: str, paths: list[str]) -> bool:
     if not paths or all(p.strip() in ("", ".") for p in paths):
         return True
-    rel = PurePosixPath(rel).as_posix()
+    rel = PurePosixPath(rel.replace("\\", "/")).as_posix()
     for raw in paths:
         wanted = posixpath.normpath(raw.strip().replace("\\", "/").removeprefix("./"))
         if wanted in ("", "."):

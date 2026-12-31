@@ -137,7 +137,7 @@ rules:
           - pattern-either:
               - patterns:
                   - pattern-inside: |
-                      def $FUNC(...):
+                      def $FUNC(..., $REQ, ...):
                         ...
                   - metavariable-regex:
                       metavariable: $REQ

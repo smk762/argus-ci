@@ -398,8 +398,27 @@ class SuiteRulesBaseline(unittest.TestCase):
             self.assertIn("missing here", r.stdout)
 
     def test_generated_rules_drift_check_sees_untracked_files(self):
-        text = (self.ROOT / ".github/workflows/suite-rules-self-test.yml").read_text(encoding="utf-8")
-        self.assertIn("git add -N suite-rules/semgrep/", text)
+        import tempfile
+        wf = yaml.safe_load((self.ROOT / ".github/workflows/suite-rules-self-test.yml").read_text(encoding="utf-8"))
+        step = next(
+            s for s in wf["jobs"]["self-test"]["steps"] if s.get("name") == "Generated rules are up to date"
+        )["run"]
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            semgrep_dir = repo / "suite-rules" / "semgrep"
+            semgrep_dir.mkdir(parents=True)
+            (semgrep_dir / "_generate.py").write_text(
+                "from pathlib import Path\n"
+                "(Path(__file__).parent / 'new-rule.yml').write_text('rules: []\\n', encoding='utf-8')\n",
+                encoding="utf-8",
+            )
+            g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+            g("init", "-q", "-b", "dev")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+            r = subprocess.run(["bash", "-e", "-c", step], cwd=repo, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("new-rule.yml", r.stdout)
 
 
 class ReleaseNotes(unittest.TestCase):
@@ -634,6 +653,84 @@ class PagesDeployNewestTag(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertFalse(ran.exists(), "wrangler was invoked even though branch moved past SHA")
             self.assertIn("skipping upload", r.stdout)
+
+    def test_workflow_run_tag_release_passes_newest_check(self):
+        steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+        run = next(s["run"] for s in steps if s.get("id") == "check")
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp, "out")
+            gh = (
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                '  *"git/ref/tags/v1.2.0"*) exit 0 ;;\n'
+                '  *"repos/o/r/tags"*) printf "%s\\n" v1.1.0 v1.2.0 ;;\n'
+                '  *) exit 1 ;;\n'
+                'esac\n'
+            )
+            Path(tmp, "gh").write_text(gh, encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            env = {**os.environ, "PATH": f"{tmp}:{os.environ['PATH']}", "GITHUB_ACTION_PATH": str(self.ACTION),
+                   "GITHUB_OUTPUT": str(out), "EVENT": "workflow_run", "REF": "refs/heads/v1.2.0", "SHA": "a" * 40,
+                   "PROD_FROM": "tag", "HAS_TOKEN": "true", "REPO": "o/r"}
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            text = out.read_text(encoding="utf-8")
+            self.assertIn("go=true\n", text)
+            self.assertIn("environment=production\n", text)
+            self.assertIn("head=tag\n", text)
+
+    def test_deploy_step_prefers_deployment_url_over_branch_alias(self):
+        steps = yaml.safe_load((self.ACTION / "action.yml").read_text(encoding="utf-8"))["runs"]["steps"]
+        run = next(s["run"] for s in steps if s.get("id") == "deploy")
+        with tempfile.TemporaryDirectory() as tmp:
+            dist = Path(tmp, "dist")
+            dist.mkdir()
+            out = Path(tmp, "out")
+            Path(tmp, "gh").write_text("#!/bin/sh\necho aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
+            Path(tmp, "gh").chmod(0o755)
+            npx = (
+                "#!/bin/sh\n"
+                "echo 'Deployment alias URL: https://dev.demo.pages.dev'\n"
+                "echo 'Deployment complete! Take a peek over at https://deadbeef.demo.pages.dev'\n"
+            )
+            Path(tmp, "npx").write_text(npx, encoding="utf-8")
+            Path(tmp, "npx").chmod(0o755)
+            curl = (
+                "#!/bin/sh\n"
+                'case "$*" in\n'
+                '  *-I*) printf "HTTP/2 200\\nx-robots-tag: noindex\\n" ;;\n'
+                '  *) printf "%s" aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;\n'
+                'esac\n'
+            )
+            Path(tmp, "curl").write_text(curl, encoding="utf-8")
+            Path(tmp, "curl").chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "GITHUB_ACTION_PATH": str(self.ACTION),
+                "GITHUB_OUTPUT": str(out),
+                "GITHUB_STEP_SUMMARY": str(Path(tmp, "summary")),
+                "RUNNER_TEMP": tmp,
+                "EVENT": "push",
+                "REF": "refs/heads/dev",
+                "PROD_FROM": "tag",
+                "REPO": "o/r",
+                "GH_TOKEN": "tok",
+                "ENVIRONMENT": "staging",
+                "BRANCH": "dev",
+                "DIR": str(dist),
+                "PROJECT": "demo",
+                "SITE": "https://demo.example",
+                "SHA": "a" * 40,
+                "KEY": "k",
+                "INDEXNOW": "false",
+                "WRANGLER": "4.162.0",
+            }
+            r = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", run],
+                               env=env, capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("url=https://deadbeef.demo.pages.dev\n", out.read_text(encoding="utf-8"))
 
 
 class ReleaseTagPublish(unittest.TestCase):

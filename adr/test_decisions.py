@@ -184,7 +184,7 @@ class Yaml(unittest.TestCase):
                 "    after: x\n")
         _, items = decisions.yaml_entries(text)
         item = ("after: x, env: [A=1, {name: B, value: 2}], name: build, "
-                "run: |\nmake all\n  # indented, and no comment\nmake test, with: {jobs: 2, target: dist}")
+                "run: |\nmake all\n  # indented, and no comment\n\nmake test, with: {jobs: 2, target: dist}")
         self.assertEqual({i for p, i in items if p == ("steps",)}, {item})
         for old, new in (("'dist'", "out"), ("jobs: 2", "jobs: 3"), ("A=1", "A=2"), ("value: 2", "value: 3"),
                          ("make test", "make check"), ("run: |", "run: >"), ("# indented", "# moved")):
@@ -541,6 +541,11 @@ class Git(unittest.TestCase):
             ("b/bar.schema.json", None, unrelated),
         ])
         self.assertEqual(hits, ["a/foo.schema.json: removes wire schema"])
+        same_dir_hits = decisions.triggers([
+            ("schemas/foo_schema.json", old, None),
+            ("schemas/bar_schema.json", None, old),
+        ])
+        self.assertEqual(same_dir_hits, ["schemas/foo_schema.json: removes wire schema"])
 
     def test_yaml_entries_records_list_item_block_scalars(self):
         old = "services:\n  app:\n    command:\n      - |\n        echo hello\n"
@@ -550,6 +555,15 @@ class Git(unittest.TestCase):
         self.assertNotEqual(old_items, new_items)
         self.assertIn((("services", "app", "command"), "|\necho hello"), old_items)
         self.assertIn((("services", "app", "command"), "|\necho goodbye"), new_items)
+
+    def test_yaml_entries_preserves_blank_lines_inside_block_scalar(self):
+        no_blank = "services:\n  app:\n    command:\n      - |\n        echo a\n        echo b\n\n  other:\n    image: x\n"
+        with_blank = "services:\n  app:\n    command:\n      - |\n        echo a\n\n        echo b\n\n  other:\n    image: x\n"
+        _, items_a = decisions.yaml_entries(no_blank)
+        _, items_b = decisions.yaml_entries(with_blank)
+        self.assertNotEqual(items_a, items_b)
+        self.assertIn((("services", "app", "command"), "|\necho a\necho b"), items_a)
+        self.assertIn((("services", "app", "command"), "|\necho a\n\necho b"), items_b)
 
 
 class DocumentMarker(unittest.TestCase):

@@ -65,10 +65,10 @@ def calls(workflows: dict[str, str]) -> dict[str, set[str]]:
             doc = yaml.safe_load(text)
         except yaml.YAMLError as exc:
             raise ValueError(f"{name} is not YAML: {exc}") from exc
-        jobs = (doc or {}).get("jobs") if isinstance(doc or {}, dict) else doc
-        if not isinstance(jobs or {}, dict):
+        if not isinstance(doc, dict) or "jobs" not in doc or (doc["jobs"] is not None and not isinstance(doc["jobs"], dict)):
             raise ValueError(f"{name}: not a workflow mapping with a `jobs` mapping")
-        for job in (jobs or {}).values():
+        jobs = doc["jobs"] or {}
+        for job in jobs.values():
             m = _USES.fullmatch(str(job.get("uses", ""))) if isinstance(job, dict) else None
             if m:
                 found.setdefault(m.group(1), set()).add(m.group(2) or "")

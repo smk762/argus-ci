@@ -223,13 +223,19 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
             parent, _, pairs = open_items.pop()
             items.add((parent, _show_pairs(pairs)))
             add_to_list(parent, pairs)  # an item of a list that an outer item holds is part of that item
+    block_blanks = 0
     for raw in text.split("\n"):
         line = _strip_comment(raw)
         raw_indent = len(raw) - len(raw.lstrip())
-        if block is not None and block_indent is not None and raw.strip() and raw_indent > block_indent:
-            # A line of a `|` / `>` scalar is content as written, its `#` included; only its indent is not.
-            body_indent = body_indent or raw_indent
-            block[0][block[1]] = f"{block[0][block[1]]}\n{raw[min(raw_indent, body_indent):].rstrip()}"
+        if block is not None and block_indent is not None:
+            if not raw.strip():
+                block_blanks += 1
+            elif raw_indent > block_indent:
+                # A line of a `|` / `>` scalar is content as written, its `#` included; only its indent is not.
+                body_indent = body_indent or raw_indent
+                pad = "\n" * block_blanks
+                block_blanks = 0
+                block[0][block[1]] = f"{block[0][block[1]]}{pad}\n{raw[min(raw_indent, body_indent):].rstrip()}"
         if not line.strip():
             continue
         indent = len(line) - len(line.lstrip())
@@ -238,6 +244,7 @@ def yaml_entries(text: str) -> tuple[set[tuple[str, ...]], set[tuple[tuple[str, 
                 continue
             flush_list_block()
             block_indent = block = None
+            block_blanks = 0
         s = line.strip()
         if s in ("---", "...") or s.startswith("%"):
             continue
@@ -414,6 +421,27 @@ def wire_schema(path: str, old: str | None, new: str | None) -> list[str]:
     return [f"{path}: `{name(w)}` major version {a} -> {b}" for w, (a, b) in sorted(bumped.items())]
 
 
+def _schema_identity(text: str) -> str | None:
+    try:
+        doc = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(doc, dict):
+        return None
+    for key in ("$id", "title"):
+        val = doc.get(key)
+        if isinstance(val, str) and val.strip():
+            return f"{key}:{val.strip()}"
+    return None
+
+
+def _schema_stem(name: str) -> str:
+    stem = name[:-5] if name.endswith(".json") else name
+    stem = re.sub(r"[-_.]?schema$", "", stem, flags=re.IGNORECASE)
+    stem = re.sub(r"[-_.]v\d+(?:\.\d+)*$", "", stem, flags=re.IGNORECASE)
+    return stem.lower()
+
+
 def wire_schema_renames(changes: list[Change]) -> list[str]:
     """Compare deleted and added schema files so a renamed, moved, or removed schema cannot hide a breaking change."""
     deleted = [(p, old) for p, old, new in changes if relevant(p) and _is_schema(p) and old is not None and new is None]
@@ -421,7 +449,18 @@ def wire_schema_renames(changes: list[Change]) -> list[str]:
     out: list[str] = []
     for dp, old in deleted:
         d_path = PurePosixPath(dp)
-        same = [(ap, new) for ap, new in added if PurePosixPath(ap).parent == d_path.parent or PurePosixPath(ap).name == d_path.name]
+        d_id = _schema_identity(old)
+        d_stem = _schema_stem(d_path.name)
+        same = []
+        for ap, new in added:
+            a_path = PurePosixPath(ap)
+            a_id = _schema_identity(new)
+            if a_path.name == d_path.name:
+                same.append((ap, new))
+            elif d_id is not None and a_id == d_id:
+                same.append((ap, new))
+            elif a_path.parent == d_path.parent and d_stem and _schema_stem(a_path.name) == d_stem:
+                same.append((ap, new))
         if not same:
             out.append(f"{dp}: removes wire schema")
             continue

@@ -152,7 +152,7 @@ class Shapes(unittest.TestCase):
                 return type(exc).__name__, "bad.yml" in str(exc)
             return None
 
-        texts = ("just a string\n", "- a\n- b\n", "jobs:\n  - a\n")
+        texts = ("just a string\n", "- a\n- b\n", "jobs:\n  - a\n", "name: ci\njob:\n  a:\n    uses: x\n", "")
         self.assertEqual([refusal(t) for t in texts], [("ValueError", True)] * len(texts))
 
     def test_a_tag_is_found_beside_a_branch_of_its_name(self):

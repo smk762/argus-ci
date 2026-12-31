@@ -9,6 +9,17 @@ in [README.md](README.md).
 catalogue, and the shared import-linter run. A change here reaches **every consumer at once**. Inputs and secrets
 are a public API; consumers pin a release by commit SHA.
 
+## Setup
+
+There is no `pyproject.toml` here, so set up a local test environment with `uv`:
+
+```bash
+uv venv && uv pip install pyyaml pytest ruff
+python3 -m unittest discover -s suite-rules -p 'test_*.py'
+python3 -m unittest discover -s scripts -p 'test_*.py'
+python3 -m unittest discover -s adr -p 'test_*.py'
+```
+
 ## Argus suite
 <!-- argus-suite: keep this block; argus-ci checks for it -->
 This repo is part of the Argus suite. The suite map below lists every sibling and what it owns; check it before

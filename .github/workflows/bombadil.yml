@@ -63,6 +63,10 @@ on:
         description: "Job timeout."
         type: number
         default: 20
+      runs-on:
+        description: "Runner label(s) as a JSON array (e.g. '[\"self-hosted\", \"linux\", \"x64\", \"bombadil\"]'). Keep ubuntu-latest on public repos."
+        type: string
+        default: '["ubuntu-latest"]'
     outputs:
       violations:
         description: "Space-separated names of the violated properties; empty when none."
@@ -73,7 +77,7 @@ permissions:
 
 jobs:
   bombadil:
-    runs-on: ubuntu-latest
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     outputs:
       violations: ${{ steps.violated.outputs.names }}
@@ -147,6 +151,7 @@ jobs:
           }).listen(4173, "127.0.0.1", () => console.log(`Serving ${root} at http://127.0.0.1:4173/`));
           JS
           node "$RUNNER_TEMP/static-server.mjs" "$SERVE" > "$RUNNER_TEMP/static-server.log" 2>&1 &
+          echo $! > "$RUNNER_TEMP/static-server.pid"
           for _ in $(seq 1 30); do
             curl -sf http://127.0.0.1:4173/ > /dev/null && exit 0
             sleep 1
@@ -220,3 +225,10 @@ jobs:
             echo "npx bombadil browser test http://127.0.0.1:4173/ $SPECIFICATION --headless --no-sandbox --instrument-javascript $INSTRUMENT --reproduce bombadil-output"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop the test server
+        if: always()
+        run: |
+          if [ -f "$RUNNER_TEMP/static-server.pid" ]; then
+            kill "$(cat "$RUNNER_TEMP/static-server.pid")" 2>/dev/null || true
+          fi

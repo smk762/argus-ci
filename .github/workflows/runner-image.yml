@@ -1,0 +1,65 @@
+name: Bombadil runner image
+
+# Builds runners/bombadil/Dockerfile on every PR that touches it, and publishes
+# ghcr.io/smk762/argus-ci-bombadil-runner on pushes to dev, manual runs and a weekly rebuild
+# (so upstream runner and Ubuntu security updates land without manual rebuilds).
+
+on:
+  pull_request:
+    paths:
+      - runners/bombadil/**
+      - .github/workflows/runner-image.yml
+  push:
+    branches: [dev]
+    paths:
+      - runners/bombadil/**
+      - .github/workflows/runner-image.yml
+  schedule:
+    - cron: "17 4 * * 1" # weekly Monday 04:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: runner-image-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  IMAGE: ghcr.io/smk762/argus-ci-bombadil-runner
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build image
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          short_sha="${SHA:0:12}"
+          docker build \
+            --pull \
+            --label "org.opencontainers.image.revision=$SHA" \
+            -t "$IMAGE:sha-$short_sha" \
+            -t "$IMAGE:latest" \
+            runners/bombadil
+
+      - name: Push to GHCR
+        if: github.event_name != 'pull_request'
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          short_sha="${SHA:0:12}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker push "$IMAGE:sha-$short_sha"
+          docker push "$IMAGE:latest"

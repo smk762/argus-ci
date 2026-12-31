@@ -342,5 +342,12 @@ class Silenced(unittest.TestCase):
                 self.assertFalse(entrypoints.silenced([comment], "my-rule", 1))
 
 
+class Selected(unittest.TestCase):
+    def test_windows_style_backslashes_in_rel_match_filter(self):
+        self.assertTrue(entrypoints._selected(r"suite-rules\entrypoints.py", ["suite-rules"]))
+        self.assertTrue(entrypoints._selected(r"suite-rules\entrypoints.py", ["suite-rules/entrypoints.py"]))
+        self.assertFalse(entrypoints._selected(r"other\entrypoints.py", ["suite-rules"]))
+
+
 if __name__ == "__main__":
     unittest.main()

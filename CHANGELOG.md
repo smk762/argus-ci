@@ -17,6 +17,14 @@ the Release page does not resolve relative ones.
 
 ## [Unreleased]
 
+### Added
+
+- `runners/bombadil/Dockerfile`, `runners/bombadil/compose.example.yml` and `.github/workflows/runner-image.yml`
+  to publish an ephemeral non-root Bombadil self-hosted runner image (`ghcr.io/smk762/argus-ci-bombadil-runner`)
+  for private repos.
+- `bombadil.yml`: optional `runs-on` input (JSON array, default `'["ubuntu-latest"]'`) so private repos can target
+  a self-hosted runner, plus an `if: always()` step that stops the local static server cleanly.
+
 ### Changed
 
 - Suite rule `predictable-tmp` no longer reports test files (`tests/`, `test_*.py`, `*_test.py`, `conftest.py`),

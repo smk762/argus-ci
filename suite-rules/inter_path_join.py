@@ -945,6 +945,16 @@ def _join_tainted_rhs(
     return None
 
 
+def _is_separator_expr(expr: ast.AST) -> bool:
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return any(sep in expr.value for sep in ("/", "\\"))
+    if isinstance(expr, ast.Attribute) and expr.attr in {"sep", "altsep"}:
+        return True
+    if isinstance(expr, ast.Name) and expr.id.lower() in {"sep", "altsep", "path_sep", "dir_sep"}:
+        return True
+    return False
+
+
 def _join_tainted_fstring(
     node: ast.JoinedStr,
     tainted: set[str],
@@ -967,6 +977,8 @@ def _join_tainted_fstring(
                 inner = _join_tainted_rhs(part.value, tainted, sanitized, joined_vars, passthru_fns, walk_vars)
                 if inner:
                     return inner
+            if _is_separator_expr(part.value):
+                past_separator = True
     return None
 
 
@@ -2061,7 +2073,9 @@ def _analyze_tree(tree: ast.Module, lines: list[str], rule_id: str) -> list[Find
                 grew = True
 
     sink_fns: dict[str, set[int | str]] = {}
-    for _ in range(2):
+    grew = True
+    while grew:
+        grew = False
         for fn in funcs:
             positional = [a.arg for a in _positional_args(fn)]
             by_position_only = {a.arg for a in fn.args.posonlyargs}
@@ -2069,8 +2083,9 @@ def _analyze_tree(tree: ast.Module, lines: list[str], rule_id: str) -> list[Find
             for name in _sunk_params(fn, sink_fns, passthru_fns):
                 params |= {positional.index(name)} if name in positional else set()
                 params |= {name} if name not in by_position_only else set()
-            if params:
+            if not params <= sink_fns.get(fn.name, set()):
                 sink_fns.setdefault(fn.name, set()).update(params)
+                grew = True
 
     # Pass 2: path-builder helpers returning unchecked joins (list per name so methods don't clobber each other)
     path_builders: dict[str, list[tuple[ast.FunctionDef | ast.AsyncFunctionDef, int, set[str], bool]]] = {}

@@ -1541,6 +1541,30 @@ class OracleTest(unittest.TestCase):
         ipj.analyze_source(src)
         self.assertEqual(ipj._walk_no_nested_defs.cache_info().currsize, 0)
 
+    def test_fstring_formatted_separator_is_recognised(self):
+        for expr in ("f'{root}{os.sep}{name}'", "f'{root}{os.path.sep}{name}'", "f'{root}{\"/\"}{name}'", "f'{root}{sep}{name}'"):
+            src = (
+                "import os\n"
+                "def f(root, name, sep='/'):\n"
+                f"    p = {expr}\n"
+                "    return open(p).read()\n"
+            )
+            with self.subTest(expr=expr):
+                self.assertTrue(ipj.analyze_source(src))
+
+    def test_sink_parameter_propagation_reaches_fixpoint(self):
+        src = (
+            "def a(p):\n"
+            "    return b(p)\n"
+            "def b(p):\n"
+            "    return c(p)\n"
+            "def c(p):\n"
+            "    return open(p).read()\n"
+            "def entry(root, name):\n"
+            "    return a(root / name)\n"
+        )
+        self.assertTrue(ipj.analyze_source(src))
+
 
 if __name__ == "__main__":
     unittest.main()

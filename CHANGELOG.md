@@ -27,6 +27,9 @@ the Release page does not resolve relative ones.
 
 ### Fixed
 
+- `adr/decisions.py`: `_schema_stem` now strips version suffixes before `schema` markers iteratively and handles
+  case-insensitive `.json` extensions; `wire_schema_renames` no longer pairs cross-directory schemas by basename alone
+  when identities differ or multiple candidates match.
 - Suite rule `credential-plain-http` no longer accepts `if scheme == "https": raise`, or another test that is true
   for https and doesn't end in `return`, as a check. A caller with that shape sees a new hit.
 - Suite rule `http-middleware` no longer looks for `fastapi.middleware.base`, a module that doesn't exist.

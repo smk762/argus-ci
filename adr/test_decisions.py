@@ -556,5 +556,23 @@ class DocumentMarker(unittest.TestCase):
     def test_a_quote_after_the_document_marker_opens_a_value(self):
         self.assertTrue(decisions._opens_scalar("--- 'a # b'", 4, False))
 
+
+class GitRefs(unittest.TestCase):
+    def test_dash_prefixed_ref_is_rejected_without_running_git_option(self):
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            repo.mkdir()
+            g = lambda *a: subprocess.run(["git", "-C", str(repo), *a], check=True, capture_output=True)  # noqa: E731
+            g("init", "-q", "-b", "dev")
+            (repo / "a.txt").write_text("hi\n", encoding="utf-8")
+            g("add", ".")
+            g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "init")
+            out_file = Path(tmp) / "pwned.txt"
+            with self.assertRaises(SystemExit):
+                decisions.git_changes(repo, f"--output={out_file}", "HEAD")
+            self.assertFalse(out_file.exists())
+
 if __name__ == "__main__":
     unittest.main()

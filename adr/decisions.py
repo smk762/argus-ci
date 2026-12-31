@@ -746,14 +746,23 @@ def git_changes(root: Path, base: str, head: str) -> list[Change]:
             raise SystemExit(f"git {' '.join(args)}: {r.stderr.decode(errors='replace').strip()}")
         return r.stdout if r.returncode == 0 else None
 
+    def resolve(ref: str) -> str:
+        if not ref or ref.startswith("-"):
+            raise SystemExit(f"invalid git ref: {ref!r}")
+        out = git("rev-parse", "--verify", "--end-of-options", f"{ref}^{{commit}}")
+        assert out is not None
+        return out.decode("utf-8", errors="replace").strip()
+
     def show(ref: str, name: str, ok: bool = False) -> str | None:
-        out = git("show", f"{ref}:{name}", ok=ok)
+        out = git("show", "--end-of-options", f"{ref}:{name}", ok=ok)
         return None if out is None else out.decode("utf-8", errors="replace")
 
+    base = resolve(base)
+    head = resolve(head)
     changes: list[Change] = []
     # -z: each path comes raw (`café.md`, not `"caf\303\251.md"`), as `status NUL path NUL`. A path is bytes, not
     # always UTF-8: os.fsdecode keeps a stray byte as a surrogate, and subprocess encodes it back to the same byte.
-    fields = os.fsdecode(git("diff", "-z", "--no-renames", "--name-status", base, head) or b"").split("\0")
+    fields = os.fsdecode(git("diff", "-z", "--no-renames", "--name-status", base, head, "--") or b"").split("\0")
     for status, name in zip(fields[0::2], fields[1::2]):
         if not name:
             continue

@@ -436,9 +436,13 @@ def _schema_identity(text: str) -> str | None:
 
 
 def _schema_stem(name: str) -> str:
-    stem = name[:-5] if name.endswith(".json") else name
-    stem = re.sub(r"[-_.]?schema$", "", stem, flags=re.IGNORECASE)
-    stem = re.sub(r"[-_.]v\d+(?:\.\d+)*$", "", stem, flags=re.IGNORECASE)
+    stem = name[:-5] if name.lower().endswith(".json") else name
+    while True:
+        updated = re.sub(r"[-_.]v\d+(?:\.\d+)*$", "", stem, flags=re.IGNORECASE)
+        updated = re.sub(r"[-_.]?schema$", "", updated, flags=re.IGNORECASE)
+        if updated == stem:
+            break
+        stem = updated
     return stem.lower()
 
 
@@ -446,6 +450,14 @@ def wire_schema_renames(changes: list[Change]) -> list[str]:
     """Compare deleted and added schema files so a renamed, moved, or removed schema cannot hide a breaking change."""
     deleted = [(p, old) for p, old, new in changes if relevant(p) and _is_schema(p) and old is not None and new is None]
     added = [(p, new) for p, old, new in changes if relevant(p) and _is_schema(p) and old is None and new is not None]
+    added_by_name: dict[str, int] = {}
+    for ap, _ in added:
+        name = PurePosixPath(ap).name
+        added_by_name[name] = added_by_name.get(name, 0) + 1
+    deleted_by_name: dict[str, int] = {}
+    for dp, _ in deleted:
+        name = PurePosixPath(dp).name
+        deleted_by_name[name] = deleted_by_name.get(name, 0) + 1
     out: list[str] = []
     for dp, old in deleted:
         d_path = PurePosixPath(dp)
@@ -455,11 +467,20 @@ def wire_schema_renames(changes: list[Change]) -> list[str]:
         for ap, new in added:
             a_path = PurePosixPath(ap)
             a_id = _schema_identity(new)
-            if a_path.name == d_path.name:
+            if d_id is not None and a_id == d_id:
                 same.append((ap, new))
-            elif d_id is not None and a_id == d_id:
-                same.append((ap, new))
-            elif a_path.parent == d_path.parent and d_stem and _schema_stem(a_path.name) == d_stem:
+            elif a_path.parent == d_path.parent and (
+                a_path.name == d_path.name or (d_stem and _schema_stem(a_path.name) == d_stem)
+            ):
+                if d_id is None or a_id is None or d_id == a_id:
+                    same.append((ap, new))
+            elif (
+                a_path.name == d_path.name
+                and d_id is None
+                and a_id is None
+                and added_by_name[a_path.name] == 1
+                and deleted_by_name[d_path.name] == 1
+            ):
                 same.append((ap, new))
         if not same:
             out.append(f"{dp}: removes wire schema")

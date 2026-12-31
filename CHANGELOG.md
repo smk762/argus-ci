@@ -35,6 +35,9 @@ the Release page does not resolve relative ones.
 
 ### Fixed
 
+- `adr/decisions.py`: `_schema_stem` now strips version suffixes before `schema` markers iteratively and handles
+  case-insensitive `.json` extensions; `wire_schema_renames` no longer pairs cross-directory schemas by basename alone
+  when identities differ or multiple candidates match.
 - Suite rule `inter-path-join` only treats `.sep`/`.altsep` attributes on `os`, `os.path`, `posixpath`, or `ntpath`
   as path separators in f-strings.
 - Suite rule `credential-plain-http` no longer accepts `if scheme == "https": raise`, or another test that is true

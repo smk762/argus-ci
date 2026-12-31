@@ -436,9 +436,13 @@ def _schema_identity(text: str) -> str | None:
 
 
 def _schema_stem(name: str) -> str:
-    stem = name[:-5] if name.endswith(".json") else name
-    stem = re.sub(r"[-_.]?schema$", "", stem, flags=re.IGNORECASE)
-    stem = re.sub(r"[-_.]v\d+(?:\.\d+)*$", "", stem, flags=re.IGNORECASE)
+    stem = name[:-5] if name.lower().endswith(".json") else name
+    while True:
+        updated = re.sub(r"[-_.]v\d+(?:\.\d+)*$", "", stem, flags=re.IGNORECASE)
+        updated = re.sub(r"[-_.]?schema$", "", updated, flags=re.IGNORECASE)
+        if updated == stem:
+            break
+        stem = updated
     return stem.lower()
 
 

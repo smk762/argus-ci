@@ -56,6 +56,7 @@ Rows a check enforces (workflow inputs, hygiene, pins, suite rules, ADRs, branch
 - `.bolt/`: git-bolt's `policy`, `pins.lock` (digests of the third-party action pins) and `release-signers` (ADR-0013).
 - `.github/actions/pages-deploy/`: the demo deploy standard (staging from `dev`, production from a `v*` tag, or production from `dev` with `prod-from: dev`). `plan.py` decides where a run deploys and is unit-tested; change the table in the README with it.
 - `.github/actions/indexnow/`: a composite action (not a workflow) that sends a static site's pages to IndexNow after a deploy. Its inputs are a public API like the workflows', but `check_workflows.py` doesn't check them: keep new inputs optional by hand.
+- `secret-scan/`: gitleaks over a change's new commits, run by `suite-rules.yml`. Its docstring says what it scans and lets through.
 - `suite-rules/`: the catalogue (`catalogue.toml`), semgrep rules, fixtures, and `check.py`.
 - `scripts/check_workflows.py`: the hygiene and input-compatibility check.
 - `fleet-check.yml`, `scripts/check_fleet.py`: weekly, every repo on the suite map calls the suite checks at a recent release.

@@ -5,10 +5,10 @@ name: suite-rules self-test
 
 on:
   pull_request:
-    paths: ["suite-rules/**", ".github/workflows/suite-rules*.yml"]
+    paths: ["suite-rules/**", "secret-scan/**", ".github/workflows/suite-rules*.yml"]
   push:
     branches: [dev]
-    paths: ["suite-rules/**", ".github/workflows/suite-rules*.yml"]
+    paths: ["suite-rules/**", "secret-scan/**", ".github/workflows/suite-rules*.yml"]
 
 permissions:
   contents: read
@@ -35,6 +35,7 @@ jobs:
           uv venv "$RUNNER_TEMP/pyyaml"
           uv pip install --python "$RUNNER_TEMP/pyyaml/bin/python" "pyyaml==$PYYAML"
           echo "$RUNNER_TEMP/pyyaml/bin" >> "$GITHUB_PATH"
+      - run: python3 -m unittest secret-scan/test_check.py
       - run: python3 -m unittest suite-rules/test_check.py suite-rules/test_compose_ports.py suite-rules/test_dockerfile_user_copy.py suite-rules/test_codeowners_stubs.py suite-rules/test_entrypoints.py suite-rules/test_inter_path_join.py suite-rules/test_credential_headers.py
       - run: python3 -m unittest suite-rules/test_generator_oracle.py  # needs $SEMGREP from the step above
       - run: python3 suite-rules/check.py fixtures

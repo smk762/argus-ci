@@ -31,6 +31,7 @@ Rows a check enforces, except where a row says it only warns. The root CLAUDE.md
 | A workflow with no top-level `permissions:`, or a `pull_request_target` trigger | `scripts/check_workflows.py` (hygiene) |
 | A workflow that fails syntax, expression or shellcheck checks | `self-check.yml` → actionlint |
 | A suite rule without a positive and a negative fixture, or one that fires on its negative | `suite-rules-self-test.yml` (`check.py fixtures`, `test_check.py`) |
+| A new commit holding what gitleaks reads as a secret, unless the value is the sha256 of a file in that commit, or the line or fingerprint is marked as allowed; or a scan that did not run read as clean | `suite-rules.yml` → `secret-scan/check.py` (`secret-scan/test_check.py`) |
 | A consumer's suite-rules baseline that doesn't record the whole catalogue, or holds a hit that is gone ([ADR-0016](docs/adr/0016-a-baseline-matches-its-catalogue-and-its-scan.md)) | `check.py check` (`test_check.py::test_a_baseline_must_record_the_whole_catalogue`, `::test_a_stale_entry_fails_a_whole_repo_check`) |
 | A consumer's suite-rules baseline that grows, except with the hits of a rule new to it | `check.py check --base-baseline` (`test_check.py::test_ratchet_rejects_a_growing_baseline`, `::test_a_rule_new_to_the_base_baseline_may_enter_once`) |
 | A broken import-linter contract, or a new `ignore_imports` line | `import-contracts.yml` |

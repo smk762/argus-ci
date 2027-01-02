@@ -19,7 +19,7 @@ from pathlib import PurePosixPath
 
 GIT_TIMEOUT = 60
 # What consumers run. A new directory a reusable workflow reads belongs here (test_check_release_notes.py checks).
-CONSUMER_DIRS = (".github", "adr", "branch-rules", "import-contracts", "scripts", "suite-rules", "typecheck")
+CONSUMER_DIRS = (".github", "adr", "branch-rules", "import-contracts", "scripts", "secret-scan", "suite-rules", "typecheck")
 _OPT_OUT = re.compile(r"^[ \t>*-]*no-changelog:[ \t]*\S", re.IGNORECASE | re.MULTILINE)
 _RELEASE = re.compile(r"v(\d+)\.(\d+)\.(\d+)")
 

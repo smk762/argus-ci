@@ -1,0 +1,4 @@
+# The config every caller is scanned with. It is passed by path, so a caller's own .gitleaks.toml is not read: a
+# pull request could otherwise switch the check off for itself.
+[extend]
+useDefault = true

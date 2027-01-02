@@ -19,6 +19,10 @@ the Release page does not resolve relative ones.
 
 ### Added
 
+- `suite-rules.yml` also scans the commits a change adds for secrets, with gitleaks
+  ([Secrets in new commits](https://github.com/smk762/argus-ci/blob/dev/README.md#secrets-in-new-commits)). What a repo's
+  history already holds does not fail it, and a checksum of a file in the same commit is left out. For a false alarm, put
+  `gitleaks:allow` and the reason in a comment on the line, or add the printed fingerprint to `.gitleaksignore`.
 - `runners/bombadil/Dockerfile`, `runners/bombadil/compose.example.yml` and `.github/workflows/runner-image.yml`
   to publish an ephemeral non-root Bombadil self-hosted runner image (`ghcr.io/smk762/argus-ci-bombadil-runner`)
   for private repos.

@@ -656,6 +656,18 @@ python3 suite-rules/check.py prompts --root ../argus-<repo> --write
 ```
 
 Pass extra paths to scan in full, test or not (`check.py prompts --root . demo/`).
+### Secrets in new commits
+
+The same job runs [gitleaks](https://github.com/gitleaks/gitleaks) over the commits a change adds
+(`secret-scan/check.py`), each one and not only the final files: a key added and then removed in one pull request is
+published all the same. Nothing to set up, and what the history already holds does not fail it.
+
+A 64-digit hex value that is the sha256 of a file in the same commit is left out, so vendoring manifests and docs pins
+pass. For any other false alarm, put `gitleaks:allow` and the reason in a comment on the line, or, in a file that takes no
+comments, add the fingerprint the check prints to `.gitleaksignore`. A repo's own `.gitleaks.toml` is not read.
+
+If the hit is real, revoke the key first: it is public once pushed.
+
 ## `import-contracts.yml`
 
 Runs [import-linter](https://import-linter.readthedocs.io/) (`lint-imports`) on the caller's
